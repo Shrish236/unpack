@@ -313,3 +313,154 @@ export const renewPolicy = (id: string, repo?: string) =>
   request<GovernanceState>(`/api/governance/policies/${encodeURIComponent(id)}/renew${repoQ(repo)}`, { method: "POST" });
 export const relaxPolicy = (id: string, repo?: string) =>
   request<GovernanceState>(`/api/governance/policies/${encodeURIComponent(id)}/relax${repoQ(repo)}`, { method: "POST" });
+
+/* ---------- Local Kiro V3 Usage & Suggestions ---------- */
+
+export type KiroSuggestionKind = "steering" | "skill" | "friction";
+export type KiroSuggestionStatus = "open" | "accepted" | "dismissed";
+
+export interface KiroRepoSummaryItem {
+  owner: string;
+  name: string;
+  full_name: string;
+  sessions_count: number;
+  turns_count: number;
+  total_credits: number;
+  failed_tool_calls: number;
+  open_suggestions: number;
+  last_activity_at: string | null;
+}
+
+export interface KiroSuggestionEvidence {
+  session_id?: string;
+  turn_index?: number;
+  quote?: string;
+  statement?: string;
+}
+
+export interface KiroSuggestion {
+  id: number;
+  fingerprint: string;
+  kind: KiroSuggestionKind;
+  title: string;
+  statement: string;
+  target_path: string | null;
+  draft_content: string;
+  entity_key: string | null;
+  session_count: number;
+  occurrence_count: number;
+  total_credits: number;
+  total_duration_ms: number;
+  evidence: KiroSuggestionEvidence[];
+  status: KiroSuggestionStatus;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+}
+
+export interface KiroSessionItem {
+  id: number;
+  external_session_id: string;
+  title: string;
+  model_id: string;
+  agent_mode: string;
+  capture_mode: string;
+  turns_count: number;
+  total_credits: number;
+  total_duration_ms: number;
+  failed_tool_calls: number;
+  findings_count: number;
+  started_at: string | null;
+  last_activity_at: string | null;
+}
+
+export interface KiroWorkspaceSnapshotSummary {
+  captured_at: string | null;
+  steering: { path: string; scope: string; inclusion: string; file_match_pattern?: string | null }[];
+  skills: { name: string; path: string; description: string }[];
+  mcp_servers: { name: string; transport: string; disabled: boolean }[];
+  specs: string[];
+}
+
+export interface KiroRepoDetail {
+  repo: { owner: string; name: string; full_name: string };
+  summary: {
+    sessions_count: number;
+    turns_count: number;
+    analyzed_turns: number;
+    total_credits: number;
+    total_duration_ms: number;
+    total_tool_calls: number;
+    failed_tool_calls: number;
+    failure_rate: number | null;
+    open_suggestions: number;
+    models: Record<string, number>;
+    tools: { name: string; calls: number; errors: number; error_rate: number }[];
+    steering_loaded: { path: string; turns: number }[];
+    top_friction_entities: { entity_key: string; count: number; credits: number; duration_ms: number }[];
+    workspace_snapshot: KiroWorkspaceSnapshotSummary | null;
+  };
+  suggestions: KiroSuggestion[];
+  sessions: KiroSessionItem[];
+}
+
+export interface KiroTurnFinding {
+  id: number;
+  kind: string;
+  type: string;
+  statement: string;
+  entity_key: string | null;
+  rule_ref: string | null;
+  quote: string;
+  cost_credits: number;
+  cost_ms: number;
+  source: string;
+}
+
+export interface KiroTurnDetail {
+  id: number;
+  turn_index: number;
+  execution_id: string;
+  prompt: string;
+  stop_reason: string;
+  credits: number | null;
+  duration_ms: number | null;
+  tool_calls_count: number;
+  failed_tool_calls: number;
+  steering_loaded: string[];
+  status: string;
+  analysis_model: string | null;
+  analysis_error: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  tool_calls: { tool_call_id?: string; tool_use_id?: string; tool_name?: string; name?: string; status?: string; is_error?: boolean; duration_ms?: number | null; command?: string | null; path?: string | null }[];
+  subagents: { sub_execution_id?: string; agent_name?: string; tool_calls?: number; failed_tool_calls?: number }[];
+  flags: { flag: string; detail?: string; entity_key?: string | null }[];
+  entities: { canonical_key: string; category?: string }[];
+  findings: KiroTurnFinding[];
+}
+
+export interface KiroSessionDetail {
+  repo: { owner: string; name: string; full_name: string };
+  session: {
+    id: number;
+    external_session_id: string;
+    title: string;
+    model_id: string;
+    agent_mode: string;
+    capture_mode: string;
+    workspace_paths: string[];
+    workspace_snapshot: KiroWorkspaceSnapshotSummary | null;
+    running_state: Record<string, unknown>;
+    started_at: string | null;
+    last_activity_at: string | null;
+  };
+  turns: KiroTurnDetail[];
+}
+
+export const fetchKiroRepos = () => request<{ repos: KiroRepoSummaryItem[] }>("/api/local/kiro/repos");
+export const fetchKiroRepoDetail = (owner: string, name: string) =>
+  request<KiroRepoDetail>(`/api/local/kiro/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`);
+export const fetchKiroSessionDetail = (sessionRef: string | number) =>
+  request<KiroSessionDetail>(`/api/local/kiro/sessions/${encodeURIComponent(String(sessionRef))}`);
+export const updateKiroSuggestionStatus = (id: number, status: KiroSuggestionStatus) =>
+  request<{ suggestion: KiroSuggestion }>(`/api/local/kiro/suggestions/${id}/status`, { method: "POST", body: { status } });

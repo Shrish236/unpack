@@ -56,6 +56,7 @@ async def render_page(public_id: str, request: Request, render_token: str | None
 
 
 @router.get("/")
+@router.get("/kiro")
 @router.get("/home-{variant:int}")
 @router.get("/a/{public_id}")
 async def app_page(public_id: str | None = None, variant: int | None = None) -> Response:

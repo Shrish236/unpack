@@ -16,6 +16,7 @@ import PrPage from "./pages/PrPage";
 import Exec from "./pages/Exec";
 import Team from "./pages/Team";
 import Govern from "./pages/Govern";
+import LocalKiro from "./pages/LocalKiro";
 import "./styles/base.css";
 import "./styles/density.css"; // last: overrides the page sheets (see the file's header to revert)
 
@@ -40,6 +41,7 @@ function useRoute(): string {
     if (hash) return hash;
     const p = location.pathname.replace(/\/+$/, "");
     if (/^\/home-\d+$/.test(p)) return p;
+    if (p === "/kiro") return "/kiro";
     // /a/{public_id} is the link in PR comments and CLI output: it opens that analysis's PR page.
     const analysis = /^\/a\/([^/]+)$/.exec(p);
     if (analysis) return `/pr/${analysis[1]}`;
@@ -89,6 +91,7 @@ function renderRoute(route: string) {
   if (route === "/exec") return <Exec />;
   if (route === "/team") return <Team />;
   if (route === "/govern") return <Govern />;
+  if (route === "/kiro") return <LocalKiro />;
   return <Home live />;
 }
 
@@ -106,6 +109,7 @@ export default function App() {
           <a className="brand" href="#/"><Mark />Unpack</a>
           <nav className="nav-links" aria-label="Main">
             <a href="#/" aria-current={isHomeFamily ? "page" : undefined}>Product</a>
+            <a href="#/kiro" aria-current={route === "/kiro" ? "page" : undefined}>Kiro</a>
             <a href="#/exec" aria-current={route === "/exec" ? "page" : undefined}>Executive</a>
             <a href="#/team" aria-current={route === "/team" ? "page" : undefined}>Managers</a>
             <a href="#/pr" aria-current={route.startsWith("/pr") ? "page" : undefined}>PR analyses</a>

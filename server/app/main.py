@@ -16,7 +16,18 @@ from sqlalchemy import text
 from .config import require_valid_settings
 from .db import get_engine, session_scope
 from .errors import ApiError, api_error_handler, error_body
-from .routers import admin, auth, dashboard, governance, github_setup, images, ingest, live
+from .routers import (
+    admin,
+    auth,
+    dashboard,
+    github_setup,
+    governance,
+    images,
+    ingest,
+    live,
+    local_kiro,
+    turns_ingest,
+)
 
 CSP = (
     "default-src 'self'; "
@@ -64,6 +75,7 @@ async def headers(request: Request, call_next):
 
 
 app.include_router(ingest.router)
+app.include_router(turns_ingest.router)
 app.include_router(github_setup.router)
 app.include_router(auth.router)
 app.include_router(live.router)
@@ -71,6 +83,7 @@ app.include_router(admin.router)
 app.include_router(images.router)
 app.include_router(dashboard.router)
 app.include_router(governance.router)
+app.include_router(local_kiro.router)
 
 
 @app.get("/healthz")

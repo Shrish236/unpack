@@ -1,0 +1,484 @@
+"""Read and status-update endpoints for local Kiro V3 session usage and suggestions."""
+
+from __future__ import annotations
+
+import hmac
+from collections import Counter, defaultdict
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel
+from sqlalchemy import desc, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..config import settings
+from ..db import get_db
+from ..deps import bearer, viewer
+from ..errors import ApiError
+from ..models import AgentSession, Repo, RepoSuggestion, Turn, TurnFinding
+from .turns_ingest import _is_local_mode
+
+router = APIRouter(prefix="/api/local/kiro")
+
+
+class SuggestionStatusBody(BaseModel):
+    status: Literal["open", "accepted", "dismissed"]
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt is not None else None
+
+
+async def _require_local_or_viewer(
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> None:
+    """Allow seamless local access on localhost/DEV_VIEWER_LOGIN; require auth on remote deployments."""
+    if _is_local_mode():
+        return
+    token = bearer(request)
+    if token and settings.ADMIN_TOKEN and hmac.compare_digest(token, settings.ADMIN_TOKEN):
+        return
+    await viewer(request, db)
+
+
+def _serialize_suggestion(row: RepoSuggestion) -> dict[str, Any]:
+    return {
+        "id": int(row.id),
+        "fingerprint": row.fingerprint,
+        "kind": row.kind,
+        "title": row.title,
+        "statement": row.statement,
+        "target_path": row.target_path,
+        "draft_content": row.draft_content or "",
+        "entity_key": row.entity_key,
+        "session_count": int(row.session_count or 0),
+        "occurrence_count": int(row.occurrence_count or 0),
+        "total_credits": round(float(row.total_credits or 0.0), 4),
+        "total_duration_ms": int(row.total_duration_ms or 0),
+        "evidence": row.evidence if isinstance(row.evidence, list) else [],
+        "status": row.status,
+        "first_seen_at": _iso(row.first_seen_at),
+        "last_seen_at": _iso(row.last_seen_at),
+    }
+
+
+def _summarize_workspace_snapshot(snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(snapshot, dict):
+        return None
+    steering = snapshot.get("steering") or []
+    skills = snapshot.get("skills") or []
+    mcp_servers = snapshot.get("mcp_servers") or []
+    specs = snapshot.get("specs") or []
+    return {
+        "captured_at": snapshot.get("captured_at"),
+        "steering": [
+            {
+                "path": item.get("path", ""),
+                "scope": item.get("scope", "repo"),
+                "inclusion": item.get("inclusion", "always"),
+                "file_match_pattern": item.get("file_match_pattern"),
+            }
+            for item in steering
+            if isinstance(item, dict)
+        ],
+        "skills": [
+            {
+                "name": item.get("name", ""),
+                "path": item.get("path", ""),
+                "description": item.get("description", ""),
+            }
+            for item in skills
+            if isinstance(item, dict)
+        ],
+        "mcp_servers": [
+            {
+                "name": item.get("name", ""),
+                "transport": item.get("transport", ""),
+                "disabled": bool(item.get("disabled", False)),
+            }
+            for item in mcp_servers
+            if isinstance(item, dict)
+        ],
+        "specs": [str(s) for s in specs if isinstance(s, str)],
+    }
+
+
+@router.get("/repos", dependencies=[Depends(_require_local_or_viewer)])
+async def list_kiro_repos(db: Annotated[AsyncSession, Depends(get_db)]) -> dict[str, Any]:
+    """List repositories that have captured Kiro V3 sessions with rollup metrics."""
+    session_rows = (
+        await db.execute(
+            select(
+                AgentSession.repo_id,
+                func.count(AgentSession.id).label("sessions_count"),
+                func.max(AgentSession.last_activity_at).label("last_activity_at"),
+            )
+            .group_by(AgentSession.repo_id)
+        )
+    ).all()
+    if not session_rows:
+        return {"repos": []}
+
+    repo_ids = [int(r.repo_id) for r in session_rows]
+    repos_by_id = {
+        int(r.id): r
+        for r in (await db.execute(select(Repo).where(Repo.id.in_(repo_ids)))).scalars().all()
+    }
+
+    turn_rows = (
+        await db.execute(
+            select(
+                Turn.repo_id,
+                func.count(Turn.id).label("turns_count"),
+                func.coalesce(func.sum(Turn.credits), 0.0).label("total_credits"),
+                func.coalesce(func.sum(Turn.failed_tool_calls), 0).label("failed_tool_calls"),
+            )
+            .where(Turn.repo_id.in_(repo_ids))
+            .group_by(Turn.repo_id)
+        )
+    ).all()
+    turns_by_repo = {int(r.repo_id): r for r in turn_rows}
+
+    sugg_rows = (
+        await db.execute(
+            select(
+                RepoSuggestion.repo_id,
+                func.count(RepoSuggestion.id).label("open_suggestions"),
+            )
+            .where(RepoSuggestion.repo_id.in_(repo_ids), RepoSuggestion.status == "open")
+            .group_by(RepoSuggestion.repo_id)
+        )
+    ).all()
+    sugg_by_repo = {int(r.repo_id): int(r.open_suggestions) for r in sugg_rows}
+
+    items: list[dict[str, Any]] = []
+    for row in session_rows:
+        repo_id = int(row.repo_id)
+        repo = repos_by_id.get(repo_id)
+        if repo is None:
+            continue
+        t = turns_by_repo.get(repo_id)
+        items.append(
+            {
+                "owner": repo.owner,
+                "name": repo.name,
+                "full_name": f"{repo.owner}/{repo.name}",
+                "sessions_count": int(row.sessions_count or 0),
+                "turns_count": int(t.turns_count) if t else 0,
+                "total_credits": round(float(t.total_credits), 4) if t else 0.0,
+                "failed_tool_calls": int(t.failed_tool_calls) if t else 0,
+                "open_suggestions": sugg_by_repo.get(repo_id, 0),
+                "last_activity_at": _iso(row.last_activity_at),
+            }
+        )
+
+    items.sort(key=lambda r: r["last_activity_at"] or "", reverse=True)
+    return {"repos": items}
+
+
+@router.get("/repos/{owner}/{name}", dependencies=[Depends(_require_local_or_viewer)])
+async def get_kiro_repo_detail(
+    owner: str,
+    name: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Return Kiro usage metrics, recent sessions, and actionable suggestions for one repository."""
+    repo = (
+        await db.execute(select(Repo).where(Repo.owner == owner, Repo.name == name))
+    ).scalar_one_or_none()
+    if repo is None:
+        raise ApiError(404, "repo_not_found", f"repository {owner}/{name} not found")
+
+    sessions = list(
+        (
+            await db.execute(
+                select(AgentSession)
+                .where(AgentSession.repo_id == repo.id)
+                .order_by(desc(AgentSession.last_activity_at), desc(AgentSession.id))
+            )
+        ).scalars().all()
+    )
+    turns = list(
+        (
+            await db.execute(
+                select(Turn)
+                .where(Turn.repo_id == repo.id)
+                .order_by(Turn.session_id, Turn.turn_index)
+            )
+        ).scalars().all()
+    )
+    findings = list(
+        (
+            await db.execute(select(TurnFinding).where(TurnFinding.repo_id == repo.id))
+        ).scalars().all()
+    )
+    suggestions = list(
+        (
+            await db.execute(
+                select(RepoSuggestion)
+                .where(RepoSuggestion.repo_id == repo.id)
+            )
+        ).scalars().all()
+    )
+
+    total_credits = 0.0
+    total_duration_ms = 0
+    total_tool_calls = 0
+    failed_tool_calls = 0
+    analyzed_turns = 0
+    models_counter: Counter[str] = Counter()
+    steering_counter: Counter[str] = Counter()
+    tool_totals: dict[str, list[int]] = defaultdict(lambda: [0, 0])  # [calls, errors]
+
+    turns_by_session: dict[int, list[Turn]] = defaultdict(list)
+    session_model_map = {int(s.id): (s.model_id or "unknown") for s in sessions}
+
+    for t in turns:
+        turns_by_session[int(t.session_id)].append(t)
+        if t.credits is not None:
+            total_credits += float(t.credits)
+        if t.duration_ms is not None:
+            total_duration_ms += int(t.duration_ms)
+        total_tool_calls += int(t.tool_calls_count or 0)
+        failed_tool_calls += int(t.failed_tool_calls or 0)
+        if t.status == "done":
+            analyzed_turns += 1
+        models_counter[session_model_map.get(int(t.session_id), "unknown")] += 1
+
+        for sp in (t.steering_loaded or []):
+            if isinstance(sp, str) and sp:
+                steering_counter[sp] += 1
+
+        parsed = t.parsed if isinstance(t.parsed, dict) else {}
+        for tc in parsed.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
+            tname = str(tc.get("tool_name") or tc.get("name") or "unknown")
+            tool_totals[tname][0] += 1
+            if tc.get("is_error") or tc.get("status") in ("error", "failed", "denied"):
+                tool_totals[tname][1] += 1
+
+    findings_by_session: Counter[int] = Counter()
+    friction_entities: dict[str, dict[str, Any]] = {}
+    for f in findings:
+        findings_by_session[int(f.session_id)] += 1
+        if f.kind == "friction" and f.entity_key:
+            bucket = friction_entities.setdefault(
+                f.entity_key,
+                {"entity_key": f.entity_key, "count": 0, "credits": 0.0, "duration_ms": 0},
+            )
+            bucket["count"] += 1
+            bucket["credits"] = round(bucket["credits"] + float(f.cost_credits or 0.0), 4)
+            bucket["duration_ms"] += int(f.cost_ms or 0)
+
+    tools_summary = [
+        {
+            "name": tool_name,
+            "calls": counts[0],
+            "errors": counts[1],
+            "error_rate": round(counts[1] / counts[0], 4) if counts[0] else 0.0,
+        }
+        for tool_name, counts in sorted(tool_totals.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    ]
+    steering_summary = [
+        {"path": path, "turns": count}
+        for path, count in steering_counter.most_common(20)
+    ]
+    top_friction = sorted(
+        friction_entities.values(),
+        key=lambda x: (-x["count"], -x["credits"], x["entity_key"]),
+    )[:15]
+
+    latest_snapshot = None
+    for s in sessions:
+        if isinstance(s.workspace_snapshot, dict):
+            latest_snapshot = _summarize_workspace_snapshot(s.workspace_snapshot)
+            break
+
+    status_rank = {"open": 0, "accepted": 1, "dismissed": 2}
+    suggestions.sort(
+        key=lambda row: (
+            status_rank.get(row.status, 9),
+            -int(row.session_count or 0),
+            -int(row.occurrence_count or 0),
+            -float(row.total_credits or 0.0),
+            int(row.id),
+        )
+    )
+
+    session_items: list[dict[str, Any]] = []
+    for s in sessions[:30]:
+        sturns = turns_by_session.get(int(s.id), [])
+        scredits = sum(float(t.credits or 0.0) for t in sturns)
+        sdur = sum(int(t.duration_ms or 0) for t in sturns)
+        sfail = sum(int(t.failed_tool_calls or 0) for t in sturns)
+        session_items.append(
+            {
+                "id": int(s.id),
+                "external_session_id": s.external_session_id,
+                "title": s.title or s.external_session_id,
+                "model_id": s.model_id,
+                "agent_mode": s.agent_mode,
+                "capture_mode": s.capture_mode,
+                "turns_count": len(sturns),
+                "total_credits": round(scredits, 4),
+                "total_duration_ms": sdur,
+                "failed_tool_calls": sfail,
+                "findings_count": findings_by_session.get(int(s.id), 0),
+                "started_at": _iso(s.started_at),
+                "last_activity_at": _iso(s.last_activity_at),
+            }
+        )
+
+    return {
+        "repo": {
+            "owner": repo.owner,
+            "name": repo.name,
+            "full_name": f"{repo.owner}/{repo.name}",
+        },
+        "summary": {
+            "sessions_count": len(sessions),
+            "turns_count": len(turns),
+            "analyzed_turns": analyzed_turns,
+            "total_credits": round(total_credits, 4),
+            "total_duration_ms": total_duration_ms,
+            "total_tool_calls": total_tool_calls,
+            "failed_tool_calls": failed_tool_calls,
+            "failure_rate": round(failed_tool_calls / total_tool_calls, 4) if total_tool_calls else None,
+            "open_suggestions": sum(1 for s in suggestions if s.status == "open"),
+            "models": dict(models_counter),
+            "tools": tools_summary,
+            "steering_loaded": steering_summary,
+            "top_friction_entities": top_friction,
+            "workspace_snapshot": latest_snapshot,
+        },
+        "suggestions": [_serialize_suggestion(s) for s in suggestions],
+        "sessions": session_items,
+    }
+
+
+@router.get("/sessions/{session_ref}", dependencies=[Depends(_require_local_or_viewer)])
+async def get_kiro_session_detail(
+    session_ref: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Return turn-by-turn breakdown and findings for one Kiro session (by numeric ID or external_session_id)."""
+    session_row: AgentSession | None = None
+    if session_ref.isdigit():
+        session_row = await db.get(AgentSession, int(session_ref))
+    if session_row is None:
+        session_row = (
+            await db.execute(
+                select(AgentSession)
+                .where(AgentSession.external_session_id == session_ref)
+                .order_by(desc(AgentSession.last_activity_at), desc(AgentSession.id))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    if session_row is None:
+        raise ApiError(404, "session_not_found", f"session {session_ref} not found")
+
+    repo = await db.get(Repo, session_row.repo_id)
+    turns = list(
+        (
+            await db.execute(
+                select(Turn)
+                .where(Turn.session_id == session_row.id)
+                .order_by(Turn.turn_index)
+            )
+        ).scalars().all()
+    )
+    findings = list(
+        (
+            await db.execute(
+                select(TurnFinding)
+                .where(TurnFinding.session_id == session_row.id)
+                .order_by(TurnFinding.id)
+            )
+        ).scalars().all()
+    )
+    findings_by_turn: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for f in findings:
+        findings_by_turn[int(f.turn_id)].append(
+            {
+                "id": int(f.id),
+                "kind": f.kind,
+                "type": f.type,
+                "statement": f.statement,
+                "entity_key": f.entity_key,
+                "rule_ref": f.rule_ref,
+                "quote": f.quote,
+                "cost_credits": round(float(f.cost_credits or 0.0), 4),
+                "cost_ms": int(f.cost_ms or 0),
+                "source": f.source,
+            }
+        )
+
+    turn_items: list[dict[str, Any]] = []
+    for t in turns:
+        parsed = t.parsed if isinstance(t.parsed, dict) else {}
+        tier0 = t.tier0_signals if isinstance(t.tier0_signals, dict) else {}
+        turn_items.append(
+            {
+                "id": int(t.id),
+                "turn_index": int(t.turn_index),
+                "execution_id": t.execution_id,
+                "prompt": t.prompt,
+                "stop_reason": t.stop_reason,
+                "credits": round(float(t.credits), 4) if t.credits is not None else None,
+                "duration_ms": int(t.duration_ms) if t.duration_ms is not None else None,
+                "tool_calls_count": int(t.tool_calls_count or 0),
+                "failed_tool_calls": int(t.failed_tool_calls or 0),
+                "steering_loaded": t.steering_loaded if isinstance(t.steering_loaded, list) else [],
+                "status": t.status,
+                "analysis_model": t.analysis_model,
+                "analysis_error": t.analysis_error,
+                "started_at": _iso(t.started_at),
+                "ended_at": _iso(t.ended_at),
+                "tool_calls": parsed.get("tool_calls") or [],
+                "subagents": parsed.get("subagents") or [],
+                "flags": tier0.get("flags") or [],
+                "entities": tier0.get("entities") or [],
+                "findings": findings_by_turn.get(int(t.id), []),
+            }
+        )
+
+    return {
+        "repo": {
+            "owner": repo.owner if repo else "",
+            "name": repo.name if repo else "",
+            "full_name": f"{repo.owner}/{repo.name}" if repo else "",
+        },
+        "session": {
+            "id": int(session_row.id),
+            "external_session_id": session_row.external_session_id,
+            "title": session_row.title or session_row.external_session_id,
+            "model_id": session_row.model_id,
+            "agent_mode": session_row.agent_mode,
+            "capture_mode": session_row.capture_mode,
+            "workspace_paths": session_row.workspace_paths or [],
+            "workspace_snapshot": _summarize_workspace_snapshot(session_row.workspace_snapshot),
+            "running_state": session_row.running_state or {},
+            "started_at": _iso(session_row.started_at),
+            "last_activity_at": _iso(session_row.last_activity_at),
+        },
+        "turns": turn_items,
+    }
+
+
+@router.post("/suggestions/{suggestion_id}/status", dependencies=[Depends(_require_local_or_viewer)])
+async def update_suggestion_status(
+    suggestion_id: int,
+    body: SuggestionStatusBody,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Mark a suggestion as accepted, dismissed, or open again."""
+    row = await db.get(RepoSuggestion, suggestion_id)
+    if row is None:
+        raise ApiError(404, "suggestion_not_found", f"suggestion {suggestion_id} not found")
+    row.status = body.status
+    await db.commit()
+    await db.refresh(row)
+    return {"suggestion": _serialize_suggestion(row)}

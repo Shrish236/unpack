@@ -431,6 +431,10 @@ def get_llm_client() -> LLMClient:
     global _mock_client
     if _override_client is not None:
         return _override_client
+    if settings.GEMINI_BACKEND == "kiro_cli":
+        from .kiro_cli import KiroCLIClient
+
+        return KiroCLIClient()
     if settings.GEMINI_BACKEND == "mock":  # no key, no quota: see llm/mock.py
         if _mock_client is None:
             from .mock import MockLLMClient
