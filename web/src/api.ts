@@ -432,7 +432,7 @@ export interface KiroTurnDetail {
   analysis_error: string | null;
   started_at: string | null;
   ended_at: string | null;
-  tool_calls: { tool_use_id?: string; name?: string; status?: string; is_error?: boolean; duration_ms?: number | null; command?: string | null; path?: string | null }[];
+  tool_calls: { tool_call_id?: string; tool_use_id?: string; tool_name?: string; name?: string; status?: string; is_error?: boolean; duration_ms?: number | null; command?: string | null; path?: string | null }[];
   subagents: { sub_execution_id?: string; agent_name?: string; tool_calls?: number; failed_tool_calls?: number }[];
   flags: { flag: string; detail?: string; entity_key?: string | null }[];
   entities: { canonical_key: string; category?: string }[];

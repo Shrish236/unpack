@@ -109,7 +109,15 @@ async def test_kiro_cli_client_flags_anti_recursion_and_cleanup(tmp_path: Path):
     # First call: headless V3 stream-json with zero trusted tools in isolated eval-stage dir
     call1 = invocations[0]
     assert call1["argv"] == [
-        "chat", "--v3", "--no-interactive", "--output-format", "stream-json", "--trust-tools=", "--effort", "low",
+        "chat",
+        "--v3",
+        "--no-interactive",
+        "--trust-workspace",
+        "--output-format",
+        "stream-json",
+        "--trust-tools=",
+        "--effort",
+        "low",
     ]
     assert is_internal_eval_path(call1["cwd"], state_dir=state_dir) is True
     assert call1["stdin_len"] > 50
@@ -282,3 +290,44 @@ def test_real_kiro_cli_binary_detected_when_installed():
         found = resolve_kiro_binary()
         assert found is not None
         assert Path(found).name == "kiro-cli"
+
+
+def test_parse_live_kiro_3_10_3_stream_json():
+    stream = "\n".join(
+        [
+            json.dumps(
+                {
+                    "type": "sessionUpdate",
+                    "data": {
+                        "sessionId": "sess_live_999",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": '{"findings": []}'},
+                        },
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "metadata",
+                    "data": {"sessionId": "sess_live_999", "meteringUsage": [{"value": 0.02, "unit": "credit"}]},
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "runFinished",
+                    "data": {
+                        "sessionId": "sess_live_999",
+                        "status": "success",
+                        "stopReason": "end_turn",
+                        "finalText": '{"findings": []}',
+                        "finalTextTruncated": False,
+                    },
+                }
+            ),
+        ]
+    )
+    text, sid, err = parse_stream_json_output(stream)
+    assert err is None
+    assert sid == "sess_live_999"
+    assert json.loads(text) == {"findings": []}

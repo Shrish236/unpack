@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from server.app.pipeline.kiro_transcript import (
     extract_tier0_signals,
     parse_kiro_session,
@@ -181,3 +183,88 @@ def test_searchable_texts_supports_verbatim_quote_verification():
     assert "Do not add new dependencies; use retry_http" in blob
     assert "503 Service Unavailable" in blob
     assert "Use retry_http from src/http_utils.py" in blob
+
+
+def test_parse_live_kiro_3_10_3_record_shapes():
+    """Verify exact on-disk JSONL shapes emitted by kiro-cli 3.10.3."""
+    lines = [
+        {
+            "id": "u1",
+            "timestamp": "2026-12-15T18:30:57.459Z",
+            "payload": {"type": "user", "content": "Read math_utils.py"},
+        },
+        {
+            "id": "ts1",
+            "timestamp": "2026-12-15T18:30:57.521Z",
+            "payload": {"type": "turn_start", "executionId": "exec-live", "turnId": "exec-live"},
+        },
+        {
+            "id": "st1",
+            "timestamp": "2026-12-15T18:30:57.604Z",
+            "payload": {
+                "type": "steering_inclusion",
+                "documents": ["file:///tmp/demo/.kiro/steering/style.md"],
+                "executionId": "exec-live",
+            },
+        },
+        {
+            "id": "tc1",
+            "timestamp": "2026-12-15T18:30:58.549Z",
+            "payload": {
+                "type": "tool_call",
+                "toolCallId": "call_1",
+                "toolName": "read_file",
+                "args": {"path": "/missing/math_utils.py"},
+                "executionId": "exec-live",
+            },
+        },
+        {
+            "id": "tr1",
+            "timestamp": "2026-12-15T18:30:58.688Z",
+            "payload": {
+                "type": "tool_result",
+                "toolCallId": "call_1",
+                "content": "ENOENT: no such file",
+                "success": False,
+                "status": "failed",
+                "executionId": "exec-live",
+            },
+        },
+        {
+            "id": "us1",
+            "timestamp": "2026-12-15T18:31:02.804Z",
+            "payload": {
+                "type": "usage_summary",
+                "promptTurnSummaries": [
+                    {"unit": "credit", "unitPlural": "credits", "usage": 0.03439, "usedTools": ["read_file"]}
+                ],
+                "elapsedTime": 5264,
+                "status": "success",
+                "executionId": "exec-live",
+            },
+        },
+        {
+            "id": "se1",
+            "timestamp": "2026-12-15T18:31:02.805Z",
+            "payload": {"type": "session_event", "category": "session_pause", "context": {"executionId": "exec-live"}},
+        },
+        {
+            "id": "te1",
+            "timestamp": "2026-12-15T18:31:02.785Z",
+            "payload": {"type": "turn_end", "stopReason": "end_turn", "executionId": "exec-live"},
+        },
+    ]
+    parsed = parse_kiro_session(session_meta={"id": "sess_live", "modelId": "qwen3-coder-next"}, lines=lines)
+    assert parsed.unknown_record_types == []
+    assert len(parsed.turns) == 1
+    turn = parsed.turns[0]
+    assert turn.credits == pytest.approx(0.03439, abs=1e-5)
+    assert turn.duration_ms == 5264
+    assert turn.steering_loaded == [".kiro/steering/style.md"]
+    assert len(turn.tool_calls) == 1
+    assert turn.tool_calls[0].is_error is True
+    assert turn.tool_calls[0].status == "error"
+
+    tier0 = extract_tier0_signals(turn)
+    assert tier0["failed_tool_calls"] == 1
+    assert tier0["should_run_llm"] is True

@@ -430,6 +430,8 @@ def _make_tool_call(payload: dict[str, Any], ts: str) -> KiroToolCall:
 def _apply_tool_result(tc: KiroToolCall, payload: dict[str, Any]) -> None:
     raw_status = str(payload.get("status") or "").strip().lower()
     is_error = bool(payload.get("isError") or payload.get("is_error"))
+    if payload.get("success") is False:
+        is_error = True
     output = _flatten_text(payload.get("content") if "content" in payload else payload.get("output"))
     exit_code = payload.get("exitCode")
     if exit_code is None:
@@ -444,7 +446,7 @@ def _apply_tool_result(tc: KiroToolCall, payload: dict[str, Any]) -> None:
         tc.denied = True
         tc.is_error = True
         tc.status = "denied"
-    elif is_error or raw_status == "error":
+    elif is_error or raw_status in ("error", "failed"):
         tc.is_error = True
         tc.status = "error"
     else:
@@ -452,22 +454,30 @@ def _apply_tool_result(tc: KiroToolCall, payload: dict[str, Any]) -> None:
     tc.output_preview = output[:4000]
 
 
+def _normalize_steering_ref(raw: str) -> str:
+    ref = raw.strip().removeprefix("file://")
+    idx = ref.find(".kiro/steering/")
+    if idx != -1:
+        return ref[idx:]
+    return ref
+
+
 def _extract_steering_paths(payload: dict[str, Any]) -> list[str]:
     found: list[str] = []
-    for key in ("files", "paths", "steeringFiles", "steering_files"):
+    for key in ("files", "paths", "documents", "steeringFiles", "steering_files", "steeringDocuments"):
         val = payload.get(key)
         if isinstance(val, list):
             for item in val:
                 if isinstance(item, str) and item.strip():
-                    found.append(item.strip())
+                    found.append(_normalize_steering_ref(item))
                 elif isinstance(item, dict):
-                    p = item.get("path") or item.get("file") or item.get("name")
+                    p = item.get("path") or item.get("file") or item.get("id") or item.get("uri") or item.get("name")
                     if isinstance(p, str) and p.strip():
-                        found.append(p.strip())
+                        found.append(_normalize_steering_ref(p))
     for key in ("file", "path", "filePath", "name"):
         val = payload.get(key)
         if isinstance(val, str) and val.strip():
-            found.append(val.strip())
+            found.append(_normalize_steering_ref(val))
     return found
 
 
@@ -632,12 +642,20 @@ def parse_kiro_session(
             if rec_type == "session_start":
                 if payload.get("agentType"):
                     entry["agent_type"] = str(payload["agentType"])
-                entry["has_system_prompt"] = bool(payload.get("systemPrompt") or payload.get("system_prompt"))
+                entry["has_system_prompt"] = bool(
+                    payload.get("systemPrompt") or payload.get("system_prompt") or payload.get("content")
+                )
+                for spath in _extract_steering_paths(payload):
+                    if spath not in turn.steering_loaded:
+                        turn.steering_loaded.append(spath)
             else:
                 text = _flatten_text(payload.get("content") or payload.get("output") or payload.get("note"))
                 if text:
                     entry["text"] = text[:1000]
             turn.context_injections.append(entry)
+        elif rec_type == "session_event":
+            # Normal Kiro V3 lifecycle events (e.g. session_pause); ignore silently.
+            return
         elif rec_type == "pending_interaction":
             tc_id = str(payload.get("toolCallId") or payload.get("tool_call_id") or "")
             if tc_id:
@@ -718,13 +736,28 @@ def parse_kiro_session(
             raw_credits = payload.get("credits")
             if isinstance(raw_credits, (int, float)):
                 turn.credits = float(raw_credits)
+            else:
+                summaries = payload.get("promptTurnSummaries")
+                if isinstance(summaries, list):
+                    credit_sum = 0.0
+                    found_credit = False
+                    for item in summaries:
+                        if not isinstance(item, dict):
+                            continue
+                        unit = str(item.get("unit") or item.get("unitPlural") or "").lower()
+                        val = item.get("usage")
+                        if isinstance(val, (int, float)) and ("credit" in unit or not unit):
+                            credit_sum += float(val)
+                            found_credit = True
+                    if found_credit:
+                        turn.credits = credit_sum
             raw_dur = payload.get("elapsedTimeMs")
             if raw_dur is None:
                 raw_dur = payload.get("durationMs")
             if raw_dur is None and isinstance(payload.get("elapsedTime"), (int, float)):
-                # elapsedTime may be in seconds or milliseconds; treat small floats as seconds
+                # Kiro 3.10.3 emits integer milliseconds in `elapsedTime`; older fixtures may emit fractional seconds.
                 val = float(payload["elapsedTime"])
-                raw_dur = int(val * 1000) if val < 1000 else int(val)
+                raw_dur = int(val * 1000) if isinstance(payload["elapsedTime"], float) and val < 1000 else int(val)
             if isinstance(raw_dur, (int, float)):
                 turn.duration_ms = int(raw_dur)
             if isinstance(payload.get("inputTokens"), int):

@@ -255,9 +255,9 @@ async def get_kiro_repo_detail(
         for tc in parsed.get("tool_calls") or []:
             if not isinstance(tc, dict):
                 continue
-            tname = str(tc.get("name") or "unknown")
+            tname = str(tc.get("tool_name") or tc.get("name") or "unknown")
             tool_totals[tname][0] += 1
-            if tc.get("is_error") or tc.get("status") == "error":
+            if tc.get("is_error") or tc.get("status") in ("error", "failed", "denied"):
                 tool_totals[tname][1] += 1
 
     findings_by_session: Counter[int] = Counter()

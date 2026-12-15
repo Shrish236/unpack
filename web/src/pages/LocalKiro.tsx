@@ -217,14 +217,14 @@ function SessionInspector({ sessionId }: { sessionId: number | null }) {
                     </thead>
                     <tbody>
                       {t.tool_calls.map((tc, idx) => (
-                        <tr key={tc.tool_use_id || idx}>
-                          <td className="mono">{tc.name || "tool"}</td>
+                        <tr key={tc.tool_call_id || tc.tool_use_id || idx}>
+                          <td className="mono">{tc.tool_name || tc.name || "tool"}</td>
                           <td className="mono" style={{ maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis" }}>
                             {tc.command || tc.path || "—"}
                           </td>
                           <td>
-                            <span className={`chip ${tc.is_error || tc.status === "error" ? "bad" : "ok"}`}>
-                              {tc.is_error || tc.status === "error" ? "error" : tc.status || "ok"}
+                            <span className={`chip ${tc.is_error || tc.status === "error" || tc.status === "failed" ? "bad" : "ok"}`}>
+                              {tc.is_error || tc.status === "error" || tc.status === "failed" ? "error" : tc.status || "ok"}
                             </span>
                           </td>
                           <td className="mono">{fmtDuration(tc.duration_ms)}</td>

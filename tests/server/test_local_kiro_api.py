@@ -145,6 +145,8 @@ async def test_local_kiro_end_to_end_watcher_ingest_analyze_read_and_status(clie
     assert detail["summary"]["turns_count"] == 3
     assert detail["summary"]["total_credits"] > 0
     assert detail["summary"]["total_tool_calls"] >= 2
+    assert detail["summary"]["tools"]
+    assert all(t["name"] != "unknown" for t in detail["summary"]["tools"])
     assert detail["summary"]["workspace_snapshot"] is not None
     assert len(detail["summary"]["workspace_snapshot"]["steering"]) == 1
     assert len(detail["sessions"]) == 1

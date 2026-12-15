@@ -72,13 +72,18 @@ def _extract_text_from_event(event: dict[str, Any]) -> str:
     data = event.get("data") if isinstance(event.get("data"), dict) else event
 
     # Skip tool/thought/metadata events
-    if ev_type in ("reasoning", "thinking", "thought", "tool_call", "tool_result", "usage", "usage_summary"):
+    if ev_type in ("reasoning", "thinking", "thought", "tool_call", "tool_result", "usage", "usage_summary", "metadata"):
         return ""
 
-    # ACP update envelope: {"params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "..."}}}}
-    params = event.get("params") if isinstance(event.get("params"), dict) else None
-    if params and isinstance(params.get("update"), dict):
-        upd = params["update"]
+    # ACP update envelope in either `event["data"]["update"]` (kiro-cli 3.10.3) or `event["params"]["update"]`
+    upd = None
+    if isinstance(data.get("update"), dict):
+        upd = data["update"]
+    else:
+        params = event.get("params") if isinstance(event.get("params"), dict) else None
+        if params and isinstance(params.get("update"), dict):
+            upd = params["update"]
+    if upd is not None:
         su = str(upd.get("sessionUpdate") or "").lower()
         if "message" in su and "thought" not in su:
             content = upd.get("content")
@@ -130,6 +135,7 @@ def parse_stream_json_output(stdout: str) -> tuple[str, str | None, dict[str, An
 
     session_id: str | None = None
     run_error: dict[str, Any] | None = None
+    final_text: str | None = None
     chunks: list[str] = []
     parsed_any_event = False
 
@@ -159,10 +165,19 @@ def parse_stream_json_output(stdout: str) -> tuple[str, str | None, dict[str, An
             run_error = obj.get("data") if isinstance(obj.get("data"), dict) else {"message": str(obj)}
             continue
 
+        if obj.get("type") == "runFinished":
+            fdata = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+            ft = fdata.get("finalText")
+            if isinstance(ft, str) and ft.strip() and not fdata.get("finalTextTruncated"):
+                final_text = ft.strip()
+            continue
+
         piece = _extract_text_from_event(obj)
         if piece:
             chunks.append(piece)
 
+    if final_text:
+        return final_text, session_id, run_error
     if chunks:
         return "".join(chunks).strip(), session_id, run_error
     if parsed_any_event and run_error is not None:
@@ -263,6 +278,7 @@ class KiroCLIClient:
             "chat",
             "--v3",
             "--no-interactive",
+            "--trust-workspace",
             "--output-format",
             "stream-json",
             "--trust-tools=",
