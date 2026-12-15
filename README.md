@@ -2,16 +2,16 @@
 
 # Unpack
 
-**Session analysis, response validation and governance for AI coding agents.**
+**Turn-by-turn session observability, evidence-checked analysis, and human-reviewed improvement suggestions for AI coding agents.**
 
-Unpack reads what your agents and your developers actually did, checks every claim against evidence,<br>
-and turns repeated human corrections into policies your team approves and tracks.
+Unpack captures what your coding agents and developers actually did, verifies every claim against verbatim transcript evidence,<br>
+and turns repeated corrections, skill gaps, and tool friction into actionable steering/skill drafts and team policies.
 
 [![Live demo](https://img.shields.io/badge/live%20demo-GitHub%20Pages-2ea44f)](https://shrish236.github.io/unpack/)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
 [![Node](https://img.shields.io/badge/node-20%2B-339933)](web/package.json)
 
-[Live demo](https://shrish236.github.io/unpack/) · [What Unpack does](#what-unpack-does) · [Quickstart](#quickstart) · [PR analysis](#pr-analysis) · [Documentation](docs/README.md)
+[Kiro V3 local observability](#kiro-v3-local-observability) · [Quickstart](#quickstart) · [What Unpack does](#what-unpack-does) · [PR analysis](#pr-analysis) · [Live demo](https://shrish236.github.io/unpack/) · [Docs](docs/README.md)
 
 <img src="docs/images/executive.png" alt="The executive dashboard: skill adherence, repeat overrides, claims verified by code and changes nobody asked for" width="860">
 
@@ -21,243 +21,325 @@ and turns repeated human corrections into policies your team approves and tracks
 
 ## Why
 
-Agents now make engineering decisions all day: which dependency to add, which schema to use, whether to skip a test, whether to follow the team's rules. Nobody records those decisions, compares them across teams, or checks whether the agent's account of its own work is true.
+Coding agents make engineering decisions all day: which library to pull in, which pattern to follow, whether to retry a failing tool, whether to follow your steering rules. Most of that context vanishes as soon as the terminal closes.
 
-The result is that companies cannot answer basic questions:
+Unpack answers practical questions from ground-truth session data:
 
-- Do our agents follow our own rules, and how often?
-- When a developer corrects an agent, does the same correction come back next week?
-- Did the agent really do what it said it did, and did it do something nobody asked for?
-- Which decisions turned out badly, and did any policy exist for them?
+- **Where are agent credits and time actually going?** Which tools fail most, which files/MCP servers cause rework loops, and how often are steering files loaded?
+- **What do developers keep repeating to their agent?** Which corrections or missing conventions should become a `.kiro/steering/*.md` rule or `.kiro/skills/*/SKILL.md` skill?
+- **Did the agent follow our rules and do what it claimed?** Every extracted finding is checked against verbatim transcript quotes and deterministic facts — never taken on faith.
+- **For teams & PR reviewers:** Why did each function in a PR change, which changes lack test reach, and which repeated overrides should graduate into tracked team policies?
 
-Unpack answers these from evidence. It works in three steps: **analyse** the agent session, **validate** what the agent said, **govern** what happens next.
+> **AI proposes, evidence decides.** Deterministic signals (tool errors, credits, denials, reverts, test runs, diffs) are computed directly from raw transcripts with no LLM involved. Any LLM-extracted finding must include a **verbatim quote** verified against the exact turn before it is stored. And Unpack **never silently mutates `.kiro/` or agent behavior** — every suggestion is surfaced for a human to review, copy, or dismiss.
 
-> **AI proposes, evidence decides.** A model extracts decisions and writes explanations. Everything that can be checked deterministically is checked deterministically (did the tests run, did they pass, was there an edit after the last run, is the claimed change in the diff), and the model never grades its own claims.
+---
 
-## What Unpack does
+## Current Capabilities at a Glance
 
-### 1. Analyse agent sessions
+| Capability | Status | Harness / Scope |
+|---|---|---|
+| **Passive Kiro V3 watcher & repo segregation** (`unpack kiro watch` / `sync` / `install`) | Available | Kiro CLI V3 (`@kiro/agent`, tested on `kiro-cli 3.10.3`) |
+| **Zero-API-key turn analysis via local `kiro-cli`** | Available | Reuses existing `kiro-cli login` subscription (`qwen3-coder-next` 0.05x, `auto`, etc.) |
+| **Local Kiro usage & suggestions UI (`#/kiro`) + CLI (`unpack kiro suggestions`)** | Available | Single-developer local loop (usage KPIs, turn inspector, draft steering/skill snippets) |
+| **Pre-push session capture & local secret scrubbing** (`unpack install` / `unpack push`) | Available | Gemini CLI, Antigravity, Claude Code |
+| **PR code graph & change explanation** (`unpack_graph` + PR comments) | Available | Python repositories |
+| **Governance inbox & Executive / Managers dashboards** | Available | Measured session rollups + sample baseline demo |
 
-When a developer pushes, the Unpack CLI captures the agent session for that branch (Gemini CLI, Antigravity or Claude Code), scrubs secrets locally and uploads it with the diff. The server then turns the raw transcript into structured, queryable data.
+---
 
-**Turns and signals, with no model involved:**
+## Kiro V3 Local Observability
 
-| Signal | How it is measured |
-|---|---|
-| Tool use and tokens | Per tool, from the transcript. |
-| Refused tool calls | Calls the human cancelled or rejected. |
-| Attempts | 1 plus every failing test run that was followed by another edit. |
-| Flags | `new-dependency` and `skipped-test` from added lines in manifests and test files and `unsupported` from claims the validator could not back. |
-| Test facts | Which tests ran, whether they passed, and whether code changed after the last run. |
+Unpack includes an end-to-end **single-developer local observability loop for Kiro V3** that requires **one-time installation**, **zero Kiro hooks**, and **zero extra LLM API keys**.
 
-**Decisions, extracted by a model and then validated.** One structured model call per push produces a ledger of decisions, each with a type and a verbatim quote from the session.
-
-- **Human decisions:** `redirect` (change course), `reject` (refuse a proposal), `requirement` (state a constraint) and `discussion`. Each carries a short, reusable **statement**: the correction rewritten as a rule. That is what lets the same correction made in different sessions be recognised as one thing.
-- **Agent decisions:** `choice`, with the steering rule that applied and whether the agent followed it.
-- **Highlights:** what went right and what went wrong in the session.
-- **Decision types:** new dependency, data model, auth and security, error handling and retries, API contract, test strategy (including skipping or deleting tests), config and infrastructure, and scope.
-
-**Steering rules.** Unpack reads the steering files in the repository at the pushed commit (the rules files you give your agents) and splits them into individual rules. Each agent decision that touches a rule is recorded as followed or violated, so adherence is measured per rule.
-
-### 2. Validate what the agent says
-
-An agent's own narration is self-authored evidence, so Unpack does not trust it. Every output of the model goes through verification before it is stored or shown:
-
-- **Quotes must be verbatim.** A decision's quote has to appear word for word in the turn it cites. No quote, no claim.
-- **Turns must match roles.** A human decision must sit on a user turn and an agent decision on an agent turn.
-- **Rules must exist.** A cited steering rule has to be in the snapshot of the repository.
-- **Claims are checked against facts.** "All tests pass" is compared with the actual test runs. "I only changed X" is compared with the diff. A claim that is not backed becomes an `unsupported` flag instead of being believed.
-- **User intent is anchored on the user's turns.** The agent's stated rationale is shown as such, not as ground truth.
-
-Anything that fails verification is dropped and counted (`decisions_rejected`), so you can see how much of a model's output was thrown away. If the governance pass breaks, the analysis still completes and records why.
-
-### 3. Govern the agent programme
-
-Validated decisions are stored permanently and rolled up across sessions, repositories and time.
-
-**Policy candidates.** Human corrections with a statement are grouped by type and wording. When the same correction shows up in enough separate sessions (two by default), it becomes a candidate with the real quotes as evidence.
-
-**A decision brief for each candidate**, so a reviewer decides on more than a pile of quotes:
-
-- how many sessions, teams and developers raised it, and how often the agent proposed the thing in the first place
-- which areas of the code it affects
-- the rework it caused (turns, hours, pull requests)
-- how far it reaches if made policy (repositories, teams, pull requests that would have been flagged)
-- overlap or conflict with existing policies
-- a recommendation: approve, trial, or wait, with a suggested enforcement level
-
-**The governance inbox.** A person approves a candidate with a scope (repository, team or organisation), an enforcement level (`advice`, `check` or `gate`), an owner, an expiry and a target. They can also reject it with a reason, or watch it until more evidence arrives. Active policies can be renewed, revised, relaxed or retired.
-
-**Did the policy work?** Approved policies are tracked: adherence, overrides per 100 sessions before and after approval, and how many checks flagged a pull request and how many a reviewer then overruled as wrong. A policy that does not reduce repeat corrections is visible as such.
-
-**Dashboards for three audiences:**
-
-| Page | Question it answers |
-|---|---|
-| Executive | Can we trust our agent programme? Skill adherence, repeat overrides per 100 sessions, claims verified by code, changes nobody asked for, and the policy approval backlog. |
-| Managers | How are our teams and repositories doing? Where is rework concentrated, whether the requirement or the agent was the cause, and which suggestions to act on. |
-| Governance inbox | What should we make policy? Candidates, active policies, rules, and history. |
-
-Measured numbers come from real sessions and are kept apart from sample baseline data, with a label on each section.
-
-<p align="center">
-  <img src="docs/images/governance.png" alt="The governance inbox" width="860">
-</p>
-
-## Live demo
-
-**https://shrish236.github.io/unpack/** is the full dashboard as a read-only static site. It runs on a snapshot of real data (20 analysed pushes to a fork of `httpx`), with no backend and no login. Governance actions are disabled there. See [web/README.md](web/README.md#static-demo-github-pages) for how the snapshot is made.
-
-## How it works
+### How it works
 
 ```mermaid
 flowchart LR
-    Dev["Developer + agent<br/>(Gemini CLI, Antigravity, Claude Code)"] -- git push --> Hook["unpack CLI<br/>pre-push hook"]
-    Hook -- "session + diff<br/>secrets scrubbed locally" --> API
-    subgraph Server["Unpack server"]
-        API["FastAPI API"] --> Q[("Postgres<br/>state + job queue")]
-        Q --> W["Worker"]
-        W --> S["Session pipeline<br/>turns + signals"]
-        W --> L["Gemini<br/>decisions + reasons"]
-        W --> V["Validation<br/>quotes + facts"]
-        W --> G["Code graph<br/>unpack_graph"]
-        V --> R["Rollup<br/>dashboards + policy candidates"]
+    Kiro["Kiro CLI V3<br/>~/.kiro/sessions/&lt;hash&gt;/sess_*/"] -. read-only poll .-> Watch["unpack kiro watch<br/>(launchd / systemd)"]
+    Watch -- "repo-segregated turns<br/>secrets scrubbed locally" --> Ingest["POST /v1/ingest/turn"]
+    subgraph LocalServer["Local Unpack Server (localhost:8000)"]
+        Ingest --> DB[("Postgres<br/>agent_sessions, turns,<br/>turn_findings, repo_suggestions")]
+        Ingest --> T0["Tier 0 extractor<br/>credits, tool errors,<br/>denials, reverts, steering"]
+        DB --> Worker["Background worker<br/>analyze_turn"]
+        Worker -- "headless, --trust-tools=<br/>isolated eval-stage/" --> Eval["Local kiro-cli<br/>(your subscription)"]
+        Eval -- "verbatim-quote checked" --> Sugg["Suggestion synthesizer<br/>steering / skill / friction"]
+        Sugg --> DB
     end
-    W --> C["PR comment<br/>(GitHub App)"]
-    API --> UI["Web UI<br/>dashboards + governance + PR page"]
+    DB --> CLI["unpack kiro suggestions"]
+    DB --> UI["Local Web UI<br/>http://localhost:8000/#/kiro"]
 ```
 
-1. **Capture.** On `git push`, the CLI finds the agent session, removes secrets locally (known values, token patterns, high-entropy strings), and uploads the session and diff.
-2. **Analyse.** The worker parses the session into turns, computes signals, reads the steering rules, and asks the model for decisions and reasons.
-3. **Validate.** Quotes, roles, rules and claims are checked. Anything that fails is dropped.
-4. **Roll up.** Decisions feed the dashboards and the policy candidates. The rollup is idempotent and never touches sample rows.
-5. **Publish.** The server serves the web UI and keeps one comment per pull request up to date.
+### Design guarantees
 
-## Security and privacy
+- **Strictly read-only on Kiro:** Never writes to `.kiro/` or `~/.kiro/`, installs zero Kiro hooks, and never silently alters agent behavior mid-session.
+- **Automatic repository segregation:** Reads `workspacePaths` from each session's `session.json`, resolves the git `origin` remote into `owner/name`, and segregates all turns, metrics, and suggestions per repository. Non-git scratch directories are skipped automatically.
+- **Per-repo privacy controls (`.unpack.yml`):** Drop a `.unpack.yml` in any repo root to opt out (`capture: false` or `capture: off`) or upload metrics/tool names without prompt text (`capture: metadata`). All payloads are scrubbed locally by `SecretScanner` before leaving the CLI.
+- **Sleep, reboot & offline resilient:** Tracks exact byte offsets per `messages.jsonl` (advancing only past completed `turn_end` records), spools failed uploads as atomic `.json.gz` files under `~/.local/state/unpack/spool/` and drains them FIFO once the server is reachable, and installs as a user-level OS background service (`launchd` on macOS, `systemd --user` on Linux).
+- **Zero extra API keys & anti-recursion:** Tier 1 turn analysis runs your existing `kiro-cli` login headlessly (`kiro-cli chat --v3 --no-interactive --trust-workspace --output-format stream-json --trust-tools= --effort low`) inside `~/.local/state/unpack/eval-stage/` (which the watcher unconditionally ignores) and deletes its temporary eval session via `--delete-session` right after reading the JSON response.
+- **Credit protection:** Trivial turns (no tool failures, denials, reverts, or steering signals) skip the LLM automatically; a configurable daily call cap (`KIRO_MAX_ANALYSIS_CALLS_PER_DAY`, default `50`) degrades gracefully to Tier 0; and you can point `KIRO_CLI_MODEL=qwen3-coder-next` (0.05x credit multiplier) to analyze turns for fractions of a credit.
 
-- **Secrets never leave the developer's machine.** The CLI scrubs `.env` values, known token patterns (GitHub, AWS, Google, OpenAI, Anthropic, Slack, Stripe and others), private keys and high-entropy strings before upload.
-- **The hook never blocks a push.** If anything fails, the push proceeds and the failure is printed.
-- **Per-repository ingest tokens.** Uploads are authenticated with a bearer token scoped to one repository.
-- **Viewer access follows GitHub.** Viewers log in with GitHub and see only repositories they can access. Their tokens are stored encrypted.
-- **Self-hostable.** The whole stack (API, worker, Postgres) runs on one machine you control, and the model provider is configurable.
+### Kiro CLI commands
 
-Never commit a real `.env`, a GitHub App private key or an API key. `.env` and `*.pem` are git-ignored, and the example env files contain placeholders only.
+| Command | What it does |
+|---|---|
+| `unpack kiro inspect [--session ID\|PATH] [--json]` | Parse and inspect a local Kiro V3 session on disk (turns, credits, tools, Tier 0 flags, workspace snapshot) without talking to any server. |
+| `unpack kiro sync [--dry-run] [--json] [--server URL]` | Run a single capture, secret-scrub, and upload pass over `~/.kiro/sessions` (plus drain any offline spool). |
+| `unpack kiro watch [--poll-seconds 10] [--server URL]` | Run the read-only polling background watcher loop in the foreground (guarded by a process lock). |
+| `unpack kiro install [--server URL] [--no-start]` | Save `~/.config/unpack/kiro.json` and install the macOS `launchd` or Linux `systemd --user` background service. |
+| `unpack kiro uninstall [--remove-config]` | Stop and remove the OS background watcher service. |
+| `unpack kiro status` | Show watcher config, discovered V3 sessions, legacy V2 count, tracked cursors, and pending offline spool size. |
+| `unpack kiro suggestions [--repo owner/name] [--all] [--no-drafts] [--json]` | Print per-repo Kiro usage stats and prioritized steering/skill/friction suggestions with ready-to-copy draft snippets. |
+
+### Local Kiro API endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /v1/ingest/turn` | Idempotent gzipped turn-level ingest (auto-creates repo on localhost; bearer token required on remote servers). |
+| `GET /api/local/kiro/repos` | List repositories with captured Kiro sessions, turn counts, Kiro credits, tool errors, and open suggestion counts. |
+| `GET /api/local/kiro/repos/{owner}/{name}` | Usage KPIs, tool failure breakdown, steering loaded counts, top friction entities, workspace config snapshot, recent sessions, and prioritized suggestions. |
+| `GET /api/local/kiro/sessions/{id_or_external_id}` | Turn-by-turn breakdown with prompts, steering loaded, tool calls, subagents, Tier 0 flags, and verified `TurnFinding`s. |
+| `POST /api/local/kiro/suggestions/{id}/status` | Mark a suggestion as `accepted`, `dismissed`, or `open`. |
+
+---
 
 ## Quickstart
 
-You need Python 3.11+, Node 20+ and Docker (for Postgres). A Gemini API key is needed only to run the model passes on real sessions.
+You need **Python 3.11+**, **Node 20+**, and **Docker** (for Postgres 16).
+
+### Option A: Local Kiro V3 Observability (Zero API Keys)
+
+1. **Install dependencies & start Postgres:**
 
 ```bash
 git clone https://github.com/Shrish236/unpack.git
 cd unpack
 
-cp .env.example .env            # fill in the secrets; see the comments in the file
-
-docker compose up -d postgres   # Postgres 16
-pip install -e ".[dev]"         # or: make install
-(cd web && npm install)
+docker compose up -d postgres
+pip install -e ".[dev]"
+(cd web && npm install && npm run build)
 ```
 
-Run the three processes, each in its own terminal:
+2. **Create a local `.env`:**
 
 ```bash
-make dev-server    # API on http://localhost:8000
-make dev-worker    # job worker and branch reconciler
-make dev-ui        # web UI on http://localhost:5173
+cp .env.example .env
 ```
 
-To explore the dashboards without a real agent session, load sample data:
+Set these values in `.env` for local single-developer mode (generate secrets with `openssl rand -hex 32` and a Fernet key with `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`):
+
+```dotenv
+UNPACK_BASE_URL=http://localhost:8000
+DATABASE_URL=postgresql+asyncpg://unpack:unpackpass@localhost:5432/unpack
+DEV_VIEWER_LOGIN=local-dev
+DATA_DIR=./data
+
+# Reuse your local kiro-cli login subscription (no Gemini/Anthropic API keys needed)
+KIRO_ANALYSIS_ENABLED=true
+KIRO_CLI_MODEL=qwen3-coder-next
+KIRO_CLI_EFFORT=low
+KIRO_MAX_ANALYSIS_CALLS_PER_DAY=50
+```
+
+3. **Run migrations and start the local server + worker:**
+
+```bash
+alembic -c server/alembic.ini upgrade head
+
+# Terminal 1: API + built Web UI on http://localhost:8000
+make dev-server
+
+# Terminal 2: Background worker (runs Tier 1 Kiro turn analysis & suggestion synthesis)
+make dev-worker
+```
+
+*(For frontend hot-reload during UI development, you can also run `make dev-ui` on `http://localhost:5173`.)*
+
+4. **Connect your Kiro CLI (one-time setup):**
+
+Make sure `kiro-cli` is signed in (`kiro-cli whoami`), then install or run the passive watcher:
+
+```bash
+# Inspect your latest local Kiro V3 session right away (offline, read-only)
+unpack kiro inspect
+
+# Install the OS background watcher (or run `unpack kiro sync` for a single manual pass)
+unpack kiro install --server http://localhost:8000
+unpack kiro sync
+```
+
+5. **View your usage & suggestions:**
+
+- **Terminal:** `unpack kiro suggestions`
+- **Browser:** open `http://localhost:8000/#/kiro` (or `http://localhost:8000/kiro`)
+
+### Option B: Push-Based PR Analysis & Governance Dashboards
+
+To also run the push-based workflow (Gemini CLI, Antigravity, Claude Code) with sample dashboard data:
 
 ```bash
 make seed-dashboard
 make fake-sessions
 ```
 
-### Hook up a repository
-
-Register the repository with the server (`POST /admin/repos`, see [docs/api-contract.md](docs/api-contract.md)) to get an ingest token, then in the project you want to analyse:
+Register a repository via `POST /admin/repos` (see [docs/api-contract.md](docs/api-contract.md)) to obtain an ingest token, then install the git pre-push hook inside the target repo:
 
 ```bash
 unpack install --server "http://localhost:8000" --token "<your-ingest-token>"
 ```
 
-From then on every `git push` sends the session and diff. `unpack push --dry-run` shows what would be sent and `unpack status` shows what the CLI can see. See [cli/README.md](cli/README.md).
+Use `unpack push --dry-run` to preview what would be uploaded and `unpack status` to inspect CLI state. See [cli/README.md](cli/README.md).
 
-### Run the tests
+### Run the tests & linter
 
 ```bash
-make test       # pytest -n auto (the server tests need Postgres on localhost:5432)
-make lint       # ruff
+# Kiro V3 parser, watcher, ingest, analyzer, and local API tests (24 tests)
+pytest tests/test_kiro_transcript.py tests/test_cli_kiro.py tests/server/test_turns_ingest.py tests/server/test_kiro_analysis.py tests/server/test_local_kiro_api.py -v
+
+# Full test suite (requires Postgres on localhost:5432)
+make test
+
+# Linter
+make lint
 ```
 
-The model is replaced by a mock in the tests, so no API key is needed. The Neo4j tests are skipped unless a Neo4j service is running.
+LLM calls are mocked in the test suite, so running tests spends zero Kiro credits and requires no API keys.
 
-## Configuration
+---
 
-All settings are environment variables, described in [`.env.example`](.env.example). The server refuses to start if a required secret is missing or too short.
+## What Unpack Does (Full Platform)
 
-| Variable | Purpose |
+### 1. Analyse agent sessions
+
+Unpack supports two capture modes:
+
+- **Turn-by-turn passive capture (Kiro V3):** `unpack kiro watch` polls `~/.kiro/sessions/` in the background and uploads completed turns incrementally per repository.
+- **Push-time capture (Gemini CLI, Antigravity, Claude Code):** `unpack install` attaches a non-blocking `pre-push` hook that captures the branch session, scrubs secrets locally, and uploads it alongside the diff.
+
+**Deterministic signals (no LLM involved):**
+
+| Signal | How it is measured |
 |---|---|
-| `DATABASE_URL` | Postgres connection string. |
-| `UNPACK_BASE_URL` | Public URL, used in PR comments and for OAuth. |
-| `GEMINI_API_KEY`, `REASONING_ENABLED` | Turn on the model passes (decisions and reasons). |
-| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub App: cloning private repositories, viewer login, PR comments. |
-| `SESSION_SECRET`, `RENDER_TOKEN_SECRET`, `ADMIN_TOKEN`, `TOKEN_ENCRYPTION_KEY` | Required secrets. Generation commands are in `.env.example`. |
-| `CANDIDATE_MIN_SESSIONS` | Sessions needed before a repeated correction becomes a policy candidate (default 2). |
-| `PUBLIC_VIEWER`, `DEV_VIEWER_LOGIN` | Demo mode: everyone sees everything as one named viewer, with no login. Never enable on a server that holds private data. |
+| Tool usage & error rates | Per tool (`read_file`, shell, MCP tools, etc.), calls, failures, and error rate directly from transcripts. |
+| Credits & latency | Kiro V3 credits (`usage_summary.promptTurnSummaries`) and turn elapsed duration (`elapsedTime`). |
+| Permission denials | Tool calls rejected or denied by the developer, plus repeated approval prompt counts. |
+| Rework & rollbacks | Failing test/edit loops (`attempts`), `checkpoint_revert` tombstones, and cancelled turns. |
+| Steering & workspace config | Loaded steering files per turn plus read-only snapshots of `.kiro/steering/`, `.kiro/skills/`, `.kiro/settings/mcp.json` (metadata only), and `.kiro/specs/`. |
+| Diff & test facts | `new-dependency` / `skipped-test` flags from diffs, test commands run, exit codes, and edits after the last test run. |
 
-## Deployment
+### 2. Validate every model claim
 
-The reference deployment is one VM running [`deploy/docker-compose.prod.yml`](deploy/docker-compose.prod.yml) (API, worker, Postgres), with a small Cloud Run service as the public HTTPS front door. Images are built with Cloud Build ([`cloudbuild.yaml`](cloudbuild.yaml)). See [deploy/README.md](deploy/README.md).
+Unpack never treats an agent's or analyzer's prose as ground truth:
 
-The static demo is published by [`.github/workflows/pages.yml`](.github/workflows/pages.yml) on every push to `main` that touches `web/`.
+- **Verbatim quotes required:** Every extracted finding or decision must carry a quote that matches the cited turn verbatim (whitespace-normalized). Anything hallucinated or paraphrased is dropped and counted (`rejected_llm` / `decisions_rejected`).
+- **Role & rule checks:** Human corrections must sit on user turns; cited steering rules must exist in the workspace/repo snapshot.
+- **Fact checking:** Claims like "all tests pass" or "only touched file X" are checked against actual tool runs and diffs; unsupported claims raise an `unsupported` flag.
 
-## PR analysis
+### 3. Turn repeated patterns into suggestions & policies
 
-Alongside governance, Unpack explains each individual pull request, so a reviewer can understand agent-written code without reading the diff line by line. Every reason comes from the same validated session data described above.
+- **Local Kiro suggestions (`repo_suggestions`):** Repeated corrections, ignored/unused skills, and recurring entity friction (failing MCP servers, commands, tests) are clustered across turns and sessions into prioritized suggestions with draft `.kiro/steering/<slug>.md` or `.kiro/skills/<name>/SKILL.md` snippets. Developers review, copy, accept, or dismiss them.
+- **Governance inbox & decision briefs:** Across push-based team sessions, repeated overrides graduate into policy candidates (`CANDIDATE_MIN_SESSIONS`, default `2`) with rework estimates, reach analysis, conflict checks, and post-approval adherence tracking (`advice`, `check`, `gate`).
+- **Dashboards:**
+
+| Route | Audience / Purpose |
+|---|---|
+| `#/kiro` (or `/kiro`) | **Local Kiro usage & suggestions:** per-repo credits, tool error rates, steering usage, turn-by-turn session inspector, and copyable steering/skill drafts. |
+| `#/exec` | **Executive:** skill adherence, repeat overrides per 100 sessions, claims verified by code, unrequested changes, policy backlog. |
+| `#/team` | **Managers:** team/repo rework hotspots, requirement vs. agent friction split, prioritized suggestions. |
+| `#/govern` | **Governance inbox:** policy candidates, decision briefs, active policies, skill rule adherence, and decision history. |
+| `#/pr` (and `/a/{id}`) | **PR analysis:** interactive Python change graph, per-function reasons with turn evidence, test reach, and grouped diffs. |
+
+<p align="center">
+  <img src="docs/images/governance.png" alt="The governance inbox" width="860">
+</p>
+
+---
+
+## PR Analysis
+
+Alongside session observability and governance, Unpack explains Python pull requests so reviewers can understand agent-written changes without reading diffs linearly:
 
 <p align="center">
   <img src="docs/images/pr-analysis.png" alt="A PR analysis: the change graph, the reason for each function, and the diff" width="860">
 </p>
 
-- **Change graph.** Only the changed part of the codebase, as an interactive graph with callers, callees and the blast radius of each change. Every edge carries a confidence tier: `EXTRACTED`, `INFERRED` or `AMBIGUOUS`.
-- **Reasons with evidence.** For each changed function: why it changed, whether the user asked for it or the agent decided, and the session turn that shows it.
-- **Test gaps.** Each function is labelled `direct`, `reached`, `reached_uncertain` or `none`. Only `none` is a red flag, and it is checked against a real coverage run.
-- **Reading flow, file diff and timeline.** The change in a sensible order, the diff grouped by function, and the session timeline beside it.
-- **Decisions on the page.** The governance decisions made in that session, linked to the functions they touched.
-- **PR comment.** One comment per pull request, kept up to date, with a summary, risk flags, a graph image and a link to the live page.
+- **Change graph (`unpack_graph/`):** Interactive tree-sitter graph of changed functions, callers, callees, and blast radius with edge confidence tiers (`EXTRACTED`, `INFERRED`, `AMBIGUOUS`).
+- **Per-function reasons & evidence:** Whether the user asked for the change or the agent decided it, anchored to the exact session turn.
+- **Test reachability:** Functions labelled `direct`, `reached`, `reached_uncertain`, or `none`.
+- **PR comment automation:** Keeps one GitHub PR comment updated with a summary, risk flags, rendered graph PNG, and link to the live page.
 
-The code graph is built by [`unpack_graph/`](unpack_graph/README.md), a tree-sitter based library that also ships its own `unpack-graph` CLI. It supports Python only.
+---
 
-## Repository layout
+## Security & Privacy
+
+- **Local secret scrubbing before upload:** The CLI strips `.env` values, provider token patterns (GitHub, AWS, Google, OpenAI, Anthropic, Slack, Stripe, etc.), private keys, and high-entropy secrets before anything leaves the machine.
+- **MCP secret safety:** Workspace snapshots capture MCP server names and transports only — never `env` secret values from `mcp.json`.
+- **Per-repo opt-out & metadata-only mode:** Controlled via `.unpack.yml` in any repository root.
+- **Non-blocking & read-only capture:** The Kiro watcher is strictly read-only on `~/.kiro/`; the git pre-push hook never blocks a push.
+- **Auth boundaries:** Localhost / `DEV_VIEWER_LOGIN` works seamlessly for single-dev local setups; non-local servers enforce bearer ingest tokens and GitHub OAuth viewer checks.
+
+Never commit a real `.env`, GitHub App private key (`*.pem`), or API key.
+
+---
+
+## Configuration
+
+All settings are loaded via environment variables (see [`.env.example`](.env.example) and [`server/app/config.py`](server/app/config.py)):
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Postgres connection string (`postgresql+asyncpg://...`). |
+| `UNPACK_BASE_URL` | Base URL (`http://localhost:8000` locally, or public HTTPS URL for GitHub App / OAuth). |
+| `DATA_DIR` | Directory for cached mirrors, graphs, images, and gzipped turn transcripts. |
+| `KIRO_ANALYSIS_ENABLED` | Enable Tier 1 turn analysis for Kiro V3 sessions (default `true`). |
+| `KIRO_CLI_BIN` | Optional explicit path to `kiro-cli` (auto-detected from `PATH` or `~/.local/bin/kiro-cli`). |
+| `KIRO_CLI_MODEL` | Model passed to headless `kiro-cli` (e.g. `qwen3-coder-next` for 0.05x credits, or empty for default). |
+| `KIRO_CLI_EFFORT` | Reasoning effort for headless `kiro-cli` analysis (`low` by default). |
+| `KIRO_MAX_ANALYSIS_CALLS_PER_DAY` | Daily cap on headless Kiro LLM evaluations per local server (default `50`). |
+| `GEMINI_BACKEND` | LLM backend for push analyses: `ai_studio` (Gemini API key) or `kiro_cli` (reuse local Kiro CLI). |
+| `GEMINI_API_KEY`, `REASONING_ENABLED` | Enable Gemini API passes for push-based PR/governance analyses. |
+| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Optional GitHub App & OAuth settings for team PR comments and private repo cloning. |
+| `SESSION_SECRET`, `RENDER_TOKEN_SECRET`, `ADMIN_TOKEN`, `TOKEN_ENCRYPTION_KEY` | Required server secrets (minimum 32 chars; Fernet key for `TOKEN_ENCRYPTION_KEY`). |
+| `DEV_VIEWER_LOGIN`, `PUBLIC_VIEWER` | Local dev / public demo viewer bypass. Never enable on a server hosting private data. |
+
+---
+
+## Live Demo & Deployment
+
+- **Static demo:** **https://shrish236.github.io/unpack/** hosts a read-only snapshot of 20 analyzed pushes to a fork of `httpx` (published via [`.github/workflows/pages.yml`](.github/workflows/pages.yml)). See [web/README.md](web/README.md#static-demo-github-pages).
+- **Self-hosted deployment:** See [`deploy/docker-compose.prod.yml`](deploy/docker-compose.prod.yml), [`cloudbuild.yaml`](cloudbuild.yaml), and [deploy/README.md](deploy/README.md).
+
+---
+
+## Repository Layout
 
 | Path | What it is |
 |---|---|
-| [`cli/`](cli/README.md) | The `unpack` command: installs the pre-push hook, finds and scrubs the session, uploads it. Adapters for Gemini CLI, Antigravity and Claude Code sessions. |
-| [`server/`](server/README.md) | FastAPI API, background worker, session and governance pipelines, GitHub App integration, migrations. |
-| [`unpack_graph/`](unpack_graph/README.md) | The code knowledge graph library behind PR analysis. |
-| [`web/`](web/README.md) | React 19 + TypeScript + Vite UI: dashboards, governance inbox, PR analysis page. |
-| [`contract/`](contract/) | JSON Schemas exported from the API models, and fixtures for building the UI without a server. |
-| [`deploy/`](deploy/README.md) | Production setup: Compose file, Cloud Run front door, deploy and backup scripts. |
-| [`docs/`](docs/README.md) | Design documents, API contract and current status. |
-| [`tests/`](tests/) | Graph, CLI and server tests. |
+| [`cli/`](cli/README.md) | The `unpack` CLI: passive Kiro V3 watcher (`cli/kiro/`), workspace snapshotter, offline spool, OS service installer, pre-push hook, secret scrubber, and adapters for Gemini CLI, Antigravity, and Claude Code. |
+| [`server/`](server/README.md) | FastAPI API, Postgres models & Alembic migrations, background job worker, Kiro V3 transcript/turn analysis & suggestion engine, `KiroCLIClient` headless backend, push governance pipeline, and GitHub App integration. |
+| [`unpack_graph/`](unpack_graph/README.md) | Tree-sitter Python code knowledge graph library and `unpack-graph` CLI behind PR analysis. |
+| [`web/`](web/README.md) | React 19 + TypeScript + Vite UI: Local Kiro usage & suggestions (`#/kiro`), Executive/Managers dashboards, Governance inbox, and PR graph viewer. |
+| [`contract/`](contract/) | Exported API JSON Schemas and frontend contract fixtures. |
+| [`deploy/`](deploy/README.md) | Production Docker Compose, Cloud Run front door, and backup scripts. |
+| [`docs/`](docs/README.md) | Architecture docs, pipeline designs, and API contract. |
+| [`tests/`](tests/) | Unit and Postgres integration tests for Kiro V3, CLI, server pipelines, and code graph. |
+
+---
 
 ## Documentation
 
-Start at [docs/README.md](docs/README.md). The most useful pages:
+Start at [docs/README.md](docs/README.md):
 
-- [Governance pipeline](docs/governance-pipeline.md): how a session becomes decisions, policy candidates and dashboard numbers.
-- [Session pipeline](docs/session-pipeline.md): how a transcript becomes turns, reasons and verified evidence.
+- [Governance pipeline](docs/governance-pipeline.md): how sessions become decisions, policy candidates, and dashboard numbers.
+- [Session pipeline](docs/session-pipeline.md): how transcripts become turns, reasons, and verified evidence.
 - [Server design](docs/server-design.md) and [API contract](docs/api-contract.md).
-- [Status](docs/status.md): what was built and verified at a point in time.
-- [Code graph design](docs/graph-design.md), [graph API](docs/graph-api.md) and [UI design](docs/ui-design.md).
+- [Code graph design](docs/graph-design.md), [graph API](docs/graph-api.md), and [UI design](docs/ui-design.md).
 
-## Status and limits
+---
 
-Unpack was built for the Startup Buildathon India 2026 and is under active development.
+## Status and Current Limits
 
-- The code graph, and so PR analysis, supports **Python only**. Session capture and governance do not depend on the language.
-- Session capture supports Gemini CLI and Antigravity sessions directly, and Claude Code through a converter.
-- Policy enforcement levels (`advice`, `check`, `gate`) are recorded and tracked. Reasoning quality has not yet been validated with outside teams.
-- The server builds graphs in memory and caches them on disk. Neo4j is optional and used only by the `unpack-graph` CLI and its tests.
-
+- **Kiro V3 observability** is currently focused on the **single-developer local loop** (passive watcher → local server/Postgres → headless `kiro-cli` analysis → local CLI & `#/kiro` UI). Multi-developer org/team rollups for Kiro sessions and automated GitHub PR generation for suggested steering/skill changes are planned next.
+- **PR code graph analysis** (`unpack_graph`) supports **Python only**. Session capture, turn analysis, and suggestions are language-agnostic.
+- **Legacy Kiro V2 sessions** (`~/.kiro/sessions/cli/`) are detected and reported by `unpack kiro status` / `sync`, but only Kiro V3 (`@kiro/agent`) transcripts are parsed.
+- **Push-based capture** supports Gemini CLI, Antigravity, and Claude Code.
+- Neo4j is optional and used only by the standalone `unpack-graph` CLI and its tests.
