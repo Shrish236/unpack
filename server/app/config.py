@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     GEMINI_MAX_INPUT_TOKENS: int = 200000
     GEMINI_MAX_OUTPUT_TOKENS: int = 16384
     GEMINI_DAILY_TOKEN_BUDGET_PER_REPO: int = 5000000
+    # Kiro CLI headless analyzer (reuses local `kiro-cli login` subscription; zero extra API keys)
+    KIRO_ANALYSIS_ENABLED: bool = True
+    KIRO_CLI_BIN: str = ""
+    KIRO_CLI_MODEL: str = ""
+    KIRO_CLI_EFFORT: str = "low"
+    KIRO_MAX_ANALYSIS_CALLS_PER_DAY: int = 50
     PROMPT_VERSION: int = 3
     GRAPH_CONTEXT_ENABLED: bool = True  # put callers, callees and test reach of changed functions in the prompts
     LLM_GRAPH_TOOLS: bool = True  # let the model look things up in the code graph before it answers (1-3 extra calls)
