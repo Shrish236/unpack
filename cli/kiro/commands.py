@@ -5,12 +5,21 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
+from typing import Any
 
 from cli.config import DEFAULT_SERVER_URL
 
 from .install import install_watcher_service, uninstall_watcher_service
-from .sessions import discover_v3_sessions, get_kiro_home, get_unpack_state_dir
+from .sessions import (
+    discover_v3_sessions,
+    get_kiro_home,
+    get_unpack_state_dir,
+    resolve_repo_for_workspace,
+)
 from .watcher import (
     DEFAULT_POLL_SECONDS,
     SpoolStore,
@@ -29,6 +38,18 @@ def _mask(token: str | None) -> str:
     if len(token) <= 8:
         return "***"
     return f"{token[:4]}...{token[-4:]}"
+
+
+def _api_get_json(server_url: str, path: str, token: str | None = None, timeout_s: float = 15.0) -> dict[str, Any]:
+    url = f"{server_url.rstrip('/')}{path}"
+    headers = {"Accept": "application/json", "User-Agent": "unpack-cli/0.2"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        raw = resp.read().decode("utf-8")
+    data = json.loads(raw)
+    return data if isinstance(data, dict) else {}
 
 
 def _resolve_session_target(raw: str | None, kiro_dir: Path | None) -> Path | None:
@@ -181,6 +202,100 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_repo_suggestions(detail: dict[str, Any], *, include_all: bool, show_drafts: bool) -> None:
+    repo_name = detail.get("repo", {}).get("full_name", "(unknown)")
+    summary = detail.get("summary") or {}
+    suggestions = detail.get("suggestions") or []
+    visible = suggestions if include_all else [s for s in suggestions if s.get("status") == "open"]
+
+    print(
+        f"=== {repo_name} ===  "
+        f"sessions={summary.get('sessions_count', 0)} "
+        f"turns={summary.get('turns_count', 0)} "
+        f"credits={summary.get('total_credits', 0.0):.2f} "
+        f"failed_tools={summary.get('failed_tool_calls', 0)}"
+    )
+    if not visible:
+        print("  No suggestions matching filter.")
+        return
+
+    for idx, s in enumerate(visible, start=1):
+        kind = str(s.get("kind") or "suggestion").upper()
+        status = str(s.get("status") or "open")
+        target = s.get("target_path") or "-"
+        print(
+            f"  {idx}. [{kind}] ({status}) {s.get('title', '')} "
+            f"[sessions={s.get('session_count', 0)}, hits={s.get('occurrence_count', 0)}, "
+            f"credits={float(s.get('total_credits') or 0.0):.2f}]"
+        )
+        print(f"     {s.get('statement', '')}")
+        if target != "-":
+            print(f"     target: {target}")
+        evidence = s.get("evidence") or []
+        if evidence and isinstance(evidence[0], dict) and evidence[0].get("quote"):
+            quote = str(evidence[0]["quote"]).replace("\n", " ")[:140]
+            print(f'     quote:  "{quote}"')
+        if show_drafts and s.get("draft_content"):
+            print("     --- draft ---")
+            for line in str(s["draft_content"]).splitlines():
+                print(f"     | {line}")
+            print("     -------------")
+
+
+def _cmd_suggestions(args: argparse.Namespace) -> int:
+    cfg = load_kiro_config(server_override=args.server, token_override=args.token)
+    try:
+        repos_payload = _api_get_json(cfg.server_url, "/api/local/kiro/repos", token=cfg.token)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Could not reach Unpack server at {cfg.server_url}: {exc}", file=sys.stderr)
+        return 1
+
+    available = repos_payload.get("repos") or []
+    target_repos: list[tuple[str, str]] = []
+
+    if args.repo:
+        if "/" not in args.repo:
+            print("--repo must be in owner/name format", file=sys.stderr)
+            return 2
+        owner, name = args.repo.split("/", 1)
+        target_repos.append((owner, name))
+    else:
+        cwd_repo = resolve_repo_for_workspace(Path.cwd())
+        available_keys = {(r["owner"], r["name"]) for r in available if isinstance(r, dict)}
+        if cwd_repo is not None and (cwd_repo.owner, cwd_repo.name) in available_keys:
+            target_repos.append((cwd_repo.owner, cwd_repo.name))
+        else:
+            target_repos.extend((r["owner"], r["name"]) for r in available if isinstance(r, dict))
+
+    if not target_repos:
+        if args.json:
+            print(json.dumps({"repos": []}, indent=2))
+        else:
+            print("No Kiro sessions have been ingested yet. Run `unpack kiro sync` first.")
+        return 0
+
+    details: list[dict[str, Any]] = []
+    for owner, name in target_repos:
+        path = f"/api/local/kiro/repos/{urllib.parse.quote(owner, safe='')}/{urllib.parse.quote(name, safe='')}"
+        try:
+            detail = _api_get_json(cfg.server_url, path, token=cfg.token)
+        except urllib.error.HTTPError as exc:
+            print(f"Error fetching {owner}/{name}: HTTP {exc.code}", file=sys.stderr)
+            return 1
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            print(f"Error fetching {owner}/{name}: {exc}", file=sys.stderr)
+            return 1
+        details.append(detail)
+
+    if args.json:
+        print(json.dumps(details[0] if len(details) == 1 else {"repos": details}, indent=2, ensure_ascii=False))
+        return 0
+
+    for detail in details:
+        _print_repo_suggestions(detail, include_all=args.all, show_drafts=not args.no_drafts)
+    return 0
+
+
 def register_kiro_subparser(subparsers: argparse._SubParsersAction) -> None:
     kiro_p = subparsers.add_parser("kiro", help="Passive Kiro V3 session watcher and inspector")
     ksub = kiro_p.add_subparsers(dest="kiro_command", required=True)
@@ -225,6 +340,15 @@ def register_kiro_subparser(subparsers: argparse._SubParsersAction) -> None:
     stat_p.add_argument("--kiro-dir", default=None, help="Override ~/.kiro directory")
     stat_p.add_argument("--state-dir", default=None, help="Override ~/.local/state/unpack directory")
 
+    # suggestions
+    sugg_p = ksub.add_parser("suggestions", help="Show Kiro usage summary and steering/skill suggestions")
+    sugg_p.add_argument("--repo", default=None, help="Repository in owner/name format (defaults to cwd repo or all)")
+    sugg_p.add_argument("--server", default=None, help="Override Unpack server URL")
+    sugg_p.add_argument("--token", default=None, help="Override auth token")
+    sugg_p.add_argument("--all", action="store_true", help="Include accepted and dismissed suggestions")
+    sugg_p.add_argument("--no-drafts", action="store_true", help="Hide draft steering/skill file content")
+    sugg_p.add_argument("--json", action="store_true", help="Output raw JSON from server")
+
 
 def dispatch_kiro_command(args: argparse.Namespace) -> int:
     cmd = args.kiro_command
@@ -240,4 +364,6 @@ def dispatch_kiro_command(args: argparse.Namespace) -> int:
         return _cmd_uninstall(args)
     if cmd == "status":
         return _cmd_status(args)
+    if cmd == "suggestions":
+        return _cmd_suggestions(args)
     return 1

@@ -2,8 +2,20 @@
 // replaces the cached inbox instead of refetching it.
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  fetchAnalyses, fetchExec, fetchGovernance, fetchRepoDashboard, fetchRepos, fetchTeam, fetchTeams,
-  type GovernanceState, type Period,
+  fetchAnalyses,
+  fetchExec,
+  fetchGovernance,
+  fetchKiroRepoDetail,
+  fetchKiroRepos,
+  fetchKiroSessionDetail,
+  fetchRepoDashboard,
+  fetchRepos,
+  fetchTeam,
+  fetchTeams,
+  updateKiroSuggestionStatus,
+  type GovernanceState,
+  type KiroSuggestionStatus,
+  type Period,
 } from "./api";
 
 const governanceKey = (repo?: string) => ["governance", repo ?? ""] as const;
@@ -25,5 +37,35 @@ export function useGovernanceAction<A>(run: (arg: A) => Promise<GovernanceState>
   return useMutation({
     mutationFn: run,
     onSuccess: (state) => { queryClient.setQueryData(governanceKey(repo), state); },
+  });
+}
+
+export const useKiroRepos = () =>
+  useQuery({ queryKey: ["kiro-repos"], queryFn: fetchKiroRepos });
+
+export const useKiroRepoDetail = (owner: string, name: string) =>
+  useQuery({
+    queryKey: ["kiro-repo", owner, name],
+    queryFn: () => fetchKiroRepoDetail(owner, name),
+    enabled: Boolean(owner && name),
+    placeholderData: keepPreviousData,
+  });
+
+export const useKiroSessionDetail = (sessionRef: string | number | null) =>
+  useQuery({
+    queryKey: ["kiro-session", sessionRef],
+    queryFn: () => fetchKiroSessionDetail(sessionRef!),
+    enabled: sessionRef !== null && sessionRef !== "",
+  });
+
+export function useKiroSuggestionStatus(owner: string, name: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, status }: { id: number; status: KiroSuggestionStatus }) =>
+      updateKiroSuggestionStatus(id, status),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["kiro-repo", owner, name] });
+      void queryClient.invalidateQueries({ queryKey: ["kiro-repos"] });
+    },
   });
 }

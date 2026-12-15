@@ -1,0 +1,199 @@
+/* Styles for the Local Kiro V3 Usage & Suggestions page (#/kiro). */
+
+.kr-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.kr-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.kr-sugg-list {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.kr-sugg {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-3);
+  padding: var(--sp-4) var(--sp-5);
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.kr-sugg.is-muted {
+  opacity: 0.72;
+}
+
+.kr-sugg-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.kr-sugg-title {
+  font: 600 var(--fs-4)/1.3 var(--font-body);
+  margin-top: 6px;
+}
+
+.kr-sugg-stmt {
+  color: var(--ink-2);
+  font-size: var(--fs-3);
+  margin-top: 4px;
+  max-width: 78ch;
+}
+
+.kr-sugg-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.kr-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+  font: var(--fs-2) var(--font-mono);
+  color: var(--ink-3);
+}
+
+.kr-quote {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 2px solid var(--human);
+  background: var(--sunken);
+  border-radius: 0 var(--r-2) var(--r-2) 0;
+  font-size: var(--fs-3);
+  color: var(--ink-2);
+}
+
+.kr-draft {
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  overflow: hidden;
+}
+
+.kr-draft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  font: var(--fs-2) var(--font-mono);
+  color: var(--ink-2);
+}
+
+.kr-draft pre {
+  margin: 0;
+  padding: 12px;
+  overflow-x: auto;
+  font: 12.5px/1.55 var(--font-mono);
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.kr-sessions-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 360px) minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .kr-sessions-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.kr-session-btn {
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 6px;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.kr-session-btn:hover {
+  background: var(--sunken);
+}
+
+.kr-session-btn.on {
+  border-color: var(--human-strong);
+  background: var(--sunken);
+}
+
+.kr-session-list {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.kr-turn-list {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.kr-turn {
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface);
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.kr-turn-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.kr-prompt {
+  font-size: var(--fs-3);
+  color: var(--ink);
+  white-space: pre-wrap;
+  background: var(--sunken);
+  padding: 8px 10px;
+  border-radius: var(--r-2);
+}
+
+.kr-finding {
+  border-left: 2px solid var(--agent);
+  padding: 6px 10px;
+  background: var(--sunken);
+  border-radius: 0 var(--r-2) var(--r-2) 0;
+  display: grid;
+  gap: 4px;
+  font-size: var(--fs-3);
+}
+
+.kr-finding.friction {
+  border-left-color: var(--bad);
+}
+
+.kr-code-box {
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  padding: 12px 14px;
+  font: 13px/1.6 var(--font-mono);
+  overflow-x: auto;
+}
