@@ -613,6 +613,123 @@ class GovHistory(Base):
     why = Column(Text, nullable=False)
 
 
+class AgentSession(Base):
+    """One agent conversation session captured turn-by-turn (Kiro V3 first)."""
+
+    __tablename__ = "agent_sessions"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
+    external_session_id = Column(Text, nullable=False)
+    agent = Column(Text, nullable=False, default="kiro-v3")
+    title = Column(Text, nullable=False, default="")
+    model_id = Column(Text, nullable=False, default="")
+    agent_mode = Column(Text, nullable=False, default="")
+    capture_mode = Column(Text, nullable=False, default="full")  # full | metadata
+    workspace_paths = Column(JSONB, nullable=False, default=list, server_default="[]")
+    workspace_snapshot = Column(JSONB, nullable=True)
+    running_state = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    state = Column(Text, nullable=False, default="provisional")  # provisional | final
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    last_activity_at = Column(DateTime(timezone=True), server_default=func.now())
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("repo_id", "external_session_id", name="uq_agent_session_repo_ext"),
+        Index("ix_agent_sessions_repo_activity", "repo_id", "last_activity_at"),
+    )
+
+
+class Turn(Base):
+    """One completed prompt-to-response turn inside an AgentSession."""
+
+    __tablename__ = "turns"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    session_id = Column(BigInteger, ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False)
+    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
+    turn_index = Column(Integer, nullable=False)
+    execution_id = Column(Text, nullable=False, default="")
+    prompt = Column(Text, nullable=False, default="")
+    stop_reason = Column(Text, nullable=False, default="")
+    credits = Column(Float, nullable=True)
+    duration_ms = Column(Integer, nullable=True)
+    tool_calls_count = Column(Integer, nullable=False, default=0)
+    failed_tool_calls = Column(Integer, nullable=False, default=0)
+    steering_loaded = Column(JSONB, nullable=False, default=list, server_default="[]")
+    parsed = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    tier0_signals = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    transcript_uri = Column(Text, nullable=True)
+    status = Column(Text, nullable=False, default="queued")  # queued | running | done | failed
+    analysis_error = Column(Text, nullable=True)
+    analysis_model = Column(Text, nullable=True)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("session_id", "turn_index", name="uq_turn_session_index"),
+        Index("ix_turns_repo_created", "repo_id", "created_at"),
+    )
+
+
+class TurnFinding(Base):
+    """One behaviour or friction finding extracted from a single turn."""
+
+    __tablename__ = "turn_findings"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
+    session_id = Column(BigInteger, ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False)
+    turn_id = Column(BigInteger, ForeignKey("turns.id", ondelete="CASCADE"), nullable=False)
+    kind = Column(Text, nullable=False)  # behaviour | friction
+    type = Column(Text, nullable=False)
+    statement = Column(Text, nullable=False, default="")
+    entity_key = Column(Text, nullable=True)
+    rule_ref = Column(Text, nullable=True)
+    quote = Column(Text, nullable=False, default="")
+    evidence = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    cost_credits = Column(Float, nullable=False, default=0.0)
+    cost_ms = Column(Integer, nullable=False, default=0)
+    source = Column(Text, nullable=False, default="tier0")  # tier0 | llm
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_turn_findings_repo_kind", "repo_id", "kind"),
+        Index("ix_turn_findings_turn", "turn_id"),
+    )
+
+
+class RepoSuggestion(Base):
+    """Actionable steering, skill, or friction suggestion derived from repeated turn findings."""
+
+    __tablename__ = "repo_suggestions"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
+    fingerprint = Column(Text, nullable=False)
+    kind = Column(Text, nullable=False)  # steering | skill | friction
+    title = Column(Text, nullable=False)
+    statement = Column(Text, nullable=False)
+    target_path = Column(Text, nullable=True)
+    draft_content = Column(Text, nullable=False, default="")
+    entity_key = Column(Text, nullable=True)
+    session_count = Column(Integer, nullable=False, default=1)
+    occurrence_count = Column(Integer, nullable=False, default=1)
+    total_credits = Column(Float, nullable=False, default=0.0)
+    total_duration_ms = Column(Integer, nullable=False, default=0)
+    evidence = Column(JSONB, nullable=False, default=list, server_default="[]")
+    status = Column(Text, nullable=False, default="open")  # open | accepted | dismissed
+    first_seen_at = Column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("repo_id", "fingerprint", name="uq_repo_suggestion_fp"),
+        Index("ix_repo_suggestions_repo_status", "repo_id", "status"),
+    )
+
+
 DASHBOARD_TABLES = (
     "exec_weeks", "exec_periods", "exec_human_kinds", "exec_policy_events", "exec_agents",
     "teams", "team_areas", "team_area_weeks", "team_suggestions", "team_mix", "team_tools", "team_prs",
