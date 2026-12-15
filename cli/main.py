@@ -20,6 +20,7 @@ from .hook import (
 )
 from .mock_server import run_mock_server
 from .agy_session import find_agy_session
+from .kiro.commands import dispatch_kiro_command, register_kiro_subparser
 from .session_finder import find_gemini_session, resolve_gemini_project_ids
 from .transport import IngestError, format_ingest_result, send_ingest_payload
 
@@ -280,6 +281,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory to write received payload JSON files",
     )
 
+    # kiro
+    register_kiro_subparser(subparsers)
+
     return parser
 
 
@@ -300,6 +304,8 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "mock-server":
         out_dir = Path(args.out_dir).expanduser() if args.out_dir else None
         run_mock_server(host=args.host, port=args.port, out_dir=out_dir)
+    elif args.command == "kiro":
+        sys.exit(dispatch_kiro_command(args))
 
 
 if __name__ == "__main__":
