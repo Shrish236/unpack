@@ -312,6 +312,7 @@ async def build_graph_job(payload: dict[str, Any]) -> None:
 
 
 async def dispatch(job_type: str, payload: dict[str, Any]) -> Any:
+    from ..pipeline.repo_synthesis import synthesize_repo_job
     from ..pipeline.turn_analysis import analyze_turn_job
     from .publish import publish_job
 
@@ -319,6 +320,8 @@ async def dispatch(job_type: str, payload: dict[str, Any]) -> Any:
         return await analyze_push_job(payload)
     if job_type == "analyze_turn":
         return await analyze_turn_job(payload)
+    if job_type == "synthesize_repo":
+        return await synthesize_repo_job(payload)
     if job_type == "render_image":
         return await render_image_job(payload)
     if job_type == "publish_comment":

@@ -730,6 +730,30 @@ class RepoSuggestion(Base):
     )
 
 
+class RepoInsight(Base):
+    """Cross-session repository synthesis report produced by a single headless LLM pass."""
+
+    __tablename__ = "repo_insights"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
+    window_sessions = Column(Integer, nullable=False, default=30)
+    analyzed_sessions_count = Column(Integer, nullable=False, default=0)
+    analyzed_turns_count = Column(Integer, nullable=False, default=0)
+    total_credits = Column(Float, nullable=False, default=0.0)
+    model_id = Column(Text, nullable=True)
+    executive_summary = Column(Text, nullable=False, default="")
+    pain_points = Column(JSONB, nullable=False, default=list, server_default="[]")
+    context_health = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    status = Column(Text, nullable=False, default="done")  # done | failed
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_repo_insights_repo_created", "repo_id", "created_at"),
+    )
+
+
 DASHBOARD_TABLES = (
     "exec_weeks", "exec_periods", "exec_human_kinds", "exec_policy_events", "exec_agents",
     "teams", "team_areas", "team_area_weeks", "team_suggestions", "team_mix", "team_tools", "team_prs",

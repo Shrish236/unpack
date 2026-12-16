@@ -381,6 +381,39 @@ export interface KiroWorkspaceSnapshotSummary {
   specs: string[];
 }
 
+export interface KiroPainPoint {
+  category: string;
+  title: string;
+  impact_summary: string;
+  sessions_affected: number;
+  credits_affected: number;
+  evidence: KiroSuggestionEvidence[];
+}
+
+export interface KiroContextHealth {
+  summary?: string;
+  overload_sessions_count?: number;
+  compacted_sessions_count?: number;
+  avg_peak_context_pct?: number | null;
+  noisy_steering_files?: string[];
+  recommendations?: string[];
+}
+
+export interface KiroRepoInsight {
+  id: number;
+  window_sessions: number;
+  analyzed_sessions_count: number;
+  analyzed_turns_count: number;
+  total_credits: number;
+  model_id: string | null;
+  executive_summary: string;
+  pain_points: KiroPainPoint[];
+  context_health: KiroContextHealth;
+  status: string;
+  error: string | null;
+  created_at: string | null;
+}
+
 export interface KiroRepoDetail {
   repo: { owner: string; name: string; full_name: string };
   summary: {
@@ -399,6 +432,7 @@ export interface KiroRepoDetail {
     top_friction_entities: { entity_key: string; count: number; credits: number; duration_ms: number }[];
     workspace_snapshot: KiroWorkspaceSnapshotSummary | null;
   };
+  latest_insight?: KiroRepoInsight | null;
   suggestions: KiroSuggestion[];
   sessions: KiroSessionItem[];
 }
@@ -414,6 +448,12 @@ export interface KiroTurnFinding {
   cost_credits: number;
   cost_ms: number;
   source: string;
+}
+
+export interface KiroTurnContextAssessment {
+  useful_context?: string[];
+  unhelpful_or_noisy_context?: string[];
+  overload_cause?: string;
 }
 
 export interface KiroTurnDetail {
@@ -436,6 +476,10 @@ export interface KiroTurnDetail {
   subagents: { sub_execution_id?: string; agent_name?: string; tool_calls?: number; failed_tool_calls?: number }[];
   flags: { flag: string; detail?: string; entity_key?: string | null }[];
   entities: { canonical_key: string; category?: string }[];
+  context_usage_pct?: number | null;
+  context_delta_pct?: number | null;
+  context_assessment?: KiroTurnContextAssessment | null;
+  rejected_llm?: number;
   findings: KiroTurnFinding[];
 }
 
@@ -464,3 +508,8 @@ export const fetchKiroSessionDetail = (sessionRef: string | number) =>
   request<KiroSessionDetail>(`/api/local/kiro/sessions/${encodeURIComponent(String(sessionRef))}`);
 export const updateKiroSuggestionStatus = (id: number, status: KiroSuggestionStatus) =>
   request<{ suggestion: KiroSuggestion }>(`/api/local/kiro/suggestions/${id}/status`, { method: "POST", body: { status } });
+export const synthesizeKiroRepo = (owner: string, name: string, windowSessions = 30) =>
+  request<{ status: string; insight?: KiroRepoInsight | null; suggestions_upserted?: number }>(
+    `/api/local/kiro/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/synthesize`,
+    { method: "POST", body: { window_sessions: windowSessions, run_inline: true } },
+  );

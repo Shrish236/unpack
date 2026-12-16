@@ -16,7 +16,8 @@ from ..config import settings
 from ..db import get_db
 from ..deps import bearer, viewer
 from ..errors import ApiError
-from ..models import AgentSession, Repo, RepoSuggestion, Turn, TurnFinding
+from ..models import AgentSession, Repo, RepoInsight, RepoSuggestion, Turn, TurnFinding
+from ..pipeline.repo_synthesis import serialize_repo_insight, synthesize_repo_in_session
 from .turns_ingest import _is_local_mode
 
 router = APIRouter(prefix="/api/local/kiro")
@@ -332,6 +333,15 @@ async def get_kiro_repo_detail(
             }
         )
 
+    latest_insight_row = (
+        await db.execute(
+            select(RepoInsight)
+            .where(RepoInsight.repo_id == repo.id, RepoInsight.status == "done")
+            .order_by(desc(RepoInsight.created_at), desc(RepoInsight.id))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
     return {
         "repo": {
             "owner": repo.owner,
@@ -354,6 +364,7 @@ async def get_kiro_repo_detail(
             "top_friction_entities": top_friction,
             "workspace_snapshot": latest_snapshot,
         },
+        "latest_insight": serialize_repo_insight(latest_insight_row) if latest_insight_row else None,
         "suggestions": [_serialize_suggestion(s) for s in suggestions],
         "sessions": session_items,
     }
@@ -522,3 +533,64 @@ async def reanalyze_turns(
         queued += 1
     await db.commit()
     return {"queued_turns": queued}
+
+
+class SynthesizeRepoBody(BaseModel):
+    window_sessions: int = 30
+    run_inline: bool = True
+
+
+@router.post("/repos/{owner}/{name}/synthesize", dependencies=[Depends(_require_local_or_viewer)])
+async def synthesize_repo_endpoint(
+    owner: str,
+    name: str,
+    body: SynthesizeRepoBody,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Run (or queue) a single cross-session LLM synthesis over the repository's analyzed sessions."""
+    from ..jobs.queue import enqueue
+
+    repo = (
+        await db.execute(select(Repo).where(Repo.owner == owner, Repo.name == name))
+    ).scalar_one_or_none()
+    if repo is None:
+        raise ApiError(404, "repo_not_found", f"repository {owner}/{name} not found")
+
+    window = max(1, min(int(body.window_sessions or 30), 100))
+    if not body.run_inline:
+        job_id = await enqueue(db, "synthesize_repo", {"repo_id": int(repo.id), "window_sessions": window})
+        await db.commit()
+        return {"status": "queued", "job_id": job_id}
+
+    return await synthesize_repo_in_session(db, int(repo.id), window_sessions=window)
+
+
+@router.get("/repos/{owner}/{name}/insights", dependencies=[Depends(_require_local_or_viewer)])
+async def list_repo_insights(
+    owner: str,
+    name: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """List synthesized cross-session insights for a repository, newest first."""
+    repo = (
+        await db.execute(select(Repo).where(Repo.owner == owner, Repo.name == name))
+    ).scalar_one_or_none()
+    if repo is None:
+        raise ApiError(404, "repo_not_found", f"repository {owner}/{name} not found")
+
+    rows = list(
+        (
+            await db.execute(
+                select(RepoInsight)
+                .where(RepoInsight.repo_id == repo.id)
+                .order_by(desc(RepoInsight.created_at), desc(RepoInsight.id))
+                .limit(10)
+            )
+        ).scalars().all()
+    )
+    items = [serialize_repo_insight(r) for r in rows]
+    return {
+        "repo": {"owner": repo.owner, "name": repo.name, "full_name": f"{repo.owner}/{repo.name}"},
+        "latest": items[0] if items else None,
+        "insights": items,
+    }
