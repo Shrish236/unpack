@@ -299,15 +299,15 @@ async def analyze_turn_in_session(
     running_state = dict(sess.running_state or {})
 
     should_call_llm = (
-        settings.KIRO_ANALYSIS_ENABLED
+        settings.ANALYSIS_ENABLED
         and sess.capture_mode == "full"
         and bool(tier0.get("should_run_llm"))
     )
 
     if should_call_llm:
         used_today = await _daily_turn_llm_calls(db)
-        if used_today >= settings.KIRO_MAX_ANALYSIS_CALLS_PER_DAY:
-            analysis_error = f"daily kiro analysis cap reached ({used_today}/{settings.KIRO_MAX_ANALYSIS_CALLS_PER_DAY})"
+        if used_today >= settings.LLM_MAX_CALLS_PER_DAY:
+            analysis_error = f"daily analysis cap reached ({used_today}/{settings.LLM_MAX_CALLS_PER_DAY})"
         else:
             system_prompt, user_prompt = _build_turn_prompt(
                 turn=parsed_turn,

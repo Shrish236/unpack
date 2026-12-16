@@ -71,7 +71,7 @@ def _setup_fake_repo_and_kiro_home(tmp_path: Path, *, repo_name: str, session_id
 @pytest.mark.asyncio
 async def test_local_kiro_end_to_end_watcher_ingest_analyze_read_and_status(client, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(settings, "DEV_VIEWER_LOGIN", "local-dev")
-    monkeypatch.setattr(settings, "KIRO_ANALYSIS_ENABLED", True)
+    monkeypatch.setattr(settings, "ANALYSIS_ENABLED", True)
 
     kiro_home, _repo_dir = _setup_fake_repo_and_kiro_home(
         tmp_path, repo_name="payments-api", session_id="sess_e2e_001"

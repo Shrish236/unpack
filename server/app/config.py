@@ -21,28 +21,26 @@ class Settings(BaseSettings):
     # Databases
     DATABASE_URL: str = ""
 
-    # Reasoning (LLM) is a placeholder in this build. Gemini settings are kept for later.
-    REASONING_ENABLED: bool = False
+    # Analysis & LLM settings (harness-agnostic; defaults to local Kiro CLI with claude-haiku-5.5)
+    ANALYSIS_ENABLED: bool = True  # turn-by-turn Kiro/harness analysis
+    REASONING_ENABLED: bool = False  # push-based PR/graph reasoning passes
     METRICS_MIN_SESSIONS: int = 1  # measured sessions needed before a dashboard section shows measured numbers
     DASHBOARD_TEAM_ID: str = "payments"  # measured sessions are shown under this team until a team mapping exists
     CANDIDATE_MIN_SESSIONS: int = 2  # a repeated override becomes a policy candidate at this many sessions
-    GEMINI_BACKEND: str = "ai_studio"
-    GEMINI_API_KEY: str = ""
-    GEMINI_MODEL_PRIMARY: str = "gemini-3.1-flash-lite"
-    GEMINI_MODEL_FALLBACK: str = "gemini-3.5-flash-lite,gemini-3.6-flash"  # comma separated, tried in order
-    GEMINI_MODEL_REPAIR: str = "gemini-3.1-flash-lite"
-    GEMINI_TIMEOUT_S: int = 120
-    GEMINI_CONCURRENCY: int = 2
-    GEMINI_RETRY_BACKOFF_S: float = 1.0  # first wait between tries; doubles each time; 0 turns it off
-    GEMINI_MAX_INPUT_TOKENS: int = 200000
-    GEMINI_MAX_OUTPUT_TOKENS: int = 16384
-    GEMINI_DAILY_TOKEN_BUDGET_PER_REPO: int = 5000000
-    # Kiro CLI headless analyzer (reuses local `kiro-cli login` subscription; zero extra API keys)
-    KIRO_ANALYSIS_ENABLED: bool = True
-    KIRO_CLI_BIN: str = ""
-    KIRO_CLI_MODEL: str = ""
-    KIRO_CLI_EFFORT: str = "low"
-    KIRO_MAX_ANALYSIS_CALLS_PER_DAY: int = 50
+    LLM_BACKEND: str = "kiro"  # kiro | gemini | mock
+    LLM_API_KEY: str = ""  # required only for API-key backends (e.g. gemini); empty for local CLI harnesses
+    LLM_MODEL: str = "claude-haiku-5.5"
+    LLM_MODEL_FALLBACK: str = ""  # optional comma-separated fallback models, tried in order
+    LLM_MODEL_REPAIR: str = ""  # optional JSON repair model (defaults to active model)
+    LLM_EFFORT: str = "low"  # reasoning effort passed to harness CLIs (e.g. kiro-cli --effort)
+    LLM_TIMEOUT_S: int = 120
+    LLM_CONCURRENCY: int = 2
+    LLM_RETRY_BACKOFF_S: float = 1.0  # first wait between tries; doubles each time; 0 turns it off
+    LLM_MAX_INPUT_TOKENS: int = 200000
+    LLM_MAX_OUTPUT_TOKENS: int = 16384
+    LLM_DAILY_TOKEN_BUDGET_PER_REPO: int = 5000000
+    LLM_MAX_CALLS_PER_DAY: int = 50
+    HARNESS_BIN: str = ""  # optional explicit path to harness CLI binary (auto-detected if empty)
     PROMPT_VERSION: int = 3
     GRAPH_CONTEXT_ENABLED: bool = True  # put callers, callees and test reach of changed functions in the prompts
     LLM_GRAPH_TOOLS: bool = True  # let the model look things up in the code graph before it answers (1-3 extra calls)

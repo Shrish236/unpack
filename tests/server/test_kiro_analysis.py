@@ -156,8 +156,8 @@ def test_parse_stream_json_strips_ansi_and_handles_plain_json():
 @pytest.mark.asyncio
 async def test_turn_analysis_end_to_end_verifies_quotes_and_builds_suggestions(client, monkeypatch, tmp_path: Path):
     monkeypatch.setattr(settings, "DEV_VIEWER_LOGIN", "local-dev")
-    monkeypatch.setattr(settings, "KIRO_ANALYSIS_ENABLED", True)
-    monkeypatch.setattr(settings, "KIRO_MAX_ANALYSIS_CALLS_PER_DAY", 50)
+    monkeypatch.setattr(settings, "ANALYSIS_ENABLED", True)
+    monkeypatch.setattr(settings, "LLM_MAX_CALLS_PER_DAY", 50)
 
     all_lines = (FIXTURE_DIR / "messages.jsonl").read_text(encoding="utf-8").splitlines()
     sub_lines = (FIXTURE_DIR / "sub-executions" / "sub_review_01.jsonl").read_text(encoding="utf-8").splitlines()
@@ -224,7 +224,7 @@ async def test_turn_analysis_end_to_end_verifies_quotes_and_builds_suggestions(c
         res1 = await dispatch("analyze_turn", {"turn_id": t1_id})
         assert res1["status"] == "done"
         assert res1["rejected_llm"] == 1  # hallucinated quote dropped!
-        assert res1["analysis_model"] == "kiro-cli-default"
+        assert res1["analysis_model"] == "claude-haiku-5.5"
 
         res3 = await dispatch("analyze_turn", {"turn_id": t3_id})
         assert res3["status"] == "done"
@@ -262,8 +262,8 @@ async def test_turn_analysis_end_to_end_verifies_quotes_and_builds_suggestions(c
 @pytest.mark.asyncio
 async def test_daily_call_cap_degrades_gracefully_keeping_tier0(client, monkeypatch):
     monkeypatch.setattr(settings, "DEV_VIEWER_LOGIN", "local-dev")
-    monkeypatch.setattr(settings, "KIRO_ANALYSIS_ENABLED", True)
-    monkeypatch.setattr(settings, "KIRO_MAX_ANALYSIS_CALLS_PER_DAY", 0)
+    monkeypatch.setattr(settings, "ANALYSIS_ENABLED", True)
+    monkeypatch.setattr(settings, "LLM_MAX_CALLS_PER_DAY", 0)
 
     t1_lines = (FIXTURE_DIR / "messages.jsonl").read_text(encoding="utf-8").splitlines()[:23]
     r = await client.post(
@@ -275,7 +275,7 @@ async def test_daily_call_cap_degrades_gracefully_keeping_tier0(client, monkeypa
     res = await dispatch("analyze_turn", {"turn_id": tid})
     assert res["status"] == "done"
     assert res["analysis_model"] is None
-    assert "daily kiro analysis cap reached" in (res["analysis_error"] or "")
+    assert "daily analysis cap reached" in (res["analysis_error"] or "")
 
     async with session_scope() as db:
         turn = await db.get(Turn, tid)

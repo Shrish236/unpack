@@ -267,9 +267,9 @@ def test_verifier_enforces_quotes_user_asked_history_turns_and_facts():
 
 @pytest.mark.asyncio
 async def test_llm_client_fallback_and_json_repair(monkeypatch):
-    monkeypatch.setattr(settings, "GEMINI_MODEL_PRIMARY", "gemini-3.1-pro-preview")
-    monkeypatch.setattr(settings, "GEMINI_MODEL_FALLBACK", "gemini-2.5-pro")
-    monkeypatch.setattr(settings, "GEMINI_MODEL_REPAIR", "gemini-2.5-flash")
+    monkeypatch.setattr(settings, "LLM_MODEL", "gemini-3.1-pro-preview")
+    monkeypatch.setattr(settings, "LLM_MODEL_FALLBACK", "gemini-2.5-pro")
+    monkeypatch.setattr(settings, "LLM_MODEL_REPAIR", "gemini-2.5-flash")
 
     valid_json = json.dumps({"summary": "Done.", "functions": [], "session_review": []})
 
@@ -302,7 +302,7 @@ async def test_llm_client_fallback_and_json_repair(monkeypatch):
     res3 = await run_reasoning_llm(
         system_prompt="sys",
         user_prompt="usr",
-        daily_tokens_used=settings.GEMINI_DAILY_TOKEN_BUDGET_PER_REPO,
+        daily_tokens_used=settings.LLM_DAILY_TOKEN_BUDGET_PER_REPO,
         client=fake,
     )
     assert res3.output is None and "budget" in (res3.error or "")
