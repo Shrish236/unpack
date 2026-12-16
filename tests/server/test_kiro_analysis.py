@@ -331,3 +331,102 @@ def test_parse_live_kiro_3_10_3_stream_json():
     assert err is None
     assert sid == "sess_live_999"
     assert json.loads(text) == {"findings": []}
+
+
+@pytest.mark.asyncio
+async def test_multi_turn_context_handoff_context_overload_and_reanalyze(client, monkeypatch):
+    """Verify Turn 2 receives Turn 1 context + context_trajectory, ellipsis quotes work, and /reanalyze queues turns."""
+    from server.app.llm.client import RawLLMResponse
+
+    monkeypatch.setattr(settings, "DEV_VIEWER_LOGIN", "local-dev")
+    monkeypatch.setattr(settings, "ANALYSIS_ENABLED", True)
+    monkeypatch.setattr(settings, "LLM_MAX_CALLS_PER_DAY", 50)
+
+    all_lines = (FIXTURE_DIR / "messages.jsonl").read_text(encoding="utf-8").splitlines()
+    t1_lines = all_lines[:23]
+    t2_lines = all_lines[23:36]
+
+    captured_prompts: list[str] = []
+
+    class _RecordingLLM:
+        async def generate_json(self, *, model, system_prompt, user_prompt, response_schema, temperature, max_output_tokens, timeout_s):
+            captured_prompts.append(user_prompt)
+            if len(captured_prompts) == 1:
+                out = {
+                    "findings": [],
+                    "session_goal": "Add resilient retry wrapper",
+                    "session_summary_update": "Turn 1 attempted tenacity; user requested retry_http.",
+                    "established_decisions": ["Always use retry_http instead of raw requests"],
+                    "open_requests": [],
+                    "context_assessment": {
+                        "useful_context": [".kiro/steering/api-standards.md"],
+                        "unhelpful_or_noisy_context": [],
+                        "overload_cause": "",
+                    },
+                }
+            else:
+                out = {
+                    "findings": [
+                        {
+                            "kind": "context",
+                            "type": "context_overload",
+                            "statement": "Scope api-standards.md to fileMatch to avoid context bloat",
+                            "rule_ref": ".kiro/steering/api-standards.md",
+                            # Ellipsis-shortened quote matching Turn 2 prompt!
+                            "quote": "revert that change ... tests/test_billing.py",
+                        }
+                    ],
+                    "session_goal": "Add resilient retry wrapper",
+                    "session_summary_update": "Reverted and applied retry_http.",
+                    "established_decisions": ["Always use retry_http instead of raw requests"],
+                    "open_requests": [],
+                    "context_assessment": {
+                        "useful_context": ["Turn 1 decision on retry_http"],
+                        "unhelpful_or_noisy_context": [".kiro/steering/api-standards.md"],
+                        "overload_cause": "Oversized always-loaded steering file",
+                    },
+                }
+            return RawLLMResponse(text=json.dumps(out), model="claude-haiku-5.5", input_tokens=100, output_tokens=60)
+
+    set_llm_client(_RecordingLLM())
+    try:
+        r1 = await client.post(
+            "/v1/ingest/turn",
+            content=json.dumps(_turn_payload("sess_mt", 1, t1_lines)).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        r2 = await client.post(
+            "/v1/ingest/turn",
+            content=json.dumps(_turn_payload("sess_mt", 2, t2_lines)).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        t1_id = r1.json()["turn_id"]
+        t2_id = r2.json()["turn_id"]
+
+        res1 = await dispatch("analyze_turn", {"turn_id": t1_id})
+        res2 = await dispatch("analyze_turn", {"turn_id": t2_id})
+        assert res1["status"] == "done"
+        assert res2["status"] == "done"
+        assert res2["rejected_llm"] == 0
+        assert len(captured_prompts) == 2
+
+        # Turn 2 prompt MUST include Turn 1's immediate context, established decisions, and trajectory!
+        p2 = captured_prompts[1]
+        assert "IMMEDIATE PREVIOUS TURN (Turn 1)" in p2
+        assert "Add retry handling to billing_client.py" in p2
+        assert "Always use retry_http instead of raw requests" in p2
+        assert "Context window trajectory: T1:" in p2
+
+        # Context assessment and context finding are persisted and returned via session API
+        sresp = await client.get("/api/local/kiro/sessions/sess_mt")
+        assert sresp.status_code == 200
+        t2_view = sresp.json()["turns"][1]
+        assert t2_view["context_assessment"]["overload_cause"] == "Oversized always-loaded steering file"
+        assert any(f["kind"] == "context" and f["type"] == "context_overload" for f in t2_view["findings"])
+
+        # Reanalyze endpoint re-queues both turns in order
+        re_resp = await client.post("/api/local/kiro/reanalyze", json={"owner": "acme", "name": "payments-api"})
+        assert re_resp.status_code == 200
+        assert re_resp.json()["queued_turns"] == 2
+    finally:
+        set_llm_client(None)

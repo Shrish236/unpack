@@ -110,31 +110,39 @@ async def refresh_repo_suggestions(db: AsyncSession, repo_id: int) -> int:
     ).scalars().all()
     existing_by_fp = {s.fingerprint: s for s in existing_rows}
 
-    # 1. Group friction by entity_key, skill findings by rule_ref, and behaviour by token similarity
+    # 1. Group friction/tool by entity_key, skill findings by rule_ref, context findings, and behaviour by token similarity
     friction_groups: dict[str, list[tuple[TurnFinding, Turn, AgentSession]]] = defaultdict(list)
     skill_groups: dict[str, list[tuple[TurnFinding, Turn, AgentSession]]] = defaultdict(list)
+    context_clusters: list[tuple[frozenset[str], list[tuple[TurnFinding, Turn, AgentSession]]]] = []
     behaviour_clusters: list[tuple[frozenset[str], list[tuple[TurnFinding, Turn, AgentSession]]]] = []
 
+    def _cluster_into(
+        clusters: list[tuple[frozenset[str], list[tuple[TurnFinding, Turn, AgentSession]]]],
+        finding: TurnFinding,
+        turn: Turn,
+        sess: AgentSession,
+    ) -> None:
+        toks = _tokens(finding.statement)
+        if not toks:
+            return
+        for idx, (gtoks, members) in enumerate(clusters):
+            union = len(toks | gtoks)
+            if union and len(toks & gtoks) / union >= _JACCARD_MIN:
+                members.append((finding, turn, sess))
+                clusters[idx] = (gtoks | toks, members)
+                return
+        clusters.append((toks, [(finding, turn, sess)]))
+
     for finding, turn, sess in rows:
-        if finding.kind == "friction" and finding.entity_key:
+        if finding.kind in ("friction", "tool") and finding.entity_key:
             friction_groups[finding.entity_key].append((finding, turn, sess))
-        elif finding.type in ("skill_unused", "skill_not_followed"):
+        elif finding.kind == "skill" or finding.type in ("skill_unused", "skill_not_followed", "missing_skill"):
             key = finding.rule_ref or finding.statement
             skill_groups[key].append((finding, turn, sess))
+        elif finding.kind == "context" and finding.statement:
+            _cluster_into(context_clusters, finding, turn, sess)
         elif finding.statement:
-            toks = _tokens(finding.statement)
-            if not toks:
-                continue
-            matched = False
-            for idx, (gtoks, members) in enumerate(behaviour_clusters):
-                union = len(toks | gtoks)
-                if union and len(toks & gtoks) / union >= _JACCARD_MIN:
-                    members.append((finding, turn, sess))
-                    behaviour_clusters[idx] = (gtoks | toks, members)
-                    matched = True
-                    break
-            if not matched:
-                behaviour_clusters.append((toks, [(finding, turn, sess)]))
+            _cluster_into(behaviour_clusters, finding, turn, sess)
 
     candidates: list[dict[str, Any]] = []
 
@@ -163,10 +171,10 @@ async def refresh_repo_suggestions(db: AsyncSession, repo_id: int) -> int:
         total_ms = sum(ms for _, ms in seen_turns.values())
         return len(sessions), len(members), total_credits, total_ms
 
-    # Friction suggestions: require repetition (>= 2 occurrences/sessions) or a retry_loop/provider_error
+    # Friction / tool suggestions: require repetition (>= 2 occurrences/sessions) or a retry_loop/provider_error/wrong_tool
     for entity_key, members in friction_groups.items():
         sess_n, occ_n, tot_credits, tot_ms = _cost_totals(members)
-        is_severe = any(f.type in ("retry_loop", "provider_error") for f, _, _ in members)
+        is_severe = any(f.type in ("retry_loop", "provider_error", "wrong_tool") for f, _, _ in members)
         if occ_n < 2 and sess_n < 2 and not is_severe:
             continue
         stmt = Counter(f.statement for f, _, _ in members).most_common(1)[0][0]
@@ -193,7 +201,33 @@ async def refresh_repo_suggestions(db: AsyncSession, repo_id: int) -> int:
         candidates.append({
             "fingerprint": _fingerprint("skill", key),
             "kind": "skill",
-            "title": f"Improve Kiro skill: {key.removeprefix('skill:')}",
+            "title": f"Improve Kiro skill: {key.removeprefix('skill:')[:56]}",
+            "statement": stmt[:300],
+            "target_path": target,
+            "draft_content": draft,
+            "entity_key": None,
+            "session_count": sess_n,
+            "occurrence_count": occ_n,
+            "total_credits": tot_credits,
+            "total_duration_ms": tot_ms,
+            "evidence": _build_evidence(members),
+        })
+
+    # Context optimization suggestions (context_overload / unhelpful steering / missing context)
+    for _, members in context_clusters:
+        sess_n, occ_n, tot_credits, tot_ms = _cost_totals(members)
+        stmt = Counter(f.statement for f, _, _ in members).most_common(1)[0][0]
+        rule_ref = next((f.rule_ref for f, _, _ in members if f.rule_ref), None)
+        target = rule_ref or ".kiro/steering/context-scope.md"
+        draft = (
+            f"# Context hygiene recommendation\n\n"
+            f"- {stmt}\n"
+            f"- Scope broad `inclusion: always` steering files to `inclusion: fileMatch` where possible.\n"
+        )
+        candidates.append({
+            "fingerprint": _fingerprint("context", " ".join(sorted(_tokens(stmt)))),
+            "kind": "steering",
+            "title": f"Optimize context: {stmt[:64]}",
             "statement": stmt[:300],
             "target_path": target,
             "draft_content": draft,

@@ -441,6 +441,10 @@ async def get_kiro_session_detail(
                 "subagents": parsed.get("subagents") or [],
                 "flags": tier0.get("flags") or [],
                 "entities": tier0.get("entities") or [],
+                "context_usage_pct": tier0.get("context_usage_pct"),
+                "context_delta_pct": tier0.get("context_delta_pct"),
+                "context_assessment": tier0.get("context_assessment"),
+                "rejected_llm": int(tier0.get("rejected_llm") or 0),
                 "findings": findings_by_turn.get(int(t.id), []),
             }
         )
@@ -482,3 +486,39 @@ async def update_suggestion_status(
     await db.commit()
     await db.refresh(row)
     return {"suggestion": _serialize_suggestion(row)}
+
+
+class ReanalyzeBody(BaseModel):
+    owner: str | None = None
+    name: str | None = None
+    failed_only: bool = False
+
+
+@router.post("/reanalyze", dependencies=[Depends(_require_local_or_viewer)])
+async def reanalyze_turns(
+    body: ReanalyzeBody,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Re-enqueue previously ingested turns in turn_index order so updated prompts/backends re-run cleanly."""
+    from ..jobs.queue import enqueue
+
+    stmt = select(Turn).order_by(Turn.session_id, Turn.turn_index)
+    if body.owner and body.name:
+        repo = (
+            await db.execute(select(Repo).where(Repo.owner == body.owner, Repo.name == body.name))
+        ).scalar_one_or_none()
+        if repo is None:
+            raise ApiError(404, "repo_not_found", f"repository {body.owner}/{body.name} not found")
+        stmt = stmt.where(Turn.repo_id == repo.id)
+    if body.failed_only:
+        stmt = stmt.where((Turn.analysis_error.is_not(None)) | (Turn.analysis_model.is_(None)))
+
+    turns = list((await db.execute(stmt)).scalars().all())
+    queued = 0
+    for t in turns:
+        t.status = "queued"
+        t.analysis_error = None
+        await enqueue(db, "analyze_turn", {"turn_id": int(t.id)})
+        queued += 1
+    await db.commit()
+    return {"queued_turns": queued}

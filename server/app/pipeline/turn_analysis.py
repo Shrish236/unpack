@@ -1,4 +1,11 @@
-"""Turn-by-turn Kiro analysis: Tier 0 deterministic findings + Tier 1 Kiro CLI structured LLM findings."""
+"""Turn-by-turn Kiro analysis: Tier 0 deterministic findings + Tier 1 context-aware LLM findings.
+
+Each qualifying turn runs in its own ephemeral `kiro-cli` session (deleted immediately after),
+while receiving a bounded handoff packet from the previous turn (`Turn N-1`) and rolling
+`AgentSession.running_state` (goal, established decisions, open requests, and `contextUsage%`
+trajectory) so the analyzer can detect cross-turn corrections, missing skills, wrong tool
+choices, and context overload / unhelpful context.
+"""
 
 from __future__ import annotations
 
@@ -20,38 +27,91 @@ from .suggestions import refresh_repo_suggestions
 
 log = logging.getLogger("unpack.turn_analysis")
 
-TURN_PROMPT_VERSION = 1
+TURN_PROMPT_VERSION = 2
 
 _WS_RE = re.compile(r"\s+")
+_ELLIPSIS_RE = re.compile(r"\s*(?:\.\.\.|…)\s*")
+
+_BENIGN_SINGLE_MISS_CMDS = frozenset({
+    "cmd:grep",
+    "cmd:rg",
+    "cmd:egrep",
+    "cmd:fgrep",
+    "cmd:find",
+    "cmd:fd",
+    "cmd:ls",
+    "cmd:stat",
+    "cmd:test",
+    "cmd:which",
+})
 
 
 def _norm_ws(text: str) -> str:
     return _WS_RE.sub(" ", (text or "").strip()).lower()
 
 
-def quote_in_turn(turn: KiroParsedTurn, quote: str) -> bool:
-    """Verify that an LLM finding's quote appears verbatim (whitespace-normalized) in the turn."""
-    q = _norm_ws(quote)
+def _matches_haystack(quote: str, haystacks: list[str]) -> bool:
+    cleaned = (quote or "").strip().strip('"\'` ')
+    q = _norm_ws(cleaned)
     if len(q) < 4:
         return False
-    for haystack in turn.searchable_texts():
-        if q in _norm_ws(haystack):
+
+    norm_haystacks = [_norm_ws(h) for h in haystacks if h]
+    for hay in norm_haystacks:
+        if q in hay:
             return True
+
+    # Support ellipsis-shortened verbatim quotes (e.g. "first part ... second part")
+    if "..." in cleaned or "…" in cleaned:
+        segs = [_norm_ws(s.strip('"\'` ')) for s in _ELLIPSIS_RE.split(cleaned)]
+        segs = [s for s in segs if len(s) >= 6]
+        if len(segs) >= 2:
+            for hay in norm_haystacks:
+                pos = 0
+                ok = True
+                for seg in segs:
+                    idx = hay.find(seg, pos)
+                    if idx == -1:
+                        ok = False
+                        break
+                    pos = idx + len(seg)
+                if ok:
+                    return True
     return False
 
 
+def quote_in_turn(
+    turn: KiroParsedTurn,
+    quote: str,
+    *,
+    prev_turn: KiroParsedTurn | None = None,
+) -> bool:
+    """Verify that an LLM finding's quote appears verbatim in Turn N (or Turn N-1 for cross-turn redirects)."""
+    if _matches_haystack(quote, turn.searchable_texts()):
+        return True
+    return prev_turn is not None and _matches_haystack(quote, prev_turn.searchable_texts())
+
+
 class LLMTurnFinding(BaseModel):
-    kind: Literal["behaviour", "friction"]
+    kind: Literal["behaviour", "friction", "skill", "tool", "context"]
     type: Literal[
         "correction",
+        "convention_stated",
         "rule_ignored",
         "skill_unused",
         "skill_not_followed",
+        "missing_skill",
         "unrequested",
         "unsupported_claim",
+        "wrong_tool",
         "retry_loop",
         "tool_error",
+        "command_failure",
         "provider_error",
+        "context_overload",
+        "context_unhelpful",
+        "stale_context",
+        "missing_context",
         "other",
     ]
     statement: str = Field(min_length=4, max_length=300)
@@ -60,20 +120,68 @@ class LLMTurnFinding(BaseModel):
     quote: str = Field(min_length=4, max_length=500)
 
 
+class ContextAssessment(BaseModel):
+    useful_context: list[str] = Field(default_factory=list)
+    unhelpful_or_noisy_context: list[str] = Field(default_factory=list)
+    overload_cause: str = ""
+
+
 class LLMTurnAnalysisOutput(BaseModel):
     findings: list[LLMTurnFinding] = Field(default_factory=list)
+    session_goal: str = ""
     session_summary_update: str = ""
+    established_decisions: list[str] = Field(default_factory=list)
     open_requests: list[str] = Field(default_factory=list)
+    context_assessment: ContextAssessment = Field(default_factory=ContextAssessment)
 
 
 _TURN_SYSTEM_PROMPT = """You are Unpack, an evidence-strict analyzer for a single AI coding agent turn in Kiro.
 
+You are given:
+- Rolling session state and context-window usage trajectory from earlier turns.
+- A compact snapshot of the immediate previous turn (Turn N-1) so you understand the background Turn N is executing in.
+- Workspace steering files & skills, Tier 0 telemetry, and Turn N's transcript.
+
 Your job:
-1. Extract BEHAVIOUR findings when the user corrected or redirected the agent, the agent ignored a loaded steering rule, an available workspace skill matched the prompt but was not used, or the agent did unrequested work.
-2. Write each finding's `statement` as a short, reusable rule or actionable fix (e.g. "Always use retry_http instead of raw requests.get", "Do not install new packages without asking").
-3. Extract FRICTION findings only when an external tool, host, MCP server, test, or provider repeatedly failed and wasted work; reuse the exact `entity_key` from TIER 0 ENTITIES when applicable.
-4. EVERY finding MUST include an exact verbatim `quote` copied word-for-word from the TURN TRANSCRIPT below. Do not paraphrase quotes. If there is no clear finding, return an empty `findings` list.
+1. BEHAVIOUR (`kind="behaviour"`): Extract findings when the user corrected or redirected the agent relative to Turn N-1 (`correction`), stated a reusable repo convention or workflow preference (`convention_stated`), when the agent ignored a loaded steering rule (`rule_ignored`), or did unrequested work (`unrequested`).
+2. SKILL (`kind="skill"`): Extract when an available workspace skill matched the task but was skipped (`skill_unused`), was partially ignored (`skill_not_followed`), or when the user had to hand-hold a repeatable multi-step workflow that should become a skill (`missing_skill`).
+3. TOOL / FRICTION (`kind="tool"` or `"friction"`): Extract when the agent picked the wrong tool (e.g. shelling out `cat`/`grep` instead of file tools or using the wrong test runner -> `wrong_tool`), or hit repeated command/MCP/provider failures (`retry_loop`, `command_failure`, `provider_error`). Ignore harmless one-off exploratory misses that recovered immediately. Reuse the exact `entity_key` from TIER 0 ENTITIES when applicable.
+4. CONTEXT (`kind="context"`): Evaluate whether the loaded context (steering files, previous turns, tool outputs) actually helped Turn N. Flag `context_overload` (context window high/spiked/compacted due to noisy output or oversized `always` steering), `context_unhelpful` (loaded steering/history was irrelevant), `stale_context` (agent forgot an earlier decision after compaction), or `missing_context` (agent burned multiple exploratory tool calls discovering basic repo conventions/commands). Also fill `context_assessment`.
+5. Write each finding's `statement` as a short, reusable rule or concrete fix.
+6. EVERY finding MUST include an exact verbatim `quote` copied word-for-word from TURN N TRANSCRIPT or IMMEDIATE PREVIOUS TURN below. Do not paraphrase quotes. If there is no clear finding, return an empty `findings` list.
 """
+
+
+def _build_prev_turn_section(prev_turn: KiroParsedTurn | None, prev_tier0: dict[str, Any] | None) -> list[str]:
+    if prev_turn is None:
+        return []
+    lines = [f"\n## IMMEDIATE PREVIOUS TURN (Turn {prev_turn.turn_index})"]
+    if prev_turn.prompt:
+        lines.append(f"[PREV USER PROMPT] {prev_turn.prompt[:500]}")
+    if prev_turn.mid_turn_steers:
+        lines.append("[PREV STEER] " + " | ".join(s[:200] for s in prev_turn.mid_turn_steers[:2]))
+    pt0 = prev_tier0 or {}
+    edited = pt0.get("edited_files") or []
+    cmds = pt0.get("shell_commands") or []
+    if edited:
+        lines.append("Files edited in prev turn: " + ", ".join(str(f) for f in edited[:10]))
+    if cmds:
+        lines.append("Commands run in prev turn: " + "; ".join(str(c)[:100] for c in cmds[:6]))
+    if prev_turn.assistant_messages:
+        lines.append(f"[PREV ASSISTANT] {prev_turn.assistant_messages[-1][:600]}")
+    prev_ctx = pt0.get("context_usage_pct", prev_turn.context_usage_pct)
+    prev_err = int(pt0.get("failed_tool_calls") or 0)
+    prev_comp = int(pt0.get("compaction_count") or len(prev_turn.compaction_summaries))
+    status_bits: list[str] = []
+    if prev_ctx is not None:
+        status_bits.append(f"context={prev_ctx:.1f}%")
+    if prev_err:
+        status_bits.append(f"failed_tools={prev_err}")
+    if prev_comp:
+        status_bits.append(f"compactions={prev_comp}")
+    if status_bits:
+        lines.append("Prev turn telemetry: " + ", ".join(status_bits))
+    return lines
 
 
 def _build_turn_prompt(
@@ -82,20 +190,40 @@ def _build_turn_prompt(
     tier0: dict[str, Any],
     workspace_snapshot: dict[str, Any] | None,
     running_state: dict[str, Any],
+    prev_turn: KiroParsedTurn | None = None,
+    prev_tier0: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     parts: list[str] = []
 
     if running_state:
+        goal = running_state.get("goal") or ""
         summary = running_state.get("summary") or ""
+        decisions = running_state.get("established_decisions") or []
         open_reqs = running_state.get("open_requests") or []
         prior = running_state.get("prior_statements") or []
-        parts.append("## SESSION STATE SO FAR")
+        trajectory = running_state.get("context_trajectory") or []
+        parts.append("## SESSION BACKGROUND & CONTEXT TRAJECTORY")
+        if goal:
+            parts.append(f"Session goal: {str(goal)[:300]}")
         if summary:
-            parts.append(f"Summary: {summary[:400]}")
+            parts.append(f"Summary so far: {str(summary)[:450]}")
+        if decisions:
+            parts.append("Established decisions: " + "; ".join(str(d)[:140] for d in decisions[:8]))
         if open_reqs:
             parts.append("Open requests: " + "; ".join(str(r)[:120] for r in open_reqs[:6]))
         if prior:
-            parts.append("Already flagged rules (do not repeat unless violated again): " + "; ".join(prior[:8]))
+            parts.append("Already flagged rules (do not repeat unless violated again): " + "; ".join(str(p)[:120] for p in prior[:8]))
+        if trajectory:
+            traj_str = " -> ".join(
+                f"T{pt.get('turn_index')}:{pt.get('context_usage_pct', '?')}%"
+                + ("(compacted)" if pt.get("compacted") else "")
+                for pt in trajectory[-8:]
+                if isinstance(pt, dict)
+            )
+            if traj_str:
+                parts.append(f"Context window trajectory: {traj_str}")
+
+    parts.extend(_build_prev_turn_section(prev_turn, prev_tier0))
 
     snap = workspace_snapshot or {}
     loaded = set(turn.steering_loaded)
@@ -118,13 +246,27 @@ def _build_turn_prompt(
         for sk in skills_items[:12]:
             parts.append(f"- skill:{sk.get('name')} — {sk.get('description') or '(no description)'}")
 
-    parts.append("\n## TIER 0 SIGNALS & ENTITIES")
+    parts.append("\n## TIER 0 SIGNALS, CONTEXT TELEMETRY & ENTITIES")
     flags = [f"{f['flag']} ({f['detail']})" for f in tier0.get("flags", [])]
-    entities = [f"{e['canonical_key']} ({'FAILED' if e.get('failed') else 'ok'})" for e in tier0.get("entities", [])]
+    entities = [
+        f"{e['canonical_key']} ({'FAILED' if e.get('failed') else 'ok'}"
+        + (f" x{e.get('failure_count')}" if e.get("failure_count", 0) > 1 else "")
+        + (", recovered" if e.get("recovered") else "")
+        + ")"
+        for e in tier0.get("entities", [])
+    ]
+    ctx_pct = tier0.get("context_usage_pct", turn.context_usage_pct)
+    ctx_delta = tier0.get("context_delta_pct")
+    out_chars = int(tier0.get("total_tool_output_chars") or 0)
+    parts.append(
+        f"Context: usage={f'{ctx_pct:.1f}%' if isinstance(ctx_pct, (int, float)) else 'unknown'}, "
+        f"delta={f'+{ctx_delta:.1f}%' if isinstance(ctx_delta, (int, float)) else 'n/a'}, "
+        f"compactions={len(turn.compaction_summaries)}, tool_output_chars={out_chars}"
+    )
     parts.append(f"Flags: {', '.join(flags) or 'none'}")
     parts.append(f"Entities: {', '.join(entities) or 'none'}")
 
-    parts.append("\n## TURN TRANSCRIPT (copy verbatim quotes ONLY from here)")
+    parts.append(f"\n## TURN {turn.turn_index} TRANSCRIPT (copy verbatim quotes ONLY from here or prev turn)")
     if turn.prompt:
         parts.append(f"[USER PROMPT] {turn.prompt[:2000]}")
     for steer in turn.mid_turn_steers:
@@ -143,20 +285,6 @@ def _build_turn_prompt(
             parts.append(f"[SUBAGENT {sub.agent_name or sub.sub_session_id}] {sub.final_output[:600]}")
 
     return _TURN_SYSTEM_PROMPT, "\n".join(parts)
-
-
-_BENIGN_SINGLE_MISS_CMDS = frozenset({
-    "cmd:grep",
-    "cmd:rg",
-    "cmd:egrep",
-    "cmd:fgrep",
-    "cmd:find",
-    "cmd:fd",
-    "cmd:ls",
-    "cmd:stat",
-    "cmd:test",
-    "cmd:which",
-})
 
 
 def deterministic_turn_findings(turn: KiroParsedTurn, tier0: dict[str, Any]) -> list[dict[str, Any]]:
@@ -251,7 +379,6 @@ def _hydrate_parsed_turn(turn: Turn, sess: AgentSession) -> KiroParsedTurn:
     data = turn.parsed or {}
     if not data:
         return KiroParsedTurn(turn_index=turn.turn_index, execution_id=turn.execution_id, prompt=turn.prompt)
-    # Build synthetic minimal records or re-wrap directly into KiroParsedTurn
     from .kiro_transcript import KiroDenial, KiroSubagentRun, KiroToolCall
 
     return KiroParsedTurn(
@@ -294,7 +421,30 @@ def _hydrate_parsed_turn(turn: Turn, sess: AgentSession) -> KiroParsedTurn:
         display_errors=list(data.get("display_errors") or []),
         credits=data.get("credits", turn.credits),
         duration_ms=data.get("duration_ms", turn.duration_ms),
+        context_usage_pct=data.get("context_usage_pct"),
     )
+
+
+def _update_context_trajectory(
+    running_state: dict[str, Any],
+    turn: KiroParsedTurn,
+    tier0: dict[str, Any],
+) -> None:
+    traj = [
+        pt
+        for pt in (running_state.get("context_trajectory") or [])
+        if isinstance(pt, dict) and pt.get("turn_index") != turn.turn_index
+    ]
+    traj.append({
+        "turn_index": turn.turn_index,
+        "context_usage_pct": tier0.get("context_usage_pct", turn.context_usage_pct),
+        "compacted": bool(turn.compaction_summaries),
+        "steering_count": len(turn.steering_loaded),
+        "tool_calls": int(tier0.get("total_tool_calls") or len(turn.tool_calls)),
+        "tool_output_chars": int(tier0.get("total_tool_output_chars") or 0),
+    })
+    traj.sort(key=lambda pt: int(pt.get("turn_index") or 0))
+    running_state["context_trajectory"] = traj[-12:]
 
 
 async def analyze_turn_in_session(
@@ -303,7 +453,7 @@ async def analyze_turn_in_session(
     *,
     llm_client: LLMClient | None = None,
 ) -> dict[str, Any]:
-    """Run Tier 0 + gated Tier 1 analysis on one Turn and refresh RepoSuggestions."""
+    """Run Tier 0 + context-aware Tier 1 analysis on one Turn and refresh RepoSuggestions."""
     turn = await db.get(Turn, turn_id)
     if turn is None:
         return {"status": "missing"}
@@ -314,8 +464,19 @@ async def analyze_turn_in_session(
     turn.status = "running"
     await db.flush()
 
+    prev_turn_row = (
+        await db.execute(
+            select(Turn)
+            .where(Turn.session_id == sess.id, Turn.turn_index < turn.turn_index)
+            .order_by(Turn.turn_index.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    prev_parsed = _hydrate_parsed_turn(prev_turn_row, sess) if prev_turn_row is not None else None
+    prev_tier0 = (prev_turn_row.tier0_signals or {}) if prev_turn_row is not None else None
+
     parsed_turn = _hydrate_parsed_turn(turn, sess)
-    tier0 = turn.tier0_signals or {}
+    tier0 = dict(turn.tier0_signals or {})
     findings = deterministic_turn_findings(parsed_turn, tier0)
     rejected_llm = 0
     analysis_model: str | None = None
@@ -338,6 +499,8 @@ async def analyze_turn_in_session(
                 tier0=tier0,
                 workspace_snapshot=sess.workspace_snapshot,
                 running_state=running_state,
+                prev_turn=prev_parsed,
+                prev_tier0=prev_tier0,
             )
             client = llm_client or get_llm_client()
             res = await run_structured_llm(
@@ -357,7 +520,7 @@ async def analyze_turn_in_session(
                 credits = float(parsed_turn.credits or 0.0)
                 dur_ms = int(parsed_turn.duration_ms or 0)
                 for item in output.findings:
-                    if not quote_in_turn(parsed_turn, item.quote):
+                    if not quote_in_turn(parsed_turn, item.quote, prev_turn=prev_parsed):
                         rejected_llm += 1
                         continue
                     findings.append({
@@ -372,16 +535,31 @@ async def analyze_turn_in_session(
                         "cost_ms": dur_ms,
                         "source": "llm",
                     })
+                if output.session_goal:
+                    running_state["goal"] = output.session_goal[:300]
                 if output.session_summary_update:
                     running_state["summary"] = output.session_summary_update[:600]
+                if output.established_decisions:
+                    est = list(running_state.get("established_decisions") or [])
+                    for dec in output.established_decisions:
+                        d_clean = dec.strip()[:200]
+                        if d_clean and d_clean not in est:
+                            est.append(d_clean)
+                    running_state["established_decisions"] = est[-12:]
                 if output.open_requests:
                     running_state["open_requests"] = output.open_requests[:8]
                 prior = list(running_state.get("prior_statements") or [])
                 for f in findings:
-                    if f["kind"] == "behaviour" and f["statement"] and f["statement"] not in prior:
+                    if f["kind"] in ("behaviour", "skill", "context") and f["statement"] and f["statement"] not in prior:
                         prior.append(f["statement"])
                 running_state["prior_statements"] = prior[-12:]
-                sess.running_state = running_state
+                tier0["context_assessment"] = output.context_assessment.model_dump()
+
+    # Always update context trajectory in running_state (even if this turn skipped LLM)
+    _update_context_trajectory(running_state, parsed_turn, tier0)
+    sess.running_state = running_state
+    tier0["rejected_llm"] = rejected_llm
+    turn.tier0_signals = tier0
 
     # Replace any previous findings for this turn (idempotent re-runs)
     await db.execute(delete(TurnFinding).where(TurnFinding.turn_id == turn.id))
@@ -429,6 +607,7 @@ async def analyze_turn_job(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 __all__ = [
+    "ContextAssessment",
     "KiroSessionMeta",
     "LLMTurnAnalysisOutput",
     "LLMTurnFinding",

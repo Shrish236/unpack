@@ -52,6 +52,33 @@ def _api_get_json(server_url: str, path: str, token: str | None = None, timeout_
     return data if isinstance(data, dict) else {}
 
 
+def _api_post_json(
+    server_url: str,
+    path: str,
+    body: dict[str, Any],
+    token: str | None = None,
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    url = f"{server_url.rstrip('/')}{path}"
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "unpack-cli/0.2",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        raw = resp.read().decode("utf-8")
+    data = json.loads(raw)
+    return data if isinstance(data, dict) else {}
+
+
 def _resolve_session_target(raw: str | None, kiro_dir: Path | None) -> Path | None:
     if raw:
         candidate = Path(raw).expanduser()
@@ -296,6 +323,25 @@ def _cmd_suggestions(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_reanalyze(args: argparse.Namespace) -> int:
+    cfg = load_kiro_config(server_override=args.server, token_override=args.token)
+    body: dict[str, Any] = {"failed_only": bool(args.failed_only)}
+    if args.repo:
+        if "/" not in args.repo:
+            print("--repo must be in owner/name format", file=sys.stderr)
+            return 2
+        owner, name = args.repo.split("/", 1)
+        body["owner"] = owner
+        body["name"] = name
+    try:
+        res = _api_post_json(cfg.server_url, "/api/local/kiro/reanalyze", body, token=cfg.token)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Could not trigger reanalysis at {cfg.server_url}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Queued {res.get('queued_turns', 0)} turn(s) for sequential context-aware reanalysis.")
+    return 0
+
+
 def register_kiro_subparser(subparsers: argparse._SubParsersAction) -> None:
     kiro_p = subparsers.add_parser("kiro", help="Passive Kiro V3 session watcher and inspector")
     ksub = kiro_p.add_subparsers(dest="kiro_command", required=True)
@@ -349,6 +395,13 @@ def register_kiro_subparser(subparsers: argparse._SubParsersAction) -> None:
     sugg_p.add_argument("--no-drafts", action="store_true", help="Hide draft steering/skill file content")
     sugg_p.add_argument("--json", action="store_true", help="Output raw JSON from server")
 
+    # reanalyze
+    re_p = ksub.add_parser("reanalyze", help="Re-queue captured turns for context-aware analysis")
+    re_p.add_argument("--repo", default=None, help="Limit to owner/name repository")
+    re_p.add_argument("--failed-only", action="store_true", help="Only reanalyze turns that skipped or failed LLM")
+    re_p.add_argument("--server", default=None, help="Override Unpack server URL")
+    re_p.add_argument("--token", default=None, help="Override auth token")
+
 
 def dispatch_kiro_command(args: argparse.Namespace) -> int:
     cmd = args.kiro_command
@@ -366,4 +419,6 @@ def dispatch_kiro_command(args: argparse.Namespace) -> int:
         return _cmd_status(args)
     if cmd == "suggestions":
         return _cmd_suggestions(args)
+    if cmd == "reanalyze":
+        return _cmd_reanalyze(args)
     return 1
