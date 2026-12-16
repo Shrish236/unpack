@@ -38,10 +38,12 @@ Unpack answers practical questions from ground-truth session data:
 
 | Capability | Status | Harness / Scope |
 |---|---|---|
-| **Passive Kiro V3 watcher & repo segregation** (`unpack kiro watch` / `sync` / `install`) | Available | Kiro CLI V3 (`@kiro/agent`, tested on `kiro-cli 3.10.3`) |
-| **Zero-API-key turn analysis via local `kiro-cli`** | Available | Reuses existing `kiro-cli login` subscription (`qwen3-coder-next` 0.05x, `auto`, etc.) |
-| **Local Kiro usage & suggestions UI (`#/kiro`) + CLI (`unpack kiro suggestions`)** | Available | Single-developer local loop (usage KPIs, turn inspector, draft steering/skill snippets) |
-| **Pre-push session capture & local secret scrubbing** (`unpack install` / `unpack push`) | Available | Gemini CLI, Antigravity, Claude Code |
+| **Clean Client vs. Server Setup** (`unpack install --harness kiro` vs. `./scripts/setup-server.sh` + `unpack server up`) | Available | Works locally on one laptop or split across dev laptops + remote server |
+| **Passive Kiro V3 watcher & repo segregation** (`unpack kiro watch` / `sync`) | Available | Kiro CLI V3 (`@kiro/agent`, tested on `kiro-cli 3.10.3`) |
+| **Context-aware per-turn analysis (Tier 1)** with previous-turn handoff & context-overload detection | Available | Reuses existing `kiro-cli login` (`claude-haiku-5.5` default, zero extra API keys) |
+| **Single-session cross-session repository synthesis (Tier 2)** (`unpack kiro synthesize` / `insights`) | Available | Analyzes 20–30 sessions of a repo in 1 pass for common pain points & context health |
+| **Local Kiro UI (`#/kiro`) + CLI (`unpack kiro insights` / `suggestions`)** | Available | Repo insights, context health, turn inspector, copyable steering/skill drafts |
+| **Pre-push session capture & local secret scrubbing** (`unpack install --harness claude\|gemini\|antigravity`) | Available | Gemini CLI, Antigravity, Claude Code |
 | **PR code graph & change explanation** (`unpack_graph` + PR comments) | Available | Python repositories |
 | **Governance inbox & Executive / Managers dashboards** | Available | Measured session rollups + sample baseline demo |
 
@@ -49,46 +51,49 @@ Unpack answers practical questions from ground-truth session data:
 
 ## Kiro V3 Local Observability
 
-Unpack includes an end-to-end **single-developer local observability loop for Kiro V3** that requires **one-time installation**, **zero Kiro hooks**, and **zero extra LLM API keys**.
+Unpack includes a 3-tier **local observability & improvement loop for Kiro V3** with **zero Kiro hooks** and **zero extra LLM API keys** (reuses your existing `kiro-cli login` subscription with `claude-haiku-5.5` by default).
 
-### How it works
+### How it works (3 Tiers)
 
 ```mermaid
 flowchart LR
-    Kiro["Kiro CLI V3<br/>~/.kiro/sessions/&lt;hash&gt;/sess_*/"] -. read-only poll .-> Watch["unpack kiro watch<br/>(launchd / systemd)"]
+    Kiro["Kiro CLI V3<br/>~/.kiro/sessions/&lt;hash&gt;/sess_*/"] -. read-only poll .-> Watch["unpack install --harness kiro<br/>(launchd / systemd watcher)"]
     Watch -- "repo-segregated turns<br/>secrets scrubbed locally" --> Ingest["POST /v1/ingest/turn"]
-    subgraph LocalServer["Local Unpack Server (localhost:8000)"]
-        Ingest --> DB[("Postgres<br/>agent_sessions, turns,<br/>turn_findings, repo_suggestions")]
-        Ingest --> T0["Tier 0 extractor<br/>credits, tool errors,<br/>denials, reverts, steering"]
-        DB --> Worker["Background worker<br/>analyze_turn"]
-        Worker -- "headless, --trust-tools=<br/>isolated eval-stage/" --> Eval["Local kiro-cli<br/>(your subscription)"]
-        Eval -- "verbatim-quote checked" --> Sugg["Suggestion synthesizer<br/>steering / skill / friction"]
-        Sugg --> DB
+    subgraph Server["Unpack Server (unpack server up)"]
+        Ingest --> T0["Tier 0 (0 credits)<br/>credits, tool errors, contextUsage%,<br/>compactions, noise filter"]
+        T0 --> DB[("Postgres<br/>agent_sessions, turns,<br/>turn_findings, repo_insights,<br/>repo_suggestions")]
+        DB --> T1["Tier 1 — Per-Turn Worker<br/>1 kiro-cli session / qualifying turn<br/>+ Turn N-1 context & context% curve"]
+        T1 --> DB
+        DB --> T2["Tier 2 — Repo Synthesis<br/>1 kiro-cli session across 20–30 sessions<br/>(common pain points + context health)"]
+        T2 --> DB
     end
-    DB --> CLI["unpack kiro suggestions"]
-    DB --> UI["Local Web UI<br/>http://localhost:8000/#/kiro"]
+    DB --> CLI["unpack kiro insights / suggestions"]
+    DB --> UI["Web UI<br/>http://localhost:8000/#/kiro"]
 ```
 
 ### Design guarantees
 
 - **Strictly read-only on Kiro:** Never writes to `.kiro/` or `~/.kiro/`, installs zero Kiro hooks, and never silently alters agent behavior mid-session.
-- **Automatic repository segregation:** Reads `workspacePaths` from each session's `session.json`, resolves the git `origin` remote into `owner/name`, and segregates all turns, metrics, and suggestions per repository. Non-git scratch directories are skipped automatically.
-- **Per-repo privacy controls (`.unpack.yml`):** Drop a `.unpack.yml` in any repo root to opt out (`capture: false` or `capture: off`) or upload metrics/tool names without prompt text (`capture: metadata`). All payloads are scrubbed locally by `SecretScanner` before leaving the CLI.
-- **Sleep, reboot & offline resilient:** Tracks exact byte offsets per `messages.jsonl` (advancing only past completed `turn_end` records), spools failed uploads as atomic `.json.gz` files under `~/.local/state/unpack/spool/` and drains them FIFO once the server is reachable, and installs as a user-level OS background service (`launchd` on macOS, `systemd --user` on Linux).
-- **Zero extra API keys & anti-recursion:** Tier 1 turn analysis runs your existing `kiro-cli` login headlessly (`kiro-cli chat --v3 --no-interactive --trust-workspace --output-format stream-json --trust-tools= --effort low`) inside `~/.local/state/unpack/eval-stage/` (which the watcher unconditionally ignores) and deletes its temporary eval session via `--delete-session` right after reading the JSON response.
-- **Credit protection:** Trivial turns (no tool failures, denials, reverts, or steering signals) skip the LLM automatically; a configurable daily call cap (`KIRO_MAX_ANALYSIS_CALLS_PER_DAY`, default `50`) degrades gracefully to Tier 0; and you can point `KIRO_CLI_MODEL=qwen3-coder-next` (0.05x credit multiplier) to analyze turns for fractions of a credit.
+- **Clean client vs. server split:** `unpack install --harness kiro` sets up **only** the client background watcher on a developer's laptop. `unpack server setup` / `unpack server up` runs on whichever machine hosts the server — so moving the server to a remote machine later requires zero re-architecture.
+- **Multi-turn context passing & context-overload detection:** Each qualifying turn runs in its own isolated ephemeral `kiro-cli` session (deleted immediately after via `--delete-session`), receiving a bounded handoff from `Turn N-1` (prompt, edited files, commands, assistant outcome), rolling `established_decisions`, and Kiro's real `contextUsage%` trajectory + compaction events. That surfaces cross-turn redirects, unused skills, wrong tool calls, and `context_overload` / noisy `always` steering files.
+- **Tier 0 noise filtering:** Benign one-off misses (e.g. `grep` exit code 1, or a single TDD test failure that passes later in the same turn) are filtered out of friction findings, and friction suggestions require repetition (`>= 2`) or a retry loop.
+- **Single-session cross-session repository synthesis (Tier 2):** One headless `kiro-cli` pass inspects a compact digest across up to 30 sessions of a repository to surface executive summaries, ranked cross-session pain points, context health recommendations, and deduplicated steering/skill drafts — strictly grounded in real `TurnFinding` IDs from Postgres.
+- **Per-repo privacy & offline resilience:** Auto-segregates by git `origin` remote (`owner/name`), skips non-git folders and internal `eval-stage/`, honors `.unpack.yml` (`capture: false | metadata`), scrubs secrets locally via `SecretScanner`, and spools offline turns as `.json.gz` files under `~/.local/state/unpack/spool/`.
 
 ### Kiro CLI commands
 
 | Command | What it does |
 |---|---|
-| `unpack kiro inspect [--session ID\|PATH] [--json]` | Parse and inspect a local Kiro V3 session on disk (turns, credits, tools, Tier 0 flags, workspace snapshot) without talking to any server. |
-| `unpack kiro sync [--dry-run] [--json] [--server URL]` | Run a single capture, secret-scrub, and upload pass over `~/.kiro/sessions` (plus drain any offline spool). |
-| `unpack kiro watch [--poll-seconds 10] [--server URL]` | Run the read-only polling background watcher loop in the foreground (guarded by a process lock). |
-| `unpack kiro install [--server URL] [--no-start]` | Save `~/.config/unpack/kiro.json` and install the macOS `launchd` or Linux `systemd --user` background service. |
-| `unpack kiro uninstall [--remove-config]` | Stop and remove the OS background watcher service. |
-| `unpack kiro status` | Show watcher config, discovered V3 sessions, legacy V2 count, tracked cursors, and pending offline spool size. |
-| `unpack kiro suggestions [--repo owner/name] [--all] [--no-drafts] [--json]` | Print per-repo Kiro usage stats and prioritized steering/skill/friction suggestions with ready-to-copy draft snippets. |
+| `unpack install --harness kiro [--server URL]` | Client-side one-time setup: saves `~/.config/unpack/kiro.json` and installs + starts the OS background watcher (`launchd` / `systemd --user`). |
+| `unpack kiro inspect [--session ID\|PATH] [--json]` | Parse and inspect a local Kiro V3 session on disk without talking to any server. |
+| `unpack kiro sync [--dry-run] [--json] [--server URL]` | Run one capture, secret-scrub, and upload pass over `~/.kiro/sessions` (and drain any offline spool). |
+| `unpack kiro watch [--poll-seconds 10] [--server URL]` | Run the read-only polling watcher loop in the foreground. |
+| `unpack kiro status` | Show watcher config, V3 sessions, legacy V2 count, tracked cursors, and pending offline spool. |
+| `unpack kiro reanalyze [--repo owner/name] [--failed-only]` | Re-queue captured turns in `turn_index` order for context-aware reanalysis. |
+| `unpack kiro synthesize [--repo owner/name] [--window 30]` | Run **one** headless cross-session synthesis pass across up to 30 sessions of a repository. |
+| `unpack kiro insights [--repo owner/name] [--json]` | Show the latest cross-session executive summary, ranked pain points, and context health report. |
+| `unpack kiro suggestions [--repo owner/name] [--all] [--json]` | Print per-repo usage stats and prioritized steering/skill/friction suggestions with ready-to-copy drafts. |
+| `unpack kiro refresh [--repo owner/name] [--server-only] [--hard]` | Reset Kiro sessions, local cursor, stale findings/open suggestions, and re-run all sessions & analysis (Tier 0 → Tier 1 → Tier 2) from scratch without uninstalling/reinstalling. |
 
 ### Local Kiro API endpoints
 
@@ -96,95 +101,84 @@ flowchart LR
 |---|---|
 | `POST /v1/ingest/turn` | Idempotent gzipped turn-level ingest (auto-creates repo on localhost; bearer token required on remote servers). |
 | `GET /api/local/kiro/repos` | List repositories with captured Kiro sessions, turn counts, Kiro credits, tool errors, and open suggestion counts. |
-| `GET /api/local/kiro/repos/{owner}/{name}` | Usage KPIs, tool failure breakdown, steering loaded counts, top friction entities, workspace config snapshot, recent sessions, and prioritized suggestions. |
-| `GET /api/local/kiro/sessions/{id_or_external_id}` | Turn-by-turn breakdown with prompts, steering loaded, tool calls, subagents, Tier 0 flags, and verified `TurnFinding`s. |
+| `GET /api/local/kiro/repos/{owner}/{name}` | Usage KPIs, tool failure breakdown, steering loaded counts, latest `RepoInsight`, recent sessions, and prioritized suggestions. |
+| `GET /api/local/kiro/sessions/{id_or_external_id}` | Turn-by-turn breakdown with prompts, `context_usage_pct`, `context_assessment`, steering loaded, tool calls, flags, and verified findings. |
+| `POST /api/local/kiro/reanalyze` | Re-enqueue captured turns sequentially for context-aware analysis. |
+| `POST /api/local/kiro/refresh` | Reset Kiro analysis state from scratch (re-parse stored transcripts + re-analyze, or purge sessions for a fresh CLI re-sync). |
+| `POST /api/local/kiro/repos/{owner}/{name}/synthesize` | Run (or queue) a single cross-session Tier 2 synthesis pass over the repository's sessions. |
+| `GET /api/local/kiro/repos/{owner}/{name}/insights` | List synthesized cross-session insights for a repository. |
 | `POST /api/local/kiro/suggestions/{id}/status` | Mark a suggestion as `accepted`, `dismissed`, or `open`. |
 
 ---
 
 ## Quickstart
 
-You need **Python 3.11+**, **Node 20+**, and **Docker** (for Postgres 16).
+You need **Python 3.11–3.13**, **Node 20+**, and **Docker** (for Postgres 16).
 
-### Option A: Local Kiro V3 Observability (Zero API Keys)
+### Step 1: Set up & start the Unpack Server (single command)
 
-1. **Install dependencies & start Postgres:**
+Run this once on whichever machine hosts the Unpack server (your laptop today, or a remote VM later):
 
 ```bash
 git clone https://github.com/Shrish236/unpack.git
 cd unpack
 
-docker compose up -d postgres
-pip install -e ".[dev]"
-(cd web && npm install && npm run build)
+# Picks Python 3.11-3.13, creates .venv, generates .env secrets, picks port 5432
+# (or auto-selects 5433+ if 5432 is busy), starts Postgres, runs migrations, builds web/dist
+./scripts/setup-server.sh --harness kiro
+
+# Start API + built Web Dashboard + Background Worker together
+.venv/bin/unpack server up
 ```
 
-2. **Create a local `.env`:**
+*(If you've already activated `.venv`, you can run `unpack server setup --harness kiro` and `unpack server up` directly.)*
+
+### Step 2: Install the Client Watcher (on each developer machine)
+
+Make sure `kiro-cli` is signed in (`kiro-cli whoami`), then install the read-only client watcher:
 
 ```bash
-cp .env.example .env
+# Prompts for your harness if --harness is omitted; points at localhost:8000 by default
+.venv/bin/unpack install --harness kiro --server http://localhost:8000
+
+# Trigger an immediate capture pass (the background watcher handles future turns automatically)
+.venv/bin/unpack kiro sync
 ```
 
-Set these values in `.env` for local single-developer mode (generate secrets with `openssl rand -hex 32` and a Fernet key with `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`):
+### Step 3: Inspect Usage, Synthesize Repo Insights & Review Suggestions
 
-```dotenv
-UNPACK_BASE_URL=http://localhost:8000
-DATABASE_URL=postgresql+asyncpg://unpack:unpackpass@localhost:5432/unpack
-DEV_VIEWER_LOGIN=local-dev
-DATA_DIR=./data
+- **Browser:** open `http://localhost:8000/#/kiro` (or `http://localhost:8000/kiro`) and click **Synthesize repo insights**.
+- **Terminal:**
+  ```bash
+  .venv/bin/unpack kiro synthesize    # 1 kiro-cli session across up to 30 sessions of this repo
+  .venv/bin/unpack kiro insights      # executive summary, ranked pain points, context health
+  .venv/bin/unpack kiro suggestions   # copyable .kiro/steering/*.md and .kiro/skills/*/SKILL.md drafts
+  ```
 
-# Reuse your local kiro-cli login subscription (no Gemini/Anthropic API keys needed)
-KIRO_ANALYSIS_ENABLED=true
-KIRO_CLI_MODEL=qwen3-coder-next
-KIRO_CLI_EFFORT=low
-KIRO_MAX_ANALYSIS_CALLS_PER_DAY=50
-```
+### Upgrading & Refreshing an Existing Install (No Reinstall Needed)
 
-3. **Run migrations and start the local server + worker:**
+If you pulled new changes or a previous analysis run failed/degraded, you do **not** need to uninstall or wipe Postgres:
 
 ```bash
-alembic -c server/alembic.ini upgrade head
+git pull
+.venv/bin/unpack server setup --harness kiro   # updates .env defaults, runs new DB migrations, rebuilds web/dist
+.venv/bin/unpack server up                     # starts API + worker
 
-# Terminal 1: API + built Web UI on http://localhost:8000
-make dev-server
-
-# Terminal 2: Background worker (runs Tier 1 Kiro turn analysis & suggestion synthesis)
-make dev-worker
+# In a second terminal: wipes stale Kiro sessions/open suggestions, resets local cursor,
+# re-syncs ~/.kiro/sessions/v3/ from Turn 1, and queues Tier 1 + Tier 2 analysis
+.venv/bin/unpack kiro refresh
 ```
 
-*(For frontend hot-reload during UI development, you can also run `make dev-ui` on `http://localhost:5173`.)*
-
-4. **Connect your Kiro CLI (one-time setup):**
-
-Make sure `kiro-cli` is signed in (`kiro-cli whoami`), then install or run the passive watcher:
-
-```bash
-# Inspect your latest local Kiro V3 session right away (offline, read-only)
-unpack kiro inspect
-
-# Install the OS background watcher (or run `unpack kiro sync` for a single manual pass)
-unpack kiro install --server http://localhost:8000
-unpack kiro sync
-```
-
-5. **View your usage & suggestions:**
-
-- **Terminal:** `unpack kiro suggestions`
-- **Browser:** open `http://localhost:8000/#/kiro` (or `http://localhost:8000/kiro`)
+Use `unpack kiro refresh --server-only` (or the **Refresh analysis** button in `#/kiro`) to re-parse and re-analyze already-ingested transcripts on the server without re-uploading from `~/.kiro`. Pass `--repo owner/name` to refresh a single repository.
 
 ### Option B: Push-Based PR Analysis & Governance Dashboards
 
-To also run the push-based workflow (Gemini CLI, Antigravity, Claude Code) with sample dashboard data:
+For Gemini CLI, Antigravity, or Claude Code pre-push capture:
 
 ```bash
 make seed-dashboard
 make fake-sessions
-```
-
-Register a repository via `POST /admin/repos` (see [docs/api-contract.md](docs/api-contract.md)) to obtain an ingest token, then install the git pre-push hook inside the target repo:
-
-```bash
-unpack install --server "http://localhost:8000" --token "<your-ingest-token>"
+unpack install --harness gemini --server "http://localhost:8000" --token "<your-ingest-token>"
 ```
 
 Use `unpack push --dry-run` to preview what would be uploaded and `unpack status` to inspect CLI state. See [cli/README.md](cli/README.md).
@@ -192,10 +186,10 @@ Use `unpack push --dry-run` to preview what would be uploaded and `unpack status
 ### Run the tests & linter
 
 ```bash
-# Kiro V3 parser, watcher, ingest, analyzer, and local API tests (24 tests)
-pytest tests/test_kiro_transcript.py tests/test_cli_kiro.py tests/server/test_turns_ingest.py tests/server/test_kiro_analysis.py tests/server/test_local_kiro_api.py -v
+# Kiro V3 parser, watcher, setup, ingest, Tier 1 context handoff, Tier 2 synthesis & API tests
+pytest tests/test_cli_setup.py tests/test_kiro_transcript.py tests/test_cli_kiro.py tests/server/test_turns_ingest.py tests/server/test_kiro_analysis.py tests/server/test_repo_synthesis.py tests/server/test_local_kiro_api.py -v
 
-# Full test suite (requires Postgres on localhost:5432)
+# Full test suite (requires Postgres)
 make test
 
 # Linter
@@ -242,7 +236,7 @@ Unpack never treats an agent's or analyzer's prose as ground truth:
 
 | Route | Audience / Purpose |
 |---|---|
-| `#/kiro` (or `/kiro`) | **Local Kiro usage & suggestions:** per-repo credits, tool error rates, steering usage, turn-by-turn session inspector, and copyable steering/skill drafts. |
+| `#/kiro` (or `/kiro`) | **Local Kiro usage, insights & suggestions:** per-repo credits, tool error rates, steering usage, cross-session **Repo insights** synthesis, turn-by-turn session inspector with context-usage badges, and copyable steering/skill drafts. |
 | `#/exec` | **Executive:** skill adherence, repeat overrides per 100 sessions, claims verified by code, unrequested changes, policy backlog. |
 | `#/team` | **Managers:** team/repo rework hotspots, requirement vs. agent friction split, prioritized suggestions. |
 | `#/govern` | **Governance inbox:** policy candidates, decision briefs, active policies, skill rule adherence, and decision history. |
@@ -283,22 +277,24 @@ Never commit a real `.env`, GitHub App private key (`*.pem`), or API key.
 
 ## Configuration
 
-All settings are loaded via environment variables (see [`.env.example`](.env.example) and [`server/app/config.py`](server/app/config.py)):
+All settings are loaded via environment variables (generated automatically by `unpack server setup`; see [`.env.example`](.env.example) and [`server/app/config.py`](server/app/config.py)):
 
 | Variable | Purpose |
 |---|---|
 | `DATABASE_URL` | Postgres connection string (`postgresql+asyncpg://...`). |
+| `POSTGRES_PORT` | Host port mapped to Docker Postgres (`5432` by default; `unpack server setup` picks the next free port automatically if `5432` is already in use). |
 | `UNPACK_BASE_URL` | Base URL (`http://localhost:8000` locally, or public HTTPS URL for GitHub App / OAuth). |
 | `DATA_DIR` | Directory for cached mirrors, graphs, images, and gzipped turn transcripts. |
-| `KIRO_ANALYSIS_ENABLED` | Enable Tier 1 turn analysis for Kiro V3 sessions (default `true`). |
-| `KIRO_CLI_BIN` | Optional explicit path to `kiro-cli` (auto-detected from `PATH` or `~/.local/bin/kiro-cli`). |
-| `KIRO_CLI_MODEL` | Model passed to headless `kiro-cli` (e.g. `qwen3-coder-next` for 0.05x credits, or empty for default). |
-| `KIRO_CLI_EFFORT` | Reasoning effort for headless `kiro-cli` analysis (`low` by default). |
-| `KIRO_MAX_ANALYSIS_CALLS_PER_DAY` | Daily cap on headless Kiro LLM evaluations per local server (default `50`). |
-| `GEMINI_BACKEND` | LLM backend for push analyses: `ai_studio` (Gemini API key) or `kiro_cli` (reuse local Kiro CLI). |
-| `GEMINI_API_KEY`, `REASONING_ENABLED` | Enable Gemini API passes for push-based PR/governance analyses. |
+| `LLM_BACKEND` | Unified LLM backend for Tier 1 turn analysis, Tier 2 repo synthesis, and push reasoning: `kiro` (reuse local `kiro-cli`, default), `gemini`, `anthropic`, or `openai`. |
+| `LLM_MODEL` | Model name for the chosen backend (defaults to `claude-haiku-5.5` when `LLM_BACKEND=kiro`). |
+| `LLM_API_KEY` | API key for hosted LLM backends (`gemini`, `anthropic`, `openai`). Not required when `LLM_BACKEND=kiro`. |
+| `LLM_EFFORT` | Reasoning effort passed to the backend (`low` by default). |
+| `LLM_MAX_CALLS_PER_DAY` | Daily cap on LLM analysis calls per server (default `50`). |
+| `HARNESS_BIN` | Optional explicit path to the local harness binary (e.g. `kiro-cli`; auto-detected from `PATH` or `~/.local/bin/kiro-cli`). |
+| `ANALYSIS_ENABLED` | Enable LLM-backed Tier 1 turn analysis & Tier 2 repo synthesis (default `true`). |
+| `REASONING_ENABLED` | Enable LLM passes for push-based PR/governance analyses. |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Optional GitHub App & OAuth settings for team PR comments and private repo cloning. |
-| `SESSION_SECRET`, `RENDER_TOKEN_SECRET`, `ADMIN_TOKEN`, `TOKEN_ENCRYPTION_KEY` | Required server secrets (minimum 32 chars; Fernet key for `TOKEN_ENCRYPTION_KEY`). |
+| `SESSION_SECRET`, `RENDER_TOKEN_SECRET`, `ADMIN_TOKEN`, `TOKEN_ENCRYPTION_KEY` | Required server secrets (minimum 32 chars; Fernet key for `TOKEN_ENCRYPTION_KEY`, auto-generated by `unpack server setup`). |
 | `DEV_VIEWER_LOGIN`, `PUBLIC_VIEWER` | Local dev / public demo viewer bypass. Never enable on a server hosting private data. |
 
 ---

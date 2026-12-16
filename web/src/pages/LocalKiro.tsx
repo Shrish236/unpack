@@ -12,11 +12,13 @@ import {
   useKiroRepos,
   useKiroSessionDetail,
   useKiroSuggestionStatus,
+  useRefreshKiroRepo,
+  useSynthesizeKiroRepo,
 } from "../queries";
 import { DataGate, Kpi, PageHead, Panel, Seg } from "../ui";
 import "../styles/local_kiro.css";
 
-type MainTab = "suggestions" | "sessions" | "usage";
+type MainTab = "insights" | "suggestions" | "sessions" | "usage";
 type KindFilter = "all" | KiroSuggestionKind;
 type StatusFilter = "open" | "all";
 
@@ -188,11 +190,25 @@ function SessionInspector({ sessionId }: { sessionId: number | null }) {
                       {t.tool_calls_count} tool{t.tool_calls_count === 1 ? "" : "s"}
                       {t.failed_tool_calls > 0 ? ` (${t.failed_tool_calls} failed)` : ""}
                     </span>
+                    {typeof t.context_usage_pct === "number" && (
+                      <span className={`chip ${t.context_usage_pct >= 65 ? "bad" : ""}`}>
+                        ctx {t.context_usage_pct.toFixed(0)}%
+                      </span>
+                    )}
                   </div>
                   {t.analysis_model && <span className="panel-sub">analyzed by {t.analysis_model}</span>}
                 </div>
 
                 {t.prompt && <div className="kr-prompt">{t.prompt}</div>}
+
+                {t.context_assessment?.overload_cause && (
+                  <div className="kr-finding friction">
+                    <div className="kr-meta-row">
+                      <span className="chip bad">context overload</span>
+                    </div>
+                    <div>{t.context_assessment.overload_cause}</div>
+                  </div>
+                )}
 
                 {t.steering_loaded.length > 0 && (
                   <div className="kr-meta-row">
@@ -270,12 +286,14 @@ function RepoView({
   onSelectRepo: (fullName: string) => void;
   detail: KiroRepoDetail;
 }) {
-  const [tab, setTab] = useState<MainTab>("suggestions");
+  const [tab, setTab] = useState<MainTab>(detail.latest_insight ? "insights" : "suggestions");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
   const [selectedSessionId, setSelectedSessionId] = useState<number | null>(detail.sessions[0]?.id ?? null);
 
   const statusMutation = useKiroSuggestionStatus(detail.repo.owner, detail.repo.name);
+  const synthesizeMutation = useSynthesizeKiroRepo(detail.repo.owner, detail.repo.name);
+  const refreshMutation = useRefreshKiroRepo(detail.repo.owner, detail.repo.name);
 
   useEffect(() => {
     setSelectedSessionId(detail.sessions[0]?.id ?? null);
@@ -287,7 +305,7 @@ function RepoView({
     return true;
   });
 
-  const { summary } = detail;
+  const { summary, latest_insight: insight } = detail;
   const errPct =
     summary.failure_rate === null ? "0%" : `${Math.round(summary.failure_rate * 100)}%`;
 
@@ -323,6 +341,31 @@ function RepoView({
                 {model}: {count}t
               </span>
             ))}
+            <button
+              type="button"
+              className="btn sm"
+              disabled={refreshMutation.isPending}
+              title="Re-parse stored transcripts and re-queue Tier 1 turn analysis + Tier 2 synthesis from scratch"
+              onClick={() => refreshMutation.mutate()}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              {refreshMutation.isPending
+                ? "Refreshing…"
+                : refreshMutation.isSuccess
+                  ? `Queued ${refreshMutation.data.turns_queued}t`
+                  : "Refresh analysis"}
+            </button>
+            <button
+              type="button"
+              className="btn sm primary"
+              disabled={synthesizeMutation.isPending}
+              onClick={() => {
+                synthesizeMutation.mutate(30, { onSuccess: () => setTab("insights") });
+              }}
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              {synthesizeMutation.isPending ? "Synthesizing…" : "Synthesize repo insights"}
+            </button>
           </>
         }
       />
@@ -354,6 +397,7 @@ function RepoView({
           value={tab}
           onChange={setTab}
           options={[
+            { id: "insights", label: `Repo insights${insight ? ` (${insight.pain_points.length})` : ""}` },
             { id: "suggestions", label: `Suggestions (${detail.suggestions.length})` },
             { id: "sessions", label: `Sessions (${detail.sessions.length})` },
             { id: "usage", label: "Usage breakdown" },
@@ -383,6 +427,99 @@ function RepoView({
           </div>
         )}
       </div>
+
+      {tab === "insights" && (
+        <section className="kr-sugg-list">
+          {!insight ? (
+            <Panel
+              title="Cross-session repository insights"
+              sub="Run one single headless synthesis pass across up to 30 sessions to surface common failing commands, unused skills, wrong tool calls, and context overload."
+            >
+              <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={synthesizeMutation.isPending}
+                  onClick={() => synthesizeMutation.mutate(30)}
+                >
+                  <Sparkles size={14} aria-hidden="true" />
+                  {synthesizeMutation.isPending ? "Running synthesis…" : "Synthesize repo insights now"}
+                </button>
+                <span className="mono" style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                  or run: unpack kiro synthesize --repo {detail.repo.full_name}
+                </span>
+              </div>
+            </Panel>
+          ) : (
+            <>
+              <Panel
+                title="Executive summary"
+                sub={`${insight.analyzed_sessions_count} sessions · ${insight.analyzed_turns_count} turns · ${fmtCredits(insight.total_credits)} credits · model ${insight.model_id || "—"}`}
+              >
+                <p style={{ fontSize: "var(--fs-4)", lineHeight: 1.6 }}>{insight.executive_summary}</p>
+              </Panel>
+
+              <section className="grid-2">
+                <Panel title={`Top cross-session pain points (${insight.pain_points.length})`} sub="Grounded in verified turn findings">
+                  {insight.pain_points.length === 0 ? (
+                    <p className="panel-sub">No recurring cross-session pain points flagged.</p>
+                  ) : (
+                    <div className="kr-sugg-list">
+                      {insight.pain_points.map((pp, idx) => (
+                        <div key={idx} className="kr-finding friction">
+                          <div className="kr-meta-row">
+                            <span className="chip bad">{pp.category.replace("_", " ")}</span>
+                            <span>{pp.sessions_affected} session{pp.sessions_affected === 1 ? "" : "s"}</span>
+                            <span>·</span>
+                            <span>{fmtCredits(pp.credits_affected)} cr</span>
+                          </div>
+                          <strong>{pp.title}</strong>
+                          <div>{pp.impact_summary}</div>
+                          {pp.evidence[0]?.quote && (
+                            <div style={{ color: "var(--ink-3)", fontStyle: "italic" }}>“{pp.evidence[0].quote}”</div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Panel>
+
+                <Panel title="Context health" sub="Window pressure, compaction, and steering scope">
+                  <div style={{ display: "grid", gap: 10 }}>
+                    <div className="kr-meta-row">
+                      <span className="chip">
+                        avg peak {insight.context_health.avg_peak_context_pct ?? "n/a"}%
+                      </span>
+                      <span className={`chip ${(insight.context_health.overload_sessions_count ?? 0) > 0 ? "bad" : "ok"}`}>
+                        {insight.context_health.overload_sessions_count ?? 0} overload sessions
+                      </span>
+                      <span className="chip">
+                        {insight.context_health.compacted_sessions_count ?? 0} compacted
+                      </span>
+                    </div>
+                    {insight.context_health.summary && <p style={{ fontSize: "var(--fs-3)" }}>{insight.context_health.summary}</p>}
+                    {(insight.context_health.noisy_steering_files?.length ?? 0) > 0 && (
+                      <div className="kr-meta-row">
+                        <span>Noisy steering:</span>
+                        {insight.context_health.noisy_steering_files!.map((f) => (
+                          <span key={f} className="chip warn">{f}</span>
+                        ))}
+                      </div>
+                    )}
+                    {(insight.context_health.recommendations?.length ?? 0) > 0 && (
+                      <ul style={{ margin: 0, paddingLeft: 18, fontSize: "var(--fs-3)", display: "grid", gap: 4 }}>
+                        {insight.context_health.recommendations!.map((r, idx) => (
+                          <li key={idx}>{r}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </Panel>
+              </section>
+            </>
+          )}
+        </section>
+      )}
 
       {tab === "suggestions" && (
         <section className="kr-sugg-list">

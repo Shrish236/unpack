@@ -229,7 +229,29 @@ async def ingest_turn(request: Request, db: Annotated[AsyncSession, Depends(get_
         for s in (agent_sess.workspace_snapshot or {}).get("skills", [])
         if isinstance(s, dict) and s.get("name")
     ]
-    tier0 = extract_tier0_signals(parsed_turn, available_skills=avail_skills) if parsed_turn else {}
+    prev_turn = (
+        await db.execute(
+            select(Turn)
+            .where(Turn.session_id == agent_sess.id, Turn.turn_index < data.turn_index)
+            .order_by(Turn.turn_index.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    prev_ctx_pct: float | None = None
+    if prev_turn is not None and isinstance(prev_turn.tier0_signals, dict):
+        raw_prev = prev_turn.tier0_signals.get("context_usage_pct")
+        if isinstance(raw_prev, (int, float)):
+            prev_ctx_pct = float(raw_prev)
+
+    tier0 = (
+        extract_tier0_signals(
+            parsed_turn,
+            available_skills=avail_skills,
+            prev_context_usage_pct=prev_ctx_pct,
+        )
+        if parsed_turn
+        else {}
+    )
 
     transcript_uri: str | None = None
     if data.capture_mode == "full":

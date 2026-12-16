@@ -21,6 +21,9 @@ from .hook import (
 from .mock_server import run_mock_server
 from .agy_session import find_agy_session
 from .kiro.commands import dispatch_kiro_command, register_kiro_subparser
+from .kiro.install import install_watcher_service
+from .kiro.watcher import DEFAULT_POLL_SECONDS
+from .server_setup import SUPPORTED_HARNESSES, dispatch_server_command, register_server_subparser
 from .session_finder import find_gemini_session, resolve_gemini_project_ids
 from .transport import IngestError, format_ingest_result, send_ingest_payload
 
@@ -33,7 +36,38 @@ def _mask_token(token: str | None) -> str:
     return f"{token[:4]}...{token[-4:]}"
 
 
+def _resolve_install_harness(explicit: str | None) -> str:
+    if explicit:
+        return explicit.strip().lower()
+    if sys.stdin.isatty():
+        choices = "/".join(SUPPORTED_HARNESSES)
+        while True:
+            raw = input(f"Which coding agent harness are you using? [{choices}] (default: kiro): ").strip().lower()
+            if not raw:
+                return "kiro"
+            if raw in SUPPORTED_HARNESSES:
+                return raw
+            print(f"Please choose one of: {', '.join(SUPPORTED_HARNESSES)}")
+    return "git-hook"
+
+
 def _cmd_install(args: argparse.Namespace) -> int:
+    harness = _resolve_install_harness(args.harness)
+    if harness == "kiro":
+        res = install_watcher_service(
+            server_url=args.server,
+            token=args.token,
+            poll_seconds=args.poll_seconds,
+            start_service=not args.no_start,
+        )
+        print(f"Configured Kiro watcher at {res['config_path']} (server={args.server})")
+        if res["service_path"]:
+            print(f"Installed background watcher service at {res['service_path']} (started={res['started']})")
+        if res["note"]:
+            print(f"Note: {res['note']}")
+        print("Client watcher is ready. (To run a local Unpack server, use `unpack server setup` + `unpack server up`.)")
+        return 0
+
     try:
         repo_root = get_repo_root()
     except GitError as exc:
@@ -203,9 +237,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"unpack {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    # install
+    # install (client-side: background watcher for Kiro, or git pre-push hook for push harnesses)
     install_p = subparsers.add_parser(
-        "install", help="Install git pre-push hook and save repo config"
+        "install", help="Install client-side Unpack watcher or git pre-push hook for your harness"
+    )
+    install_p.add_argument(
+        "--harness",
+        choices=list(SUPPORTED_HARNESSES),
+        default=None,
+        help="Coding agent harness (kiro installs background watcher; prompts if omitted)",
     )
     install_p.add_argument(
         "--server", default=DEFAULT_SERVER_URL, help="Unpack server base URL"
@@ -214,7 +254,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--token", default=None, help="Repository ingest token (optional for localhost)"
     )
     install_p.add_argument(
-        "--default-branch", default=None, help="Override default branch (auto-detected if omitted)"
+        "--poll-seconds",
+        type=float,
+        default=DEFAULT_POLL_SECONDS,
+        help="Poll interval in seconds (for --harness kiro)",
+    )
+    install_p.add_argument(
+        "--no-start",
+        action="store_true",
+        help="Write watcher service file without starting it (for --harness kiro)",
+    )
+    install_p.add_argument(
+        "--default-branch", default=None, help="Override default branch (for git pre-push hook)"
     )
     install_p.add_argument(
         "--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="HTTP timeout in seconds"
@@ -284,6 +335,9 @@ def build_parser() -> argparse.ArgumentParser:
     # kiro
     register_kiro_subparser(subparsers)
 
+    # server
+    register_server_subparser(subparsers)
+
     return parser
 
 
@@ -306,6 +360,8 @@ def main(argv: list[str] | None = None) -> None:
         run_mock_server(host=args.host, port=args.port, out_dir=out_dir)
     elif args.command == "kiro":
         sys.exit(dispatch_kiro_command(args))
+    elif args.command == "server":
+        sys.exit(dispatch_server_command(args))
 
 
 if __name__ == "__main__":

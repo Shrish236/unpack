@@ -41,7 +41,7 @@ async def graph_notes(
     try:
         raw = await llm.generate_text_with_tools(
             model=model, system_prompt=SYSTEM, user_prompt=user, tools=tools.as_tools(),
-            max_calls=settings.GRAPH_TOOLS_MAX_CALLS, timeout_s=settings.GEMINI_TIMEOUT_S,
+            max_calls=settings.GRAPH_TOOLS_MAX_CALLS, timeout_s=settings.LLM_TIMEOUT_S,
         )
     except (LLMBackendError, Exception) as exc:  # notes are optional
         quota = is_quota_error(exc)

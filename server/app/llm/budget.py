@@ -19,10 +19,10 @@ class LLMBudget:
     quota_hit: bool = False
 
     def exhausted(self) -> bool:
-        return self.quota_hit or self.used >= settings.GEMINI_DAILY_TOKEN_BUDGET_PER_REPO
+        return self.quota_hit or self.used >= settings.LLM_DAILY_TOKEN_BUDGET_PER_REPO
 
     def reason(self) -> str:
-        return "the Gemini quota is used up" if self.quota_hit else "daily token budget exceeded for repository"
+        return "the LLM quota is used up" if self.quota_hit else "daily token budget exceeded for repository"
 
     def record(self, res: LLMInvocationResult) -> None:
         self.used += res.tokens_used

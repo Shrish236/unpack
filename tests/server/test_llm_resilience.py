@@ -36,10 +36,11 @@ def test_quota_markers():
 
 
 @pytest.mark.asyncio
-async def test_quota_on_every_model_tries_each_once_then_gives_up():
+async def test_quota_on_every_model_tries_each_once_then_gives_up(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_MODEL_FALLBACK", "fallback-a,fallback-b")
     fake = _Fake([LLMBackendError("429 RESOURCE_EXHAUSTED: Please retry in 2h3m4.5s")] * 10)
     res = await run_structured_llm(system_prompt="s", user_prompt="u", schema=_Out, purpose="t", client=fake)
-    models = 1 + len([m for m in settings.GEMINI_MODEL_FALLBACK.split(",") if m.strip()])
+    models = 1 + len([m for m in settings.LLM_MODEL_FALLBACK.split(",") if m.strip()])
     assert fake.calls == models  # one call per model: no retry on the same model, no repair call
     assert res.output is None and res.quota and res.error.startswith("quota")
     assert [c.status for c in res.calls] == ["quota"] * models
@@ -50,7 +51,8 @@ async def test_quota_on_every_model_tries_each_once_then_gives_up():
 
 
 @pytest.mark.asyncio
-async def test_quota_on_the_primary_model_falls_through_to_the_next_one():
+async def test_quota_on_the_primary_model_falls_through_to_the_next_one(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_MODEL_FALLBACK", "fallback-model")
     ok = RawLLMResponse(text='{"x": 7}', model="fallback-model", input_tokens=5, output_tokens=2)
     fake = _Fake([LLMBackendError("429 RESOURCE_EXHAUSTED: model: primary, limit: 20 per day"), ok])
     res = await run_structured_llm(system_prompt="s", user_prompt="u", schema=_Out, purpose="t", client=fake)
@@ -71,10 +73,11 @@ def test_quota_cooldown_reads_the_apis_wait():
 
 
 @pytest.mark.asyncio
-async def test_other_errors_still_retry_then_fall_back():
+async def test_other_errors_still_retry_then_fall_back(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_MODEL_FALLBACK", "fallback-a")
     fake = _Fake([LLMBackendError("boom")] * 10)
     res = await run_structured_llm(system_prompt="s", user_prompt="u", schema=_Out, purpose="t", client=fake)
-    models = 1 + len([m for m in settings.GEMINI_MODEL_FALLBACK.split(",") if m.strip()])
+    models = 1 + len([m for m in settings.LLM_MODEL_FALLBACK.split(",") if m.strip()])
     assert fake.calls == 2 * models and not res.quota  # two tries on each model
 
 
@@ -91,7 +94,7 @@ async def test_tokens_used_and_budget_accumulate():
 
 
 def test_budget_exhausted_by_tokens(monkeypatch):
-    monkeypatch.setattr(settings, "GEMINI_DAILY_TOKEN_BUDGET_PER_REPO", 50)
+    monkeypatch.setattr(settings, "LLM_DAILY_TOKEN_BUDGET_PER_REPO", 50)
     assert LLMBudget(used=50).exhausted()
     assert "budget" in LLMBudget(used=50).reason()
 
@@ -105,10 +108,11 @@ def test_fit_prompt_keeps_head_and_tail():
     assert "left out" in out
 
 @pytest.mark.asyncio
-async def test_final_error_names_what_went_wrong_on_each_model():
+async def test_final_error_names_what_went_wrong_on_each_model(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_MODEL_FALLBACK", "fallback-a")
     errs = [LLMBackendError("503 UNAVAILABLE high demand")] * 2 + [LLMBackendError("429 RESOURCE_EXHAUSTED retry in 30s")] * 10
     fake = _Fake(errs)
     res = await run_structured_llm(system_prompt="s", user_prompt="u", schema=_Out, purpose="t", client=fake)
-    primary = settings.GEMINI_MODEL_PRIMARY
+    primary = settings.LLM_MODEL
     assert res.output is None and not res.quota  # not every model was out of quota: it was an overload first
     assert res.error.startswith(f"{primary}: overloaded (503)") and "quota used up" in res.error

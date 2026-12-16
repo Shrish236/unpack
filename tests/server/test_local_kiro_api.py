@@ -71,7 +71,7 @@ def _setup_fake_repo_and_kiro_home(tmp_path: Path, *, repo_name: str, session_id
 @pytest.mark.asyncio
 async def test_local_kiro_end_to_end_watcher_ingest_analyze_read_and_status(client, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(settings, "DEV_VIEWER_LOGIN", "local-dev")
-    monkeypatch.setattr(settings, "KIRO_ANALYSIS_ENABLED", True)
+    monkeypatch.setattr(settings, "ANALYSIS_ENABLED", True)
 
     kiro_home, _repo_dir = _setup_fake_repo_and_kiro_home(
         tmp_path, repo_name="payments-api", session_id="sess_e2e_001"
@@ -216,3 +216,200 @@ async def test_local_kiro_api_requires_auth_on_remote_server(client, monkeypatch
 
     resp = await client.get("/api/local/kiro/repos")
     assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_local_kiro_refresh_server_reparse_and_full_cli_reset(client, tmp_path, monkeypatch, capsys):
+    from sqlalchemy import select
+
+    from cli.kiro.watcher import StateStore
+    from server.app.models import AgentSession, Job, RepoInsight, RepoSuggestion, Turn
+
+    monkeypatch.setattr(settings, "DEV_VIEWER_LOGIN", "local-dev")
+    monkeypatch.setattr(settings, "ANALYSIS_ENABLED", True)
+
+    kiro_home, _repo_dir = _setup_fake_repo_and_kiro_home(
+        tmp_path, repo_name="refresh-api", session_id="sess_refresh_001"
+    )
+    state_dir = tmp_path / "state"
+    cfg = KiroWatcherConfig(
+        server_url="http://localhost:8000",
+        token=None,
+        poll_seconds=1.0,
+        kiro_dir=kiro_home,
+        state_dir=state_dir,
+    )
+    report = sync_once(cfg, dry_run=True)
+    assert len(report.dry_run_payloads) == 3
+
+    for payload in report.dry_run_payloads:
+        gz = gzip.compress(json.dumps(payload).encode("utf-8"))
+        resp = await client.post(
+            "/v1/ingest/turn",
+            content=gz,
+            headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+        )
+        assert resp.status_code == 202
+
+    # Simulate an older DB state: stale running_state, empty tier0_signals, 1 open + 1 accepted suggestion, 1 insight.
+    async with session_scope() as db:
+        sess = (await db.execute(select(AgentSession))).scalar_one()
+        sess.running_state = {"goal": "stale old goal"}
+        turns = list((await db.execute(select(Turn).order_by(Turn.turn_index))).scalars().all())
+        for t in turns:
+            t.tier0_signals = {}
+            t.status = "done"
+            t.analysis_model = "old-model"
+            t.analysis_error = "GEMINI_API_KEY is not set"
+        db.add(
+            RepoSuggestion(
+                repo_id=sess.repo_id,
+                fingerprint="stale-open-fp",
+                kind="friction",
+                title="Stale open friction",
+                statement="Old noisy 1-off grep failure",
+                status="open",
+            )
+        )
+        db.add(
+            RepoSuggestion(
+                repo_id=sess.repo_id,
+                fingerprint="kept-accepted-fp",
+                kind="steering",
+                title="Accepted steering rule",
+                statement="Developer already accepted this rule",
+                status="accepted",
+            )
+        )
+        db.add(
+            RepoInsight(
+                repo_id=sess.repo_id,
+                executive_summary="Old insight",
+                status="done",
+            )
+        )
+
+    # 1) Server-only refresh: re-parses stored transcripts, clears open suggestion & insight, preserves accepted,
+    # resets running_state, and queues analyze_turn (T1 < T2 < T3) strictly before synthesize_repo.
+    ref_resp = await client.post(
+        "/api/local/kiro/refresh",
+        json={
+            "owner": "acme",
+            "name": "refresh-api",
+            "purge_sessions": False,
+            "reparse_transcripts": True,
+            "reset_suggestions": True,
+            "include_synthesis": True,
+        },
+    )
+    assert ref_resp.status_code == 200
+    body = ref_resp.json()
+    assert body["mode"] == "reparse_and_reanalyze"
+    assert body["turns_reparsed"] == 3
+    assert body["turns_queued"] == 3
+    assert body["suggestions_cleared"] == 1
+    assert body["insights_cleared"] == 1
+    assert body["synthesis_jobs_queued"] == 1
+
+    async with session_scope() as db:
+        sess = (await db.execute(select(AgentSession))).scalar_one()
+        assert sess.running_state == {}
+        turns = list((await db.execute(select(Turn).order_by(Turn.turn_index))).scalars().all())
+        assert all(t.status == "queued" and t.analysis_error is None and t.analysis_model is None for t in turns)
+        assert any(t.tier0_signals.get("total_tool_calls", 0) > 0 for t in turns)
+
+        remaining_suggs = list((await db.execute(select(RepoSuggestion))).scalars().all())
+        assert len(remaining_suggs) == 1
+        assert remaining_suggs[0].status == "accepted"
+
+        queued_jobs = list(
+            (await db.execute(select(Job).where(Job.status == "queued").order_by(Job.run_after))).scalars().all()
+        )
+        kiro_jobs = [j for j in queued_jobs if j.type in ("analyze_turn", "synthesize_repo")]
+        assert [j.type for j in kiro_jobs] == ["analyze_turn", "analyze_turn", "analyze_turn", "synthesize_repo"]
+        assert [j.payload["turn_id"] for j in kiro_jobs[:3]] == [t.id for t in turns]
+
+    # 2) Full purge refresh via API clears AgentSession & Turns (and preserves accepted unless reset_all_suggestions=True).
+    purge_resp = await client.post(
+        "/api/local/kiro/refresh",
+        json={"owner": "acme", "name": "refresh-api", "purge_sessions": True, "reset_all_suggestions": True},
+    )
+    assert purge_resp.status_code == 200
+    assert purge_resp.json()["sessions_cleared"] == 1
+    assert purge_resp.json()["suggestions_cleared"] == 1
+
+    async with session_scope() as db:
+        assert (await db.execute(select(AgentSession))).scalars().all() == []
+        assert (await db.execute(select(Turn))).scalars().all() == []
+
+    # 3) CLI `unpack kiro refresh` resets local StateStore cursor, re-syncs all 3 turns from Turn 1, and queues synthesis.
+    StateStore(state_dir).save(
+        {
+            "version": 1,
+            "sessions": {
+                "sess_refresh_001": {
+                    "byte_offset": 99999,
+                    "next_turn_index": 99,
+                    "snapshot_sent": True,
+                    "repo": "acme/refresh-api",
+                }
+            },
+        }
+    )
+    posted_api: list[tuple[str, dict[str, Any]]] = []
+    uploaded_turns: list[int] = []
+
+    def _fake_api_post(server_url: str, path: str, body: dict[str, Any], token=None, timeout_s=120.0) -> dict[str, Any]:
+        posted_api.append((path, body))
+        if path == "/api/local/kiro/refresh":
+            return {"mode": "purge", "sessions_cleared": 1, "suggestions_cleared": 0, "insights_cleared": 0}
+        return {"status": "queued", "job_id": 42}
+
+    monkeypatch.setattr(kiro_commands, "_api_post_json", _fake_api_post)
+    monkeypatch.setattr(
+        "cli.kiro.watcher.send_turn_payload",
+        lambda url, payload, token=None, timeout_s=15.0: (
+            uploaded_turns.append(int(payload["turn_index"])) or {"status": "queued"}
+        ),
+    )
+
+    rc = kiro_commands._cmd_refresh(
+        argparse.Namespace(
+            repo="acme/refresh-api",
+            server_only=False,
+            no_synthesize=False,
+            hard=False,
+            window=30,
+            server="http://localhost:8000",
+            token=None,
+            kiro_dir=str(kiro_home),
+            state_dir=str(state_dir),
+            json=False,
+        )
+    )
+    assert rc == 0
+    assert uploaded_turns == [1, 2, 3]
+    assert posted_api[0][0] == "/api/local/kiro/refresh"
+    assert posted_api[0][1]["purge_sessions"] is True
+    assert posted_api[1][0] == "/api/local/kiro/repos/acme/refresh-api/synthesize"
+    assert posted_api[1][1]["run_inline"] is False
+    out = capsys.readouterr().out
+    assert "turns_sent=3" in out
+
+    # 4) CLI `unpack kiro sync --reset` resets cursor and re-uploads from Turn 1 again.
+    uploaded_turns.clear()
+    rc_sync = kiro_commands._cmd_sync(
+        argparse.Namespace(
+            reset=True,
+            repo="acme/refresh-api",
+            dry_run=False,
+            json=False,
+            server="http://localhost:8000",
+            token=None,
+            kiro_dir=str(kiro_home),
+            state_dir=str(state_dir),
+        )
+    )
+    assert rc_sync == 0
+    assert uploaded_turns == [1, 2, 3]
+

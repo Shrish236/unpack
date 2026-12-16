@@ -35,7 +35,7 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 def resolve_kiro_binary(override: str | None = None) -> str | None:
     """Locate the `kiro-cli` binary from explicit config, PATH, or `~/.local/bin/kiro-cli`."""
     candidates = [
-        override or settings.KIRO_CLI_BIN,
+        override or settings.HARNESS_BIN,
         shutil.which("kiro-cli"),
         str(Path.home() / ".local" / "bin" / "kiro-cli"),
     ]
@@ -215,8 +215,8 @@ class KiroCLIClient:
         delete_session: bool = True,
     ) -> None:
         self._binary = binary
-        self._effort = effort or settings.KIRO_CLI_EFFORT
-        self._model = model if model is not None else settings.KIRO_CLI_MODEL
+        self._effort = effort or settings.LLM_EFFORT
+        self._model = model if model is not None else settings.LLM_MODEL
         self._stage_dir = stage_dir
         self._delete_session = delete_session
 

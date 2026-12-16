@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import hmac
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
-from sqlalchemy import desc, func, select
+from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_db
 from ..deps import bearer, viewer
 from ..errors import ApiError
-from ..models import AgentSession, Repo, RepoSuggestion, Turn, TurnFinding
+from ..models import AgentSession, Job, Repo, RepoInsight, RepoSuggestion, Turn, TurnFinding
+from ..pipeline.kiro_transcript import extract_tier0_signals, parse_kiro_session
+from ..pipeline.repo_synthesis import serialize_repo_insight, synthesize_repo_in_session
+from ..storage.transcripts import TranscriptStore
 from .turns_ingest import _is_local_mode
 
 router = APIRouter(prefix="/api/local/kiro")
@@ -332,6 +335,15 @@ async def get_kiro_repo_detail(
             }
         )
 
+    latest_insight_row = (
+        await db.execute(
+            select(RepoInsight)
+            .where(RepoInsight.repo_id == repo.id, RepoInsight.status == "done")
+            .order_by(desc(RepoInsight.created_at), desc(RepoInsight.id))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
     return {
         "repo": {
             "owner": repo.owner,
@@ -354,6 +366,7 @@ async def get_kiro_repo_detail(
             "top_friction_entities": top_friction,
             "workspace_snapshot": latest_snapshot,
         },
+        "latest_insight": serialize_repo_insight(latest_insight_row) if latest_insight_row else None,
         "suggestions": [_serialize_suggestion(s) for s in suggestions],
         "sessions": session_items,
     }
@@ -441,6 +454,10 @@ async def get_kiro_session_detail(
                 "subagents": parsed.get("subagents") or [],
                 "flags": tier0.get("flags") or [],
                 "entities": tier0.get("entities") or [],
+                "context_usage_pct": tier0.get("context_usage_pct"),
+                "context_delta_pct": tier0.get("context_delta_pct"),
+                "context_assessment": tier0.get("context_assessment"),
+                "rejected_llm": int(tier0.get("rejected_llm") or 0),
                 "findings": findings_by_turn.get(int(t.id), []),
             }
         )
@@ -482,3 +499,332 @@ async def update_suggestion_status(
     await db.commit()
     await db.refresh(row)
     return {"suggestion": _serialize_suggestion(row)}
+
+
+class ReanalyzeBody(BaseModel):
+    owner: str | None = None
+    name: str | None = None
+    failed_only: bool = False
+
+
+@router.post("/reanalyze", dependencies=[Depends(_require_local_or_viewer)])
+async def reanalyze_turns(
+    body: ReanalyzeBody,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Re-enqueue previously ingested turns in turn_index order so updated prompts/backends re-run cleanly."""
+    from ..jobs.queue import enqueue
+
+    stmt = select(Turn).order_by(Turn.session_id, Turn.turn_index)
+    repo_id: int | None = None
+    if body.owner and body.name:
+        repo = (
+            await db.execute(select(Repo).where(Repo.owner == body.owner, Repo.name == body.name))
+        ).scalar_one_or_none()
+        if repo is None:
+            raise ApiError(404, "repo_not_found", f"repository {body.owner}/{body.name} not found")
+        repo_id = int(repo.id)
+        stmt = stmt.where(Turn.repo_id == repo.id)
+    if body.failed_only:
+        stmt = stmt.where((Turn.analysis_error.is_not(None)) | (Turn.analysis_model.is_(None)))
+
+    turns = list((await db.execute(stmt)).scalars().all())
+    if not body.failed_only and turns:
+        sess_ids = sorted({int(t.session_id) for t in turns})
+        sessions = list(
+            (await db.execute(select(AgentSession).where(AgentSession.id.in_(sess_ids)))).scalars().all()
+        )
+        for s in sessions:
+            s.running_state = {}
+
+    base_ts = datetime.now(UTC) - timedelta(seconds=10)
+    queued = 0
+    for idx, t in enumerate(turns):
+        t.status = "queued"
+        t.analysis_error = None
+        if not body.failed_only:
+            t.analysis_model = None
+        await enqueue(
+            db,
+            "analyze_turn",
+            {"turn_id": int(t.id)},
+            run_after=base_ts + timedelta(milliseconds=idx),
+        )
+        queued += 1
+    await db.commit()
+    return {"queued_turns": queued, "repo_id": repo_id}
+
+
+class RefreshBody(BaseModel):
+    owner: str | None = None
+    name: str | None = None
+    purge_sessions: bool = False
+    reparse_transcripts: bool = True
+    reset_suggestions: bool = True
+    reset_all_suggestions: bool = False
+    include_synthesis: bool = True
+    window_sessions: int = 30
+
+
+@router.post("/refresh", dependencies=[Depends(_require_local_or_viewer)])
+async def refresh_kiro_analysis(
+    body: RefreshBody,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Reset Kiro analysis state from scratch without uninstalling/reinstalling Unpack.
+
+    - `purge_sessions=False` (default): re-parses stored raw transcripts with the latest parser &
+      Tier 0 telemetry, resets session running state, clears stale findings/insights/open suggestions,
+      and re-queues every turn in strict turn_index order followed by cross-session repo synthesis.
+    - `purge_sessions=True`: clears Kiro sessions/turns/findings/insights/open suggestions for the
+      target repo(s) so the local CLI can re-sync every session cleanly from `~/.kiro/sessions/v3/`.
+    """
+    from ..jobs.queue import enqueue
+
+    repos: list[Repo] = []
+    if body.owner and body.name:
+        repo = (
+            await db.execute(select(Repo).where(Repo.owner == body.owner, Repo.name == body.name))
+        ).scalar_one_or_none()
+        if repo is None:
+            raise ApiError(404, "repo_not_found", f"repository {body.owner}/{body.name} not found")
+        repos = [repo]
+    else:
+        repo_ids: set[int] = set()
+        for model_cls in (AgentSession, RepoSuggestion, RepoInsight):
+            rows = (await db.execute(select(model_cls.repo_id).distinct())).scalars().all()
+            repo_ids.update(int(rid) for rid in rows if rid is not None)
+        if repo_ids:
+            repos = list(
+                (await db.execute(select(Repo).where(Repo.id.in_(sorted(repo_ids))).order_by(Repo.id))).scalars().all()
+            )
+
+    repo_ids_list = [int(r.id) for r in repos]
+    repo_names = [f"{r.owner}/{r.name}" for r in repos]
+    if not repo_ids_list:
+        return {
+            "mode": "purge" if body.purge_sessions else "reparse_and_reanalyze",
+            "repos_affected": [],
+            "sessions_cleared": 0,
+            "turns_reparsed": 0,
+            "turns_queued": 0,
+            "suggestions_cleared": 0,
+            "insights_cleared": 0,
+            "synthesis_jobs_queued": 0,
+        }
+
+    # Cancel stale queued/failed Kiro jobs for the affected turns/repos so refresh starts clean.
+    affected_turn_ids = {
+        int(tid)
+        for tid in (await db.execute(select(Turn.id).where(Turn.repo_id.in_(repo_ids_list)))).scalars().all()
+    }
+    stale_jobs = list(
+        (
+            await db.execute(
+                select(Job).where(
+                    Job.type.in_(["analyze_turn", "synthesize_repo"]),
+                    Job.status.in_(["queued", "failed"]),
+                )
+            )
+        ).scalars().all()
+    )
+    for job in stale_jobs:
+        payload = job.payload if isinstance(job.payload, dict) else {}
+        if (
+            (job.type == "analyze_turn" and int(payload.get("turn_id") or -1) in affected_turn_ids)
+            or (job.type == "synthesize_repo" and int(payload.get("repo_id") or -1) in set(repo_ids_list))
+        ):
+            await db.delete(job)
+
+    insights_del = await db.execute(delete(RepoInsight).where(RepoInsight.repo_id.in_(repo_ids_list)))
+    insights_cleared = int(insights_del.rowcount or 0)
+
+    suggestions_cleared = 0
+    if body.reset_suggestions or body.reset_all_suggestions:
+        sugg_stmt = delete(RepoSuggestion).where(RepoSuggestion.repo_id.in_(repo_ids_list))
+        if not body.reset_all_suggestions:
+            sugg_stmt = sugg_stmt.where(RepoSuggestion.status == "open")
+        sugg_del = await db.execute(sugg_stmt)
+        suggestions_cleared = int(sugg_del.rowcount or 0)
+
+    if body.purge_sessions:
+        sess_del = await db.execute(delete(AgentSession).where(AgentSession.repo_id.in_(repo_ids_list)))
+        sessions_cleared = int(sess_del.rowcount or 0)
+        await db.commit()
+        return {
+            "mode": "purge",
+            "repos_affected": repo_names,
+            "sessions_cleared": sessions_cleared,
+            "turns_reparsed": 0,
+            "turns_queued": 0,
+            "suggestions_cleared": suggestions_cleared,
+            "insights_cleared": insights_cleared,
+            "synthesis_jobs_queued": 0,
+        }
+
+    # Server-side full re-parse + sequential re-analysis from stored transcripts.
+    sessions = list(
+        (await db.execute(select(AgentSession).where(AgentSession.repo_id.in_(repo_ids_list)))).scalars().all()
+    )
+    sessions_by_id = {int(s.id): s for s in sessions}
+    for s in sessions:
+        s.running_state = {}
+
+    await db.execute(delete(TurnFinding).where(TurnFinding.repo_id.in_(repo_ids_list)))
+
+    turns = list(
+        (
+            await db.execute(
+                select(Turn)
+                .where(Turn.repo_id.in_(repo_ids_list))
+                .order_by(Turn.session_id, Turn.turn_index)
+            )
+        ).scalars().all()
+    )
+
+    store = TranscriptStore()
+    prev_ctx_by_session: dict[int, float | None] = {}
+    turns_reparsed = 0
+    base_ts = datetime.now(UTC) - timedelta(seconds=10)
+
+    for idx, t in enumerate(turns):
+        sess = sessions_by_id.get(int(t.session_id))
+        if body.reparse_transcripts and t.transcript_uri and sess is not None:
+            try:
+                raw_obj = store.read_turn(t.transcript_uri)
+                if isinstance(raw_obj, dict) and isinstance(raw_obj.get("lines"), list):
+                    raw_sess = raw_obj.get("session") if isinstance(raw_obj.get("session"), dict) else {}
+                    raw_subs = raw_obj.get("sub_executions") if isinstance(raw_obj.get("sub_executions"), dict) else {}
+                    parsed_sess = parse_kiro_session(
+                        session_meta=raw_sess,
+                        lines=raw_obj["lines"],
+                        sub_executions=raw_subs,
+                        start_turn_index=int(t.turn_index),
+                    )
+                    parsed_turn = parsed_sess.turns[0] if parsed_sess.turns else None
+                    if parsed_turn is not None:
+                        avail_skills = [
+                            str(sk.get("name") or "")
+                            for sk in (sess.workspace_snapshot or {}).get("skills", [])
+                            if isinstance(sk, dict) and sk.get("name")
+                        ]
+                        tier0 = extract_tier0_signals(
+                            parsed_turn,
+                            available_skills=avail_skills,
+                            prev_context_usage_pct=prev_ctx_by_session.get(int(t.session_id)),
+                        )
+                        t.parsed = parsed_turn.as_dict()
+                        t.tier0_signals = tier0
+                        t.tool_calls_count = int(tier0.get("total_tool_calls", 0))
+                        t.failed_tool_calls = int(tier0.get("failed_tool_calls", 0))
+                        t.steering_loaded = list(parsed_turn.steering_loaded)
+                        if parsed_turn.credits is not None:
+                            t.credits = parsed_turn.credits
+                        if parsed_turn.duration_ms is not None:
+                            t.duration_ms = parsed_turn.duration_ms
+                        raw_ctx = tier0.get("context_usage_pct")
+                        if isinstance(raw_ctx, (int, float)):
+                            prev_ctx_by_session[int(t.session_id)] = float(raw_ctx)
+                        turns_reparsed += 1
+            except (OSError, ValueError):
+                pass
+        elif isinstance(t.tier0_signals, dict):
+            raw_ctx = t.tier0_signals.get("context_usage_pct")
+            if isinstance(raw_ctx, (int, float)):
+                prev_ctx_by_session[int(t.session_id)] = float(raw_ctx)
+
+        t.status = "queued"
+        t.analysis_model = None
+        t.analysis_error = None
+        await enqueue(
+            db,
+            "analyze_turn",
+            {"turn_id": int(t.id)},
+            run_after=base_ts + timedelta(milliseconds=idx),
+        )
+
+    synthesis_jobs_queued = 0
+    if body.include_synthesis:
+        window = max(1, min(int(body.window_sessions or 30), 100))
+        repos_with_turns = sorted({int(t.repo_id) for t in turns})
+        for r_idx, rid in enumerate(repos_with_turns):
+            await enqueue(
+                db,
+                "synthesize_repo",
+                {"repo_id": rid, "window_sessions": window},
+                run_after=base_ts + timedelta(milliseconds=len(turns) + 500 + r_idx),
+            )
+            synthesis_jobs_queued += 1
+
+    await db.commit()
+    return {
+        "mode": "reparse_and_reanalyze",
+        "repos_affected": repo_names,
+        "sessions_cleared": 0,
+        "turns_reparsed": turns_reparsed,
+        "turns_queued": len(turns),
+        "suggestions_cleared": suggestions_cleared,
+        "insights_cleared": insights_cleared,
+        "synthesis_jobs_queued": synthesis_jobs_queued,
+    }
+
+
+class SynthesizeRepoBody(BaseModel):
+    window_sessions: int = 30
+    run_inline: bool = True
+
+
+@router.post("/repos/{owner}/{name}/synthesize", dependencies=[Depends(_require_local_or_viewer)])
+async def synthesize_repo_endpoint(
+    owner: str,
+    name: str,
+    body: SynthesizeRepoBody,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Run (or queue) a single cross-session LLM synthesis over the repository's analyzed sessions."""
+    from ..jobs.queue import enqueue
+
+    repo = (
+        await db.execute(select(Repo).where(Repo.owner == owner, Repo.name == name))
+    ).scalar_one_or_none()
+    if repo is None:
+        raise ApiError(404, "repo_not_found", f"repository {owner}/{name} not found")
+
+    window = max(1, min(int(body.window_sessions or 30), 100))
+    if not body.run_inline:
+        job_id = await enqueue(db, "synthesize_repo", {"repo_id": int(repo.id), "window_sessions": window})
+        await db.commit()
+        return {"status": "queued", "job_id": job_id}
+
+    return await synthesize_repo_in_session(db, int(repo.id), window_sessions=window)
+
+
+@router.get("/repos/{owner}/{name}/insights", dependencies=[Depends(_require_local_or_viewer)])
+async def list_repo_insights(
+    owner: str,
+    name: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """List synthesized cross-session insights for a repository, newest first."""
+    repo = (
+        await db.execute(select(Repo).where(Repo.owner == owner, Repo.name == name))
+    ).scalar_one_or_none()
+    if repo is None:
+        raise ApiError(404, "repo_not_found", f"repository {owner}/{name} not found")
+
+    rows = list(
+        (
+            await db.execute(
+                select(RepoInsight)
+                .where(RepoInsight.repo_id == repo.id)
+                .order_by(desc(RepoInsight.created_at), desc(RepoInsight.id))
+                .limit(10)
+            )
+        ).scalars().all()
+    )
+    items = [serialize_repo_insight(r) for r in rows]
+    return {
+        "repo": {"owner": repo.owner, "name": repo.name, "full_name": f"{repo.owner}/{repo.name}"},
+        "latest": items[0] if items else None,
+        "insights": items,
+    }

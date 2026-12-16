@@ -229,8 +229,9 @@ def mark_quota_used(model: str, message: str) -> None:
 
 def model_order() -> list[str]:
     """Primary first, then each comma separated fallback, without repeats."""
-    order = [settings.GEMINI_MODEL_PRIMARY]
-    for extra in settings.GEMINI_MODEL_FALLBACK.split(","):
+    primary = settings.LLM_MODEL.strip() or "claude-haiku-5.5"
+    order = [primary]
+    for extra in settings.LLM_MODEL_FALLBACK.split(","):
         if extra.strip() and extra.strip() not in order:
             order.append(extra.strip())
     return order
@@ -246,11 +247,11 @@ _semaphore_loop: asyncio.AbstractEventLoop | None = None
 
 
 def _llm_slot() -> asyncio.Semaphore:
-    """One semaphore per event loop, sized by GEMINI_CONCURRENCY, shared by every Gemini call."""
+    """One semaphore per event loop, sized by LLM_CONCURRENCY, shared by every LLM call."""
     global _semaphore, _semaphore_loop
     loop = asyncio.get_running_loop()
     if _semaphore is None or _semaphore_loop is not loop:
-        _semaphore = asyncio.Semaphore(max(1, settings.GEMINI_CONCURRENCY))
+        _semaphore = asyncio.Semaphore(max(1, settings.LLM_CONCURRENCY))
         _semaphore_loop = loop
     return _semaphore
 
@@ -299,7 +300,7 @@ class GoogleGenAIClient:
         timeout_s: int,
     ) -> RawLLMResponse:
         if not self._api_key:
-            raise LLMBackendError("GEMINI_API_KEY is not set")
+            raise LLMBackendError("LLM_API_KEY is not set")
 
         def _call() -> RawLLMResponse:
             from google import genai
@@ -343,8 +344,8 @@ class GoogleGenAIClient:
 
         try:
             return await asyncio.wait_for(asyncio.to_thread(_call), timeout=timeout_s)
-        except asyncio.TimeoutError as exc:
-            raise LLMBackendError(f"Gemini call timed out after {timeout_s}s") from exc
+        except TimeoutError as exc:
+            raise LLMBackendError(f"LLM call timed out after {timeout_s}s") from exc
         except LLMBackendError:
             raise
         except Exception as exc:
@@ -362,7 +363,7 @@ class GoogleGenAIClient:
     ) -> RawLLMResponse:
         """Free-text answer where the model may call `tools` (plain Python functions) along the way."""
         if not self._api_key:
-            raise LLMBackendError("GEMINI_API_KEY is not set")
+            raise LLMBackendError("LLM_API_KEY is not set")
 
         def _call() -> RawLLMResponse:
             from google import genai
@@ -376,7 +377,7 @@ class GoogleGenAIClient:
                     system_instruction=system_prompt,
                     tools=tools,
                     automatic_function_calling=types.AutomaticFunctionCallingConfig(maximum_remote_calls=max_calls),
-                    max_output_tokens=settings.GEMINI_MAX_OUTPUT_TOKENS,
+                    max_output_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
                 ),
             )
             text = response.text or ""
@@ -398,7 +399,7 @@ class GoogleGenAIClient:
                         contents=user_prompt + "\n\nLookup results so far:\n" + "\n".join(results[-40:])
                         + "\n\nNo more lookups. Write the notes now.",
                         config=types.GenerateContentConfig(
-                            system_instruction=system_prompt, max_output_tokens=settings.GEMINI_MAX_OUTPUT_TOKENS,
+                            system_instruction=system_prompt, max_output_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
                         ),
                     )
                     text = second.text or ""
@@ -409,8 +410,8 @@ class GoogleGenAIClient:
 
         try:
             return await asyncio.wait_for(asyncio.to_thread(_call), timeout=timeout_s)
-        except asyncio.TimeoutError as exc:
-            raise LLMBackendError(f"Gemini tool call timed out after {timeout_s}s") from exc
+        except TimeoutError as exc:
+            raise LLMBackendError(f"LLM tool call timed out after {timeout_s}s") from exc
         except Exception as exc:
             raise _wrap_backend_error(exc) from exc
 
@@ -431,16 +432,17 @@ def get_llm_client() -> LLMClient:
     global _mock_client
     if _override_client is not None:
         return _override_client
-    if settings.GEMINI_BACKEND == "kiro_cli":
+    backend = (settings.LLM_BACKEND or "kiro").strip().lower()
+    if backend in ("kiro", "kiro_cli"):
         from .kiro_cli import KiroCLIClient
 
         return KiroCLIClient()
-    if settings.GEMINI_BACKEND == "mock":  # no key, no quota: see llm/mock.py
+    if backend == "mock":  # no key, no quota: see llm/mock.py
         if _mock_client is None:
             from .mock import MockLLMClient
             _mock_client = MockLLMClient()
         return _mock_client
-    return GoogleGenAIClient(settings.GEMINI_API_KEY)
+    return GoogleGenAIClient(settings.LLM_API_KEY)
 
 
 def _temperature_for_model(model: str) -> float | None:
@@ -494,8 +496,8 @@ async def run_structured_llm(
     daily_tokens_used: int = 0,
     client: LLMClient | None = None,
 ) -> LLMInvocationResult:
-    """One structured Gemini call with retry, model fallback and JSON repair. `output` is an instance of `schema`."""
-    if daily_tokens_used >= settings.GEMINI_DAILY_TOKEN_BUDGET_PER_REPO:
+    """One structured LLM call with retry, model fallback and JSON repair. `output` is an instance of `schema`."""
+    if daily_tokens_used >= settings.LLM_DAILY_TOKEN_BUDGET_PER_REPO:
         return LLMInvocationResult(
             output=None,
             model=None,
@@ -503,9 +505,9 @@ async def run_structured_llm(
         )
 
     llm = client or get_llm_client()
-    user_prompt, trimmed = fit_prompt(user_prompt, settings.GEMINI_MAX_INPUT_TOKENS)
+    user_prompt, trimmed = fit_prompt(user_prompt, settings.LLM_MAX_INPUT_TOKENS)
     if trimmed:
-        log.warning("%s prompt trimmed to fit %s input tokens", purpose, settings.GEMINI_MAX_INPUT_TOKENS)
+        log.warning("%s prompt trimmed to fit %s input tokens", purpose, settings.LLM_MAX_INPUT_TOKENS)
     req_hash = hashlib.sha256((system_prompt + "\n" + user_prompt).encode("utf-8")).hexdigest()[:16]
     calls: list[LLMCallRecord] = []
 
@@ -524,9 +526,9 @@ async def run_structured_llm(
             continue
         for _retry in range(2):
             attempt += 1
-            if attempt > 1 and settings.GEMINI_RETRY_BACKOFF_S > 0:
+            if attempt > 1 and settings.LLM_RETRY_BACKOFF_S > 0:
                 # Exponential backoff with jitter between tries (a quota error never gets here).
-                await asyncio.sleep(settings.GEMINI_RETRY_BACKOFF_S * (2 ** (attempt - 2)) * (0.75 + random.random() / 2))
+                await asyncio.sleep(settings.LLM_RETRY_BACKOFF_S * (2 ** (attempt - 2)) * (0.75 + random.random() / 2))
             started = time.monotonic()
             try:
                 async with _llm_slot():
@@ -536,8 +538,8 @@ async def run_structured_llm(
                         user_prompt=user_prompt,
                         response_schema=schema,
                         temperature=_temperature_for_model(model),
-                        max_output_tokens=settings.GEMINI_MAX_OUTPUT_TOKENS,
-                        timeout_s=settings.GEMINI_TIMEOUT_S,
+                        max_output_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
+                        timeout_s=settings.LLM_TIMEOUT_S,
                     )
             except Exception as exc:
                 latency_ms = int((time.monotonic() - started) * 1000)
@@ -556,7 +558,7 @@ async def run_structured_llm(
                     )
                 )
                 # Only retry once on primary/fallback; break immediately if API key is missing
-                if "GEMINI_API_KEY is not set" in last_error:
+                if "API_KEY is not set" in last_error:
                     return LLMInvocationResult(output=None, model=None, calls=calls, error=last_error)
                 if is_quota_error(exc):
                     # This model's quota is gone, and retrying it cannot help. Leave it alone for as long as the API
@@ -590,9 +592,9 @@ async def run_structured_llm(
                 parsed = _parse_json(raw.text, schema)
                 return LLMInvocationResult(output=parsed, model=raw.model, calls=calls)
             except (json.JSONDecodeError, ValidationError, ValueError) as parse_exc:
-                # Attempt one JSON repair call using GEMINI_MODEL_REPAIR
+                # Attempt one JSON repair call using LLM_MODEL_REPAIR (or the same model)
                 repair_started = time.monotonic()
-                repair_model = settings.GEMINI_MODEL_REPAIR or model
+                repair_model = settings.LLM_MODEL_REPAIR or model
                 repair_sys = load_repair_prompt(prompt_version, schema)
                 repair_user = (
                     f"Validation error:\n{parse_exc}\n\n"
@@ -605,8 +607,8 @@ async def run_structured_llm(
                         user_prompt=repair_user,
                         response_schema=schema,
                         temperature=_temperature_for_model(repair_model),
-                        max_output_tokens=settings.GEMINI_MAX_OUTPUT_TOKENS,
-                        timeout_s=min(settings.GEMINI_TIMEOUT_S, 60),
+                        max_output_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
+                        timeout_s=min(settings.LLM_TIMEOUT_S, 60),
                     )
                     repair_ms = int((time.monotonic() - repair_started) * 1000)
                     calls.append(

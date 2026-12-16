@@ -52,6 +52,33 @@ def _api_get_json(server_url: str, path: str, token: str | None = None, timeout_
     return data if isinstance(data, dict) else {}
 
 
+def _api_post_json(
+    server_url: str,
+    path: str,
+    body: dict[str, Any],
+    token: str | None = None,
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    url = f"{server_url.rstrip('/')}{path}"
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "unpack-cli/0.2",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        raw = resp.read().decode("utf-8")
+    data = json.loads(raw)
+    return data if isinstance(data, dict) else {}
+
+
 def _resolve_session_target(raw: str | None, kiro_dir: Path | None) -> Path | None:
     if raw:
         candidate = Path(raw).expanduser()
@@ -117,7 +144,16 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         kiro_dir_override=Path(args.kiro_dir).expanduser() if args.kiro_dir else None,
         state_dir_override=Path(args.state_dir).expanduser() if args.state_dir else None,
     )
-    report = sync_once(cfg, dry_run=args.dry_run)
+    repo_filter = getattr(args, "repo", None)
+    if repo_filter and "/" not in repo_filter:
+        print("--repo must be in owner/name format", file=sys.stderr)
+        return 2
+    if getattr(args, "reset", False) and not args.dry_run:
+        cleared = StateStore(cfg.state_dir).reset(repo_full_name=repo_filter)
+        if not repo_filter:
+            SpoolStore(cfg.state_dir).clear()
+        print(f"Reset local Kiro cursor for {cleared} tracked session(s).")
+    report = sync_once(cfg, dry_run=args.dry_run, repo_filter=repo_filter)
     if args.dry_run and args.json:
         print(json.dumps(report.dry_run_payloads, indent=2, ensure_ascii=False))
         return 0
@@ -296,6 +332,272 @@ def _cmd_suggestions(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_reanalyze(args: argparse.Namespace) -> int:
+    cfg = load_kiro_config(server_override=args.server, token_override=args.token)
+    body: dict[str, Any] = {"failed_only": bool(args.failed_only)}
+    if args.repo:
+        if "/" not in args.repo:
+            print("--repo must be in owner/name format", file=sys.stderr)
+            return 2
+        owner, name = args.repo.split("/", 1)
+        body["owner"] = owner
+        body["name"] = name
+    try:
+        res = _api_post_json(cfg.server_url, "/api/local/kiro/reanalyze", body, token=cfg.token)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Could not trigger reanalysis at {cfg.server_url}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Queued {res.get('queued_turns', 0)} turn(s) for sequential context-aware reanalysis.")
+    return 0
+
+
+def _print_repo_insight(repo_name: str, insight: dict[str, Any] | None) -> None:
+    print(f"=== Repo Insights: {repo_name} ===")
+    if not insight:
+        print("  No cross-session synthesis run yet. Run `unpack kiro synthesize` to generate one.")
+        return
+    print(
+        f"  Window: {insight.get('analyzed_sessions_count', 0)} sessions, "
+        f"{insight.get('analyzed_turns_count', 0)} turns, "
+        f"{float(insight.get('total_credits') or 0.0):.2f} credits "
+        f"(model={insight.get('model_id') or '-'})"
+    )
+    if insight.get("executive_summary"):
+        print(f"\n  Summary:\n    {insight['executive_summary']}")
+    pain_points = insight.get("pain_points") or []
+    if pain_points:
+        print(f"\n  Top Pain Points ({len(pain_points)}):")
+        for idx, pp in enumerate(pain_points, start=1):
+            cat = str(pp.get("category") or "other").upper()
+            print(
+                f"    {idx}. [{cat}] {pp.get('title', '')} "
+                f"(sessions={pp.get('sessions_affected', 0)}, credits={float(pp.get('credits_affected') or 0.0):.2f})"
+            )
+            print(f"       {pp.get('impact_summary', '')}")
+    ctx = insight.get("context_health") or {}
+    if ctx:
+        print("\n  Context Health:")
+        if ctx.get("summary"):
+            print(f"    {ctx['summary']}")
+        print(
+            f"    avg_peak={ctx.get('avg_peak_context_pct', 'n/a')}%  "
+            f"overload_sessions={ctx.get('overload_sessions_count', 0)}  "
+            f"compacted_sessions={ctx.get('compacted_sessions_count', 0)}"
+        )
+        for rec in (ctx.get("recommendations") or [])[:5]:
+            print(f"    - {rec}")
+
+
+def _resolve_single_repo_arg(
+    explicit: str | None,
+    server_url: str,
+    token: str | None,
+) -> tuple[str, str] | None:
+    if explicit:
+        if "/" not in explicit:
+            print("--repo must be in owner/name format", file=sys.stderr)
+            return None
+        owner, name = explicit.split("/", 1)
+        return owner, name
+    repos_payload = _api_get_json(server_url, "/api/local/kiro/repos", token=token)
+    available = [r for r in (repos_payload.get("repos") or []) if isinstance(r, dict)]
+    if not available:
+        return None
+    cwd_repo = resolve_repo_for_workspace(Path.cwd())
+    if cwd_repo is not None:
+        for r in available:
+            if r.get("owner") == cwd_repo.owner and r.get("name") == cwd_repo.name:
+                return cwd_repo.owner, cwd_repo.name
+    return str(available[0]["owner"]), str(available[0]["name"])
+
+
+def _cmd_synthesize(args: argparse.Namespace) -> int:
+    cfg = load_kiro_config(server_override=args.server, token_override=args.token)
+    try:
+        target = _resolve_single_repo_arg(args.repo, cfg.server_url, cfg.token)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Could not reach Unpack server at {cfg.server_url}: {exc}", file=sys.stderr)
+        return 1
+    if target is None:
+        print("No Kiro repository found. Run `unpack kiro sync` first or pass `--repo owner/name`.", file=sys.stderr)
+        return 1
+
+    owner, name = target
+    path = f"/api/local/kiro/repos/{urllib.parse.quote(owner, safe='')}/{urllib.parse.quote(name, safe='')}/synthesize"
+    try:
+        res = _api_post_json(
+            cfg.server_url,
+            path,
+            {"window_sessions": int(args.window), "run_inline": not args.background},
+            token=cfg.token,
+        )
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Synthesis failed for {owner}/{name}: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+    if res.get("status") == "queued":
+        print(f"Queued cross-session synthesis job {res.get('job_id')} for {owner}/{name}.")
+        return 0
+    _print_repo_insight(f"{owner}/{name}", res.get("insight"))
+    if res.get("suggestions_upserted"):
+        print(f"\n  Upserted {res['suggestions_upserted']} synthesized suggestion(s). Run `unpack kiro suggestions` to inspect drafts.")
+    return 0
+
+
+def _cmd_insights(args: argparse.Namespace) -> int:
+    cfg = load_kiro_config(server_override=args.server, token_override=args.token)
+    try:
+        target = _resolve_single_repo_arg(args.repo, cfg.server_url, cfg.token)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Could not reach Unpack server at {cfg.server_url}: {exc}", file=sys.stderr)
+        return 1
+    if target is None:
+        print("No Kiro sessions ingested yet. Run `unpack kiro sync` first.")
+        return 0
+
+    owner, name = target
+    path = f"/api/local/kiro/repos/{urllib.parse.quote(owner, safe='')}/{urllib.parse.quote(name, safe='')}/insights"
+    try:
+        data = _api_get_json(cfg.server_url, path, token=cfg.token)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Error fetching insights for {owner}/{name}: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+        return 0
+    _print_repo_insight(f"{owner}/{name}", data.get("latest"))
+    return 0
+
+
+def _cmd_refresh(args: argparse.Namespace) -> int:
+    cfg = load_kiro_config(
+        server_override=args.server,
+        token_override=args.token,
+        kiro_dir_override=Path(args.kiro_dir).expanduser() if args.kiro_dir else None,
+        state_dir_override=Path(args.state_dir).expanduser() if args.state_dir else None,
+    )
+    owner: str | None = None
+    name: str | None = None
+    if args.repo:
+        if "/" not in args.repo:
+            print("--repo must be in owner/name format", file=sys.stderr)
+            return 2
+        owner, name = args.repo.split("/", 1)
+
+    if args.server_only:
+        body: dict[str, Any] = {
+            "purge_sessions": False,
+            "reparse_transcripts": True,
+            "reset_suggestions": True,
+            "reset_all_suggestions": bool(args.hard),
+            "include_synthesis": not args.no_synthesize,
+            "window_sessions": int(args.window),
+        }
+        if owner and name:
+            body["owner"] = owner
+            body["name"] = name
+        try:
+            res = _api_post_json(cfg.server_url, "/api/local/kiro/refresh", body, token=cfg.token)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            print(f"Could not trigger server refresh at {cfg.server_url}: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+        print(
+            "Unpack Kiro server refresh complete:\n"
+            f"  Repos:              {', '.join(res.get('repos_affected') or []) or '(none)'}\n"
+            f"  Turns re-parsed:    {res.get('turns_reparsed', 0)}\n"
+            f"  Turns queued:       {res.get('turns_queued', 0)}\n"
+            f"  Suggestions reset:  {res.get('suggestions_cleared', 0)}\n"
+            f"  Insights reset:     {res.get('insights_cleared', 0)}\n"
+            f"  Synthesis queued:   {res.get('synthesis_jobs_queued', 0)}\n"
+            "  Worker will re-run Tier 1 turn analysis in turn order, then Tier 2 repo synthesis."
+        )
+        return 0
+
+    # Full refresh: purge Kiro session/finding/insight state on server, reset local cursor, re-sync from Turn 1.
+    purge_body: dict[str, Any] = {
+        "purge_sessions": True,
+        "reset_suggestions": True,
+        "reset_all_suggestions": bool(args.hard),
+        "include_synthesis": False,
+    }
+    if owner and name:
+        purge_body["owner"] = owner
+        purge_body["name"] = name
+
+    server_res: dict[str, Any] = {}
+    try:
+        server_res = _api_post_json(cfg.server_url, "/api/local/kiro/refresh", purge_body, token=cfg.token)
+    except urllib.error.HTTPError as exc:
+        # If --repo was never ingested yet, still reset local cursors and sync fresh.
+        if exc.code != 404:
+            print(f"Could not reset server state at {cfg.server_url}: HTTP {exc.code}", file=sys.stderr)
+            return 1
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Could not reach Unpack server at {cfg.server_url}: {exc}", file=sys.stderr)
+        return 1
+
+    cursors_cleared = StateStore(cfg.state_dir).reset(repo_full_name=args.repo)
+    spool_cleared = SpoolStore(cfg.state_dir).clear() if not args.repo else 0
+
+    report = sync_once(cfg, dry_run=False, repo_filter=args.repo)
+
+    synthesis_queued: list[str] = []
+    if not args.no_synthesize:
+        for repo_full in report.repos_synced:
+            if "/" not in repo_full:
+                continue
+            r_owner, r_name = repo_full.split("/", 1)
+            syn_path = (
+                f"/api/local/kiro/repos/{urllib.parse.quote(r_owner, safe='')}/"
+                f"{urllib.parse.quote(r_name, safe='')}/synthesize"
+            )
+            try:
+                _api_post_json(
+                    cfg.server_url,
+                    syn_path,
+                    {"window_sessions": int(args.window), "run_inline": False},
+                    token=cfg.token,
+                )
+                synthesis_queued.append(repo_full)
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                pass
+
+    summary_out = {
+        "mode": "full_refresh",
+        "server_reset": server_res,
+        "local_cursors_cleared": cursors_cleared,
+        "local_spool_cleared": spool_cleared,
+        "sessions_scanned": report.sessions_scanned,
+        "turns_sent": report.turns_sent,
+        "turns_spooled": report.turns_spooled,
+        "repos_synced": report.repos_synced,
+        "synthesis_queued_for": synthesis_queued,
+    }
+    if args.json:
+        print(json.dumps(summary_out, indent=2, ensure_ascii=False))
+        return 0
+
+    print(
+        "Unpack Kiro full refresh complete:\n"
+        f"  Server purged:      sessions={server_res.get('sessions_cleared', 0)} "
+        f"suggestions={server_res.get('suggestions_cleared', 0)} insights={server_res.get('insights_cleared', 0)}\n"
+        f"  Local state reset:  cursors={cursors_cleared} spool={spool_cleared}\n"
+        f"  Re-synced fresh:    scanned={report.sessions_scanned} turns_sent={report.turns_sent} "
+        f"spooled={report.turns_spooled}\n"
+        f"  Repos synced:       {', '.join(report.repos_synced) or '(none)'}\n"
+        f"  Synthesis queued:   {', '.join(synthesis_queued) or '(none)'}\n"
+        "  Ensure `unpack server up` (worker) is running to finish Tier 1 turn analysis + Tier 2 synthesis."
+    )
+    return 0
+
+
 def register_kiro_subparser(subparsers: argparse._SubParsersAction) -> None:
     kiro_p = subparsers.add_parser("kiro", help="Passive Kiro V3 session watcher and inspector")
     ksub = kiro_p.add_subparsers(dest="kiro_command", required=True)
@@ -308,12 +610,38 @@ def register_kiro_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     # sync
     sync_p = ksub.add_parser("sync", help="Run one capture & upload pass over ~/.kiro/sessions")
+    sync_p.add_argument("--reset", action="store_true", help="Reset local watcher cursor before syncing from Turn 1")
+    sync_p.add_argument("--repo", default=None, help="Limit sync/reset to one repository (owner/name)")
     sync_p.add_argument("--dry-run", action="store_true", help="Extract and scrub turns without sending")
     sync_p.add_argument("--json", action="store_true", help="Print dry-run payloads as JSON")
     sync_p.add_argument("--server", default=None, help="Override Unpack server URL")
     sync_p.add_argument("--token", default=None, help="Override ingest token")
     sync_p.add_argument("--kiro-dir", default=None, help="Override ~/.kiro directory")
     sync_p.add_argument("--state-dir", default=None, help="Override ~/.local/state/unpack directory")
+
+    # refresh
+    ref_p = ksub.add_parser(
+        "refresh",
+        help="Re-run all Kiro sessions and analysis from scratch without uninstalling/reinstalling",
+    )
+    ref_p.add_argument("--repo", default=None, help="Limit refresh to one repository (owner/name)")
+    ref_p.add_argument(
+        "--server-only",
+        action="store_true",
+        help="Re-parse stored transcripts and re-analyze on the server without re-uploading from ~/.kiro",
+    )
+    ref_p.add_argument("--no-synthesize", action="store_true", help="Skip queueing cross-session repo synthesis")
+    ref_p.add_argument(
+        "--hard",
+        action="store_true",
+        help="Also clear accepted and dismissed suggestions (by default only open suggestions reset)",
+    )
+    ref_p.add_argument("--window", type=int, default=30, help="Sessions window for synthesis (default: 30)")
+    ref_p.add_argument("--server", default=None, help="Override Unpack server URL")
+    ref_p.add_argument("--token", default=None, help="Override auth token")
+    ref_p.add_argument("--kiro-dir", default=None, help="Override ~/.kiro directory")
+    ref_p.add_argument("--state-dir", default=None, help="Override ~/.local/state/unpack directory")
+    ref_p.add_argument("--json", action="store_true", help="Output raw JSON summary")
 
     # watch
     watch_p = ksub.add_parser("watch", help="Run the read-only Kiro background watcher loop")
@@ -349,6 +677,29 @@ def register_kiro_subparser(subparsers: argparse._SubParsersAction) -> None:
     sugg_p.add_argument("--no-drafts", action="store_true", help="Hide draft steering/skill file content")
     sugg_p.add_argument("--json", action="store_true", help="Output raw JSON from server")
 
+    # reanalyze
+    re_p = ksub.add_parser("reanalyze", help="Re-queue captured turns for context-aware analysis")
+    re_p.add_argument("--repo", default=None, help="Limit to owner/name repository")
+    re_p.add_argument("--failed-only", action="store_true", help="Only reanalyze turns that skipped or failed LLM")
+    re_p.add_argument("--server", default=None, help="Override Unpack server URL")
+    re_p.add_argument("--token", default=None, help="Override auth token")
+
+    # synthesize
+    syn_p = ksub.add_parser("synthesize", help="Run single-session cross-session synthesis across a repo's sessions")
+    syn_p.add_argument("--repo", default=None, help="Repository in owner/name format (defaults to cwd repo)")
+    syn_p.add_argument("--window", type=int, default=30, help="Number of recent sessions to synthesize (default: 30)")
+    syn_p.add_argument("--background", action="store_true", help="Queue synthesis job on worker instead of running inline")
+    syn_p.add_argument("--server", default=None, help="Override Unpack server URL")
+    syn_p.add_argument("--token", default=None, help="Override auth token")
+    syn_p.add_argument("--json", action="store_true", help="Output raw JSON")
+
+    # insights
+    ins_p = ksub.add_parser("insights", help="Show latest cross-session repository insights and pain points")
+    ins_p.add_argument("--repo", default=None, help="Repository in owner/name format (defaults to cwd repo)")
+    ins_p.add_argument("--server", default=None, help="Override Unpack server URL")
+    ins_p.add_argument("--token", default=None, help="Override auth token")
+    ins_p.add_argument("--json", action="store_true", help="Output raw JSON")
+
 
 def dispatch_kiro_command(args: argparse.Namespace) -> int:
     cmd = args.kiro_command
@@ -356,6 +707,8 @@ def dispatch_kiro_command(args: argparse.Namespace) -> int:
         return _cmd_inspect(args)
     if cmd == "sync":
         return _cmd_sync(args)
+    if cmd == "refresh":
+        return _cmd_refresh(args)
     if cmd == "watch":
         return _cmd_watch(args)
     if cmd == "install":
@@ -366,4 +719,10 @@ def dispatch_kiro_command(args: argparse.Namespace) -> int:
         return _cmd_status(args)
     if cmd == "suggestions":
         return _cmd_suggestions(args)
+    if cmd == "reanalyze":
+        return _cmd_reanalyze(args)
+    if cmd == "synthesize":
+        return _cmd_synthesize(args)
+    if cmd == "insights":
+        return _cmd_insights(args)
     return 1

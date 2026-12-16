@@ -181,7 +181,7 @@ def cli_payload(origin: Origin, session_file: Path) -> dict:
 @pytest.fixture
 def mock_llm(monkeypatch):
     monkeypatch.setattr(settings, "REASONING_ENABLED", True)
-    monkeypatch.setattr(settings, "GEMINI_BACKEND", "mock")
+    monkeypatch.setattr(settings, "LLM_BACKEND", "mock")
     monkeypatch.setattr(llm_client, "_mock_client", None)
     set_llm_client(None)
     yield
@@ -383,7 +383,7 @@ async def test_quota_exhausted_still_renders_a_complete_analysis(client, tmp_dat
         set_llm_client(None)
     schema = json.loads((REPO_ROOT / "contract" / "schema" / "analysis_response.json").read_text(encoding="utf-8"))
     jsonschema.validate(instance=body, schema=schema)
-    models = 1 + len([m for m in settings.GEMINI_MODEL_FALLBACK.split(",") if m.strip()])
+    models = 1 + len([m for m in settings.LLM_MODEL_FALLBACK.split(",") if m.strip()])
     assert Quota.calls == models  # the reasons call tried each model once; the flow and decision calls never went out
     assert body["analysis"]["status"] == "done" and body["banner"]["kind"] == "reasons_unavailable" and "quota" in body["banner"]["message"]
     assert body["flow"]["llm"] is None and body["flow"]["deterministic"]["order"]

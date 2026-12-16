@@ -38,7 +38,7 @@ os.environ["DATA_DIR"] = f"/tmp/unpack-test-data-{_WORKER}"
 # per-test DATA_DIR monkeypatch, so their graph cache writes never reach the test that reads it.
 os.environ["ANALYSIS_PROCESSES"] = "0"
 # No waiting between LLM retries in tests.
-os.environ["GEMINI_RETRY_BACKOFF_S"] = "0"
+os.environ["LLM_RETRY_BACKOFF_S"] = "0"
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402
