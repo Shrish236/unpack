@@ -145,8 +145,22 @@ def _build_turn_prompt(
     return _TURN_SYSTEM_PROMPT, "\n".join(parts)
 
 
+_BENIGN_SINGLE_MISS_CMDS = frozenset({
+    "cmd:grep",
+    "cmd:rg",
+    "cmd:egrep",
+    "cmd:fgrep",
+    "cmd:find",
+    "cmd:fd",
+    "cmd:ls",
+    "cmd:stat",
+    "cmd:test",
+    "cmd:which",
+})
+
+
 def deterministic_turn_findings(turn: KiroParsedTurn, tier0: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build zero-LLM Tier 0 findings straight from verified Kiro events."""
+    """Build zero-LLM Tier 0 findings straight from verified Kiro events (filtering routine 1-off noise)."""
     out: list[dict[str, Any]] = []
     credits = float(turn.credits or 0.0)
     dur_ms = int(turn.duration_ms or 0)
@@ -190,8 +204,18 @@ def deterministic_turn_findings(turn: KiroParsedTurn, tier0: dict[str, Any]) -> 
             continue
         ekey = str(ent["canonical_key"])
         ekind = str(ent["kind"])
+        fail_n = int(ent.get("failure_count") or 1)
+        recovered = bool(ent.get("recovered"))
         detail = str(ent.get("detail") or ekey)
-        is_loop = any(ekey.split(":", 1)[-1] in rl.get("target", "").lower() for rl in tier0.get("retry_loops", []))
+        is_loop = fail_n >= 2 or any(
+            ekey.split(":", 1)[-1] in rl.get("target", "").lower() for rl in tier0.get("retry_loops", [])
+        )
+        # Filter routine 1-off search misses (e.g. grep exit 1) and single red->green TDD runs
+        if not is_loop and ekey in _BENIGN_SINGLE_MISS_CMDS:
+            continue
+        if not is_loop and ekind == "test" and recovered:
+            continue
+
         ftype = "retry_loop" if is_loop else ("provider_error" if ekind == "provider" else "tool_error")
         out.append({
             "kind": "friction",

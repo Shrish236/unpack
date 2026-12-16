@@ -268,3 +268,45 @@ def test_parse_live_kiro_3_10_3_record_shapes():
     tier0 = extract_tier0_signals(turn)
     assert tier0["failed_tool_calls"] == 1
     assert tier0["should_run_llm"] is True
+
+
+def test_context_telemetry_and_friction_noise_filter():
+    """Verify contextUsage/compaction/spike telemetry and benign 1-off tool noise suppression."""
+    from server.app.pipeline.turn_analysis import deterministic_turn_findings
+
+    lines = [
+        {"id": "u1", "timestamp": "2026-12-16T10:00:00Z", "payload": {"type": "user", "content": "Fix parser"}},
+        {"id": "ts1", "timestamp": "2026-12-16T10:00:01Z", "payload": {"type": "turn_start", "executionId": "e1"}},
+        {
+            "id": "ctx1",
+            "timestamp": "2026-12-16T10:00:02Z",
+            "payload": {"type": "session_metadata", "key": "contextUsage", "value": {"usagePercentage": 72.5}, "executionId": "e1"},
+        },
+        {
+            "id": "sum1",
+            "timestamp": "2026-12-16T10:00:03Z",
+            "payload": {"type": "assistant", "operationType": "Summary", "content": "Compacted older messages", "executionId": "e1"},
+        },
+        # Benign single grep miss (exit code 1)
+        {"id": "c1", "timestamp": "2026-12-16T10:00:04Z", "payload": {"type": "tool_call", "toolCallId": "tc1", "toolName": "execute_bash", "args": {"command": "grep foo bar.py"}, "executionId": "e1"}},
+        {"id": "r1", "timestamp": "2026-12-16T10:00:05Z", "payload": {"type": "tool_result", "toolCallId": "tc1", "content": "", "exitCode": 1, "executionId": "e1"}},
+        # Normal TDD: pytest fails once, then passes in same turn (recovered)
+        {"id": "c2", "timestamp": "2026-12-16T10:00:06Z", "payload": {"type": "tool_call", "toolCallId": "tc2", "toolName": "execute_bash", "args": {"command": "pytest tests/test_a.py"}, "executionId": "e1"}},
+        {"id": "r2", "timestamp": "2026-12-16T10:00:07Z", "payload": {"type": "tool_result", "toolCallId": "tc2", "content": "1 failed", "exitCode": 1, "executionId": "e1"}},
+        {"id": "c3", "timestamp": "2026-12-16T10:00:08Z", "payload": {"type": "tool_call", "toolCallId": "tc3", "toolName": "execute_bash", "args": {"command": "pytest tests/test_a.py"}, "executionId": "e1"}},
+        {"id": "r3", "timestamp": "2026-12-16T10:00:09Z", "payload": {"type": "tool_result", "toolCallId": "tc3", "content": "1 passed", "exitCode": 0, "executionId": "e1"}},
+        {"id": "te1", "timestamp": "2026-12-16T10:00:10Z", "payload": {"type": "turn_end", "stopReason": "end_turn", "executionId": "e1"}},
+    ]
+    parsed = parse_kiro_session(session_meta={"id": "sess_ctx"}, lines=lines)
+    turn = parsed.turns[0]
+    assert turn.context_usage_pct == pytest.approx(72.5)
+
+    tier0 = extract_tier0_signals(turn, prev_context_usage_pct=45.0)
+    flag_names = {f["flag"] for f in tier0["flags"]}
+    assert {"context_high", "context_compacted", "context_spike"} <= flag_names
+    assert tier0["context_delta_pct"] == pytest.approx(27.5)
+    assert "context_pressure" in tier0["llm_reasons"]
+
+    # Both the 1-off grep miss and the recovered TDD pytest failure should be filtered out of Tier 0 friction findings!
+    det = deterministic_turn_findings(turn, tier0)
+    assert det == []

@@ -163,9 +163,12 @@ async def refresh_repo_suggestions(db: AsyncSession, repo_id: int) -> int:
         total_ms = sum(ms for _, ms in seen_turns.values())
         return len(sessions), len(members), total_credits, total_ms
 
-    # Friction suggestions
+    # Friction suggestions: require repetition (>= 2 occurrences/sessions) or a retry_loop/provider_error
     for entity_key, members in friction_groups.items():
         sess_n, occ_n, tot_credits, tot_ms = _cost_totals(members)
+        is_severe = any(f.type in ("retry_loop", "provider_error") for f, _, _ in members)
+        if occ_n < 2 and sess_n < 2 and not is_severe:
+            continue
         stmt = Counter(f.statement for f, _, _ in members).most_common(1)[0][0]
         candidates.append({
             "fingerprint": _fingerprint("friction", entity_key),

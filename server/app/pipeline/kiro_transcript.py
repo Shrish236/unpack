@@ -255,6 +255,8 @@ class KiroEntity:
     canonical_key: str
     detail: str = ""
     failed: bool = False
+    failure_count: int = 0
+    recovered: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -262,6 +264,8 @@ class KiroEntity:
             "canonical_key": self.canonical_key,
             "detail": self.detail,
             "failed": self.failed,
+            "failure_count": self.failure_count,
+            "recovered": self.recovered,
         }
 
 
@@ -287,6 +291,7 @@ class KiroParsedTurn:
     display_errors: list[dict[str, Any]] = field(default_factory=list)
     credits: float | None = None
     duration_ms: int | None = None
+    context_usage_pct: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
     request_ids: list[str] = field(default_factory=list)
@@ -351,6 +356,7 @@ class KiroParsedTurn:
             "display_errors": list(self.display_errors),
             "credits": self.credits,
             "duration_ms": self.duration_ms,
+            "context_usage_pct": self.context_usage_pct,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "request_ids": list(self.request_ids),
@@ -718,7 +724,14 @@ def parse_kiro_session(
             })
         elif rec_type == "session_metadata":
             key = str(payload.get("key") or "")
-            if key == "displayError" or "displayError" in payload:
+            if key == "contextUsage":
+                val = payload.get("value")
+                pct = val.get("usagePercentage") if isinstance(val, dict) else val
+                if isinstance(pct, (int, float)):
+                    pct_f = round(float(pct), 2)
+                    if turn.context_usage_pct is None or pct_f > turn.context_usage_pct:
+                        turn.context_usage_pct = pct_f
+            elif key == "displayError" or "displayError" in payload:
                 val = payload.get("value") if key == "displayError" else payload.get("displayError")
                 if isinstance(val, dict):
                     turn.display_errors.append({
@@ -890,8 +903,9 @@ def extract_tier0_signals(
     turn: KiroParsedTurn,
     *,
     available_skills: list[str] | None = None,
+    prev_context_usage_pct: float | None = None,
 ) -> dict[str, Any]:
-    """Compute zero-LLM deterministic signals, entity keys, and Tier 1 gating for one turn."""
+    """Compute zero-LLM deterministic signals, entity keys, context telemetry, and Tier 1 gating."""
     tool_stats: dict[str, dict[str, int]] = {}
     edited_files: list[str] = []
     shell_commands: list[str] = []
@@ -902,17 +916,33 @@ def extract_tier0_signals(
     def _add_entity(kind: str, key: str, detail: str = "", failed: bool = False) -> None:
         k = (kind, key)
         if k not in entities:
-            entities[k] = KiroEntity(kind=kind, canonical_key=key, detail=detail[:200], failed=failed)
-        elif failed:
-            entities[k].failed = True
-            if detail and not entities[k].detail:
-                entities[k].detail = detail[:200]
+            entities[k] = KiroEntity(
+                kind=kind,
+                canonical_key=key,
+                detail=detail[:200],
+                failed=failed,
+                failure_count=1 if failed else 0,
+                recovered=False,
+            )
+        else:
+            ent = entities[k]
+            if failed:
+                ent.failed = True
+                ent.failure_count += 1
+                ent.recovered = False
+                if detail and not ent.detail:
+                    ent.detail = detail[:200]
+            elif ent.failed:
+                # A subsequent call on the exact same entity succeeded in the same turn (e.g. red -> green TDD).
+                ent.recovered = True
 
     all_calls = list(turn.tool_calls)
     for sub in turn.subagents:
         all_calls.extend(sub.tool_calls)
 
+    total_tool_output_chars = 0
     for tc in all_calls:
+        total_tool_output_chars += len(tc.output_preview or "")
         row = tool_stats.setdefault(tc.tool_name or "unknown", {"calls": 0, "errors": 0})
         row["calls"] += 1
         if tc.is_error:
@@ -944,9 +974,10 @@ def extract_tier0_signals(
                 rest = test_m.group(2).strip().split()
                 target = next((tok for tok in rest if not tok.startswith("-")), runner)
                 _add_entity("test", f"test:{target}", detail=tc.command, failed=tc.is_error)
-            elif tc.is_error:
+            else:
                 binary = tc.command.strip().split()[0].lower() if tc.command.strip() else "shell"
-                _add_entity("command", f"cmd:{binary}", detail=tc.command, failed=True)
+                if tc.is_error or ("command", f"cmd:{binary}") in entities:
+                    _add_entity("command", f"cmd:{binary}", detail=tc.command, failed=tc.is_error)
 
         blob = f"{tc.command or ''} {tc.output_preview} {json.dumps(tc.arguments, default=str)}"
         for host in _extract_hosts(blob):
@@ -967,6 +998,17 @@ def extract_tier0_signals(
         _add_entity("provider", f"provider:{err_type}", detail=str(err.get("message") or ""), failed=True)
 
     failed_calls = sum(1 for tc in all_calls if tc.is_error)
+    compaction_count = len(turn.compaction_summaries)
+    context_delta: float | None = None
+    if turn.context_usage_pct is not None and prev_context_usage_pct is not None:
+        context_delta = round(turn.context_usage_pct - prev_context_usage_pct, 2)
+
+    if turn.context_usage_pct is not None and turn.context_usage_pct >= 65.0:
+        flags.append({"flag": "context_high", "detail": f"Context window at {turn.context_usage_pct:.1f}%"})
+    if compaction_count > 0:
+        flags.append({"flag": "context_compacted", "detail": f"{compaction_count} compaction(s) in turn"})
+    if context_delta is not None and context_delta >= 20.0:
+        flags.append({"flag": "context_spike", "detail": f"Context jumped +{context_delta:.1f}% in one turn"})
     if turn.cancelled:
         flags.append({"flag": "cancelled_turn", "detail": turn.stop_reason})
     if turn.checkpoint_reverted:
@@ -993,7 +1035,7 @@ def extract_tier0_signals(
             seen_flags.add(fk)
             unique_flags.append(fl)
 
-    # Tier 1 gating: only spend a headless Kiro credit when the turn did durable work or hit a signal.
+    # Tier 1 gating: run when the turn did durable work, hit a signal, or experienced context pressure.
     llm_reasons: list[str] = []
     if edited_files:
         llm_reasons.append("code_edited")
@@ -1007,6 +1049,8 @@ def extract_tier0_signals(
         llm_reasons.append("friction_signal")
     if any(f["flag"] == "correction_heuristic" for f in unique_flags):
         llm_reasons.append("correction_prompt")
+    if any(f["flag"] in ("context_high", "context_compacted", "context_spike") for f in unique_flags):
+        llm_reasons.append("context_pressure")
     if available_skills and len(all_calls) > 0:
         llm_reasons.append("skills_available_check")
 
@@ -1021,6 +1065,10 @@ def extract_tier0_signals(
         "flags": unique_flags,
         "credits": turn.credits,
         "duration_ms": turn.duration_ms,
+        "context_usage_pct": turn.context_usage_pct,
+        "context_delta_pct": context_delta,
+        "compaction_count": compaction_count,
+        "total_tool_output_chars": total_tool_output_chars,
         "should_run_llm": bool(llm_reasons),
         "llm_reasons": llm_reasons,
     }
