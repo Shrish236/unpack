@@ -12,6 +12,7 @@ import {
   useKiroRepos,
   useKiroSessionDetail,
   useKiroSuggestionStatus,
+  useRefreshKiroRepo,
   useSynthesizeKiroRepo,
 } from "../queries";
 import { DataGate, Kpi, PageHead, Panel, Seg } from "../ui";
@@ -292,6 +293,7 @@ function RepoView({
 
   const statusMutation = useKiroSuggestionStatus(detail.repo.owner, detail.repo.name);
   const synthesizeMutation = useSynthesizeKiroRepo(detail.repo.owner, detail.repo.name);
+  const refreshMutation = useRefreshKiroRepo(detail.repo.owner, detail.repo.name);
 
   useEffect(() => {
     setSelectedSessionId(detail.sessions[0]?.id ?? null);
@@ -339,6 +341,20 @@ function RepoView({
                 {model}: {count}t
               </span>
             ))}
+            <button
+              type="button"
+              className="btn sm"
+              disabled={refreshMutation.isPending}
+              title="Re-parse stored transcripts and re-queue Tier 1 turn analysis + Tier 2 synthesis from scratch"
+              onClick={() => refreshMutation.mutate()}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              {refreshMutation.isPending
+                ? "Refreshing…"
+                : refreshMutation.isSuccess
+                  ? `Queued ${refreshMutation.data.turns_queued}t`
+                  : "Refresh analysis"}
+            </button>
             <button
               type="button"
               className="btn sm primary"

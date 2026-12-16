@@ -93,6 +93,7 @@ flowchart LR
 | `unpack kiro synthesize [--repo owner/name] [--window 30]` | Run **one** headless cross-session synthesis pass across up to 30 sessions of a repository. |
 | `unpack kiro insights [--repo owner/name] [--json]` | Show the latest cross-session executive summary, ranked pain points, and context health report. |
 | `unpack kiro suggestions [--repo owner/name] [--all] [--json]` | Print per-repo usage stats and prioritized steering/skill/friction suggestions with ready-to-copy drafts. |
+| `unpack kiro refresh [--repo owner/name] [--server-only] [--hard]` | Reset Kiro sessions, local cursor, stale findings/open suggestions, and re-run all sessions & analysis (Tier 0 → Tier 1 → Tier 2) from scratch without uninstalling/reinstalling. |
 
 ### Local Kiro API endpoints
 
@@ -103,6 +104,7 @@ flowchart LR
 | `GET /api/local/kiro/repos/{owner}/{name}` | Usage KPIs, tool failure breakdown, steering loaded counts, latest `RepoInsight`, recent sessions, and prioritized suggestions. |
 | `GET /api/local/kiro/sessions/{id_or_external_id}` | Turn-by-turn breakdown with prompts, `context_usage_pct`, `context_assessment`, steering loaded, tool calls, flags, and verified findings. |
 | `POST /api/local/kiro/reanalyze` | Re-enqueue captured turns sequentially for context-aware analysis. |
+| `POST /api/local/kiro/refresh` | Reset Kiro analysis state from scratch (re-parse stored transcripts + re-analyze, or purge sessions for a fresh CLI re-sync). |
 | `POST /api/local/kiro/repos/{owner}/{name}/synthesize` | Run (or queue) a single cross-session Tier 2 synthesis pass over the repository's sessions. |
 | `GET /api/local/kiro/repos/{owner}/{name}/insights` | List synthesized cross-session insights for a repository. |
 | `POST /api/local/kiro/suggestions/{id}/status` | Mark a suggestion as `accepted`, `dismissed`, or `open`. |
@@ -152,6 +154,22 @@ Make sure `kiro-cli` is signed in (`kiro-cli whoami`), then install the read-onl
   .venv/bin/unpack kiro insights      # executive summary, ranked pain points, context health
   .venv/bin/unpack kiro suggestions   # copyable .kiro/steering/*.md and .kiro/skills/*/SKILL.md drafts
   ```
+
+### Upgrading & Refreshing an Existing Install (No Reinstall Needed)
+
+If you pulled new changes or a previous analysis run failed/degraded, you do **not** need to uninstall or wipe Postgres:
+
+```bash
+git pull
+.venv/bin/unpack server setup --harness kiro   # updates .env defaults, runs new DB migrations, rebuilds web/dist
+.venv/bin/unpack server up                     # starts API + worker
+
+# In a second terminal: wipes stale Kiro sessions/open suggestions, resets local cursor,
+# re-syncs ~/.kiro/sessions/v3/ from Turn 1, and queues Tier 1 + Tier 2 analysis
+.venv/bin/unpack kiro refresh
+```
+
+Use `unpack kiro refresh --server-only` (or the **Refresh analysis** button in `#/kiro`) to re-parse and re-analyze already-ingested transcripts on the server without re-uploading from `~/.kiro`. Pass `--repo owner/name` to refresh a single repository.
 
 ### Option B: Push-Based PR Analysis & Governance Dashboards
 

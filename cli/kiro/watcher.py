@@ -175,6 +175,29 @@ class StateStore:
     def save(self, data: dict[str, Any]) -> None:
         _atomic_write_text(self.path, json.dumps(data, indent=2, sort_keys=True) + "\n", mode=0o600)
 
+    def reset(self, repo_full_name: str | None = None) -> int:
+        """Clear saved session cursors (all sessions, or only those matching `owner/name`)."""
+        state = self.load()
+        sessions = state.get("sessions")
+        if not isinstance(sessions, dict) or not sessions:
+            return 0
+        if not repo_full_name:
+            cleared = len(sessions)
+            state["sessions"] = {}
+            self.save(state)
+            return cleared
+        target = repo_full_name.strip().lower()
+        remaining = {
+            sid: entry
+            for sid, entry in sessions.items()
+            if not (isinstance(entry, dict) and str(entry.get("repo") or "").strip().lower() == target)
+        }
+        cleared = len(sessions) - len(remaining)
+        if cleared:
+            state["sessions"] = remaining
+            self.save(state)
+        return cleared
+
 
 class SpoolStore:
     """Disk-backed offline queue (`~/.local/state/unpack/spool/`) for failed turn uploads."""
@@ -195,6 +218,17 @@ class SpoolStore:
         if not self.dir.is_dir():
             return []
         return sorted(p for p in self.dir.glob("*.json.gz") if p.is_file())
+
+    def clear(self) -> int:
+        """Delete all pending spooled turn payloads and return count removed."""
+        removed = 0
+        for path in self.pending_files():
+            try:
+                path.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                pass
+        return removed
 
     def drain(
         self,
@@ -385,6 +419,7 @@ class SyncReport:
     spool_drained: int = 0
     spool_remaining: int = 0
     legacy_v2_count: int = 0
+    repos_synced: list[str] = field(default_factory=list)
     dry_run_payloads: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -392,6 +427,7 @@ def sync_once(
     cfg: KiroWatcherConfig,
     *,
     dry_run: bool = False,
+    repo_filter: str | None = None,
     sender: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> SyncReport:
     """Scan `~/.kiro/sessions/`, extract newly finished turns, scrub locally, and deliver."""
@@ -401,6 +437,7 @@ def sync_once(
     spool_store = SpoolStore(cfg.state_dir)
     state = state_store.load()
     sessions_state: dict[str, Any] = state.setdefault("sessions", {})
+    normalized_filter = repo_filter.strip().lower() if repo_filter else None
 
     def _default_sender(payload: dict[str, Any]) -> dict[str, Any]:
         return send_turn_payload(
@@ -421,6 +458,7 @@ def sync_once(
     sessions, legacy_v2 = discover_v3_sessions(kiro_dir)
     report.legacy_v2_count = legacy_v2
     state_dirty = False
+    repos_seen: list[str] = []
 
     for sess in sessions:
         report.sessions_scanned += 1
@@ -432,6 +470,10 @@ def sync_once(
         repo_root, repo_ref = resolve_repo_for_workspace(ws_paths)
         if repo_root is None or repo_ref is None:
             report.sessions_skipped_non_git += 1
+            continue
+
+        repo_full = f"{repo_ref['owner']}/{repo_ref['name']}"
+        if normalized_filter and repo_full.lower() != normalized_filter:
             continue
 
         yml_mode = read_unpack_yml_mode(repo_root)
@@ -460,6 +502,7 @@ def sync_once(
         )
 
         # Deliver each completed turn; cursor advances strictly after send OR safe spool write.
+        sent_any = False
         for i, chunk in enumerate(extracted.turn_chunks):
             payload = build_turn_ingest_payload(
                 session=sess,
@@ -474,22 +517,27 @@ def sync_once(
             if dry_run:
                 report.dry_run_payloads.append(payload)
                 report.turns_sent += 1
+                sent_any = True
                 continue
 
             try:
                 tx(payload)
                 report.turns_sent += 1
+                sent_any = True
             except (IngestError, OSError, RuntimeError):
                 spool_store.enqueue(sess.session_id, chunk["turn_index"], payload)
                 report.turns_spooled += 1
                 report.spool_remaining = len(spool_store.pending_files())
+
+        if sent_any and repo_full not in repos_seen:
+            repos_seen.append(repo_full)
 
         if not dry_run:
             sessions_state[sess.session_id] = {
                 "byte_offset": extracted.new_byte_offset,
                 "next_turn_index": extracted.next_turn_index,
                 "snapshot_sent": True,
-                "repo": f"{repo_ref['owner']}/{repo_ref['name']}",
+                "repo": repo_full,
                 "updated_at": datetime.now(UTC).isoformat(),
             }
             state_dirty = True
@@ -497,6 +545,7 @@ def sync_once(
     if state_dirty and not dry_run:
         state_store.save(state)
 
+    report.repos_synced = repos_seen
     return report
 
 

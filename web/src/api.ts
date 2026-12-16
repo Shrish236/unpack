@@ -513,3 +513,22 @@ export const synthesizeKiroRepo = (owner: string, name: string, windowSessions =
     `/api/local/kiro/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/synthesize`,
     { method: "POST", body: { window_sessions: windowSessions, run_inline: true } },
   );
+export const refreshKiroRepo = (owner: string, name: string) =>
+  request<{
+    mode: string;
+    turns_reparsed: number;
+    turns_queued: number;
+    suggestions_cleared: number;
+    insights_cleared: number;
+    synthesis_jobs_queued: number;
+  }>("/api/local/kiro/refresh", {
+    method: "POST",
+    body: {
+      owner,
+      name,
+      purge_sessions: false,
+      reparse_transcripts: true,
+      reset_suggestions: true,
+      include_synthesis: true,
+    },
+  });

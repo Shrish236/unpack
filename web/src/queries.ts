@@ -12,6 +12,7 @@ import {
   fetchRepos,
   fetchTeam,
   fetchTeams,
+  refreshKiroRepo,
   synthesizeKiroRepo,
   updateKiroSuggestionStatus,
   type GovernanceState,
@@ -75,6 +76,17 @@ export function useSynthesizeKiroRepo(owner: string, name: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (windowSessions: number = 30) => synthesizeKiroRepo(owner, name, windowSessions),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["kiro-repo", owner, name] });
+      void queryClient.invalidateQueries({ queryKey: ["kiro-repos"] });
+    },
+  });
+}
+
+export function useRefreshKiroRepo(owner: string, name: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => refreshKiroRepo(owner, name),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["kiro-repo", owner, name] });
       void queryClient.invalidateQueries({ queryKey: ["kiro-repos"] });
