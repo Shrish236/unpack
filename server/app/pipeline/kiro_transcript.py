@@ -20,6 +20,34 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
 
+
+def sanitize_pg_text(text: str) -> str:
+    """Strip NUL bytes (`\\x00`) and lone UTF-16 surrogates that PostgreSQL TEXT/JSONB reject."""
+    if "\x00" in text:
+        text = text.replace("\x00", "")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = text.encode("utf-8", errors="replace").decode("utf-8")
+    return text
+
+
+def sanitize_for_pg(value: Any) -> Any:
+    """Recursively sanitize strings inside JSON-like structures for PostgreSQL TEXT/JSONB storage."""
+    if isinstance(value, str):
+        return sanitize_pg_text(value)
+    if isinstance(value, list):
+        return [sanitize_for_pg(item) for item in value]
+    if isinstance(value, tuple):
+        return [sanitize_for_pg(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            (sanitize_pg_text(k) if isinstance(k, str) else k): sanitize_for_pg(v)
+            for k, v in value.items()
+        }
+    return value
+
+
 EDIT_TOOL_NAMES = frozenset({
     "str_replace",
     "write_file",
@@ -507,6 +535,7 @@ def _parse_subagent_lines(sub_id: str, lines: list[str | dict[str, Any]]) -> Kir
             continue
         if not isinstance(raw, dict):
             continue
+        raw = sanitize_for_pg(raw)
         dkey = record_dedupe_key(raw, raw_line)
         if dkey in seen:
             continue
@@ -806,6 +835,7 @@ def parse_kiro_session(
         if not isinstance(raw, dict):
             parsed.malformed_lines += 1
             continue
+        raw = sanitize_for_pg(raw)
 
         dkey = record_dedupe_key(raw, raw_line)
         if dkey in seen_records:

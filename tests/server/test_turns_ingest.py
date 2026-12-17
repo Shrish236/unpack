@@ -148,3 +148,47 @@ async def test_ingest_turn_requires_token_on_non_local_server(client, monkeypatc
         },
     )
     assert resp_ok.status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_ingest_turn_strips_nul_bytes_and_refresh_all_repos_succeeds(client, monkeypatch):
+    monkeypatch.setattr(settings, "DEV_VIEWER_LOGIN", "local-dev")
+
+    payload = _sample_turn_payload(owner="acme", name="java-tools", session_id="sess_nul_01", turn_index=1)
+    # Inject a literal NUL escape (\u0000) inside a JSONL line (as real bash output of binary files produces)
+    # and an actual \x00 in the session title.
+    payload["session"]["title"] = "Check java\x00 download"
+    injected_lines = []
+    for ln in payload["lines"]:
+        obj = json.loads(ln)
+        if obj.get("type") == "tool_result" or (
+            isinstance(obj.get("payload"), dict) and obj["payload"].get("type") == "tool_result"
+        ):
+            target = obj["payload"] if isinstance(obj.get("payload"), dict) else obj
+            target["output"] = "bin\x00output\x00done"
+        injected_lines.append(json.dumps(obj))
+    payload["lines"] = injected_lines
+
+    resp = await client.post(
+        "/v1/ingest/turn",
+        content=gzip.compress(json.dumps(payload).encode("utf-8")),
+        headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+    )
+    assert resp.status_code == 202
+    turn_id = resp.json()["turn_id"]
+
+    async with session_scope() as db:
+        turn = await db.get(Turn, turn_id)
+        assert turn is not None
+        assert "\x00" not in json.dumps(turn.parsed)
+        assert "\x00" not in json.dumps(turn.tier0_signals)
+
+    # All-repo refresh (reparse + purge) both succeed without 500
+    ref_reparse = await client.post("/api/local/kiro/refresh", json={"purge_sessions": False})
+    assert ref_reparse.status_code == 200
+    assert ref_reparse.json()["turns_reparsed"] == 1
+
+    ref_purge = await client.post("/api/local/kiro/refresh", json={"purge_sessions": True})
+    assert ref_purge.status_code == 200
+    assert ref_purge.json()["sessions_cleared"] == 1
+

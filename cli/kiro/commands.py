@@ -537,7 +537,14 @@ def _cmd_refresh(args: argparse.Namespace) -> int:
     except urllib.error.HTTPError as exc:
         # If --repo was never ingested yet, still reset local cursors and sync fresh.
         if exc.code != 404:
-            print(f"Could not reset server state at {cfg.server_url}: HTTP {exc.code}", file=sys.stderr)
+            detail = ""
+            try:
+                raw_err = exc.read().decode("utf-8", errors="replace").strip()
+                if raw_err:
+                    detail = f" ({raw_err[:240]})"
+            except OSError:
+                pass
+            print(f"Could not reset server state at {cfg.server_url}: HTTP {exc.code}{detail}", file=sys.stderr)
             return 1
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         print(f"Could not reach Unpack server at {cfg.server_url}: {exc}", file=sys.stderr)

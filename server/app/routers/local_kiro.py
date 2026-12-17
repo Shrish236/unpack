@@ -17,7 +17,7 @@ from ..db import get_db
 from ..deps import bearer, viewer
 from ..errors import ApiError
 from ..models import AgentSession, Job, Repo, RepoInsight, RepoSuggestion, Turn, TurnFinding
-from ..pipeline.kiro_transcript import extract_tier0_signals, parse_kiro_session
+from ..pipeline.kiro_transcript import extract_tier0_signals, parse_kiro_session, sanitize_for_pg
 from ..pipeline.repo_synthesis import serialize_repo_insight, synthesize_repo_in_session
 from ..storage.transcripts import TranscriptStore
 from .turns_ingest import _is_local_mode
@@ -613,28 +613,46 @@ async def refresh_kiro_analysis(
             "synthesis_jobs_queued": 0,
         }
 
-    # Cancel stale queued/failed Kiro jobs for the affected turns/repos so refresh starts clean.
-    affected_turn_ids = {
-        int(tid)
-        for tid in (await db.execute(select(Turn.id).where(Turn.repo_id.in_(repo_ids_list)))).scalars().all()
-    }
-    stale_jobs = list(
-        (
+    # Cancel stale queued/failed Kiro jobs via bulk SQL DELETE (safe against concurrent worker claims).
+    if not (body.owner and body.name):
+        await db.execute(
+            delete(Job).where(
+                Job.type.in_(["analyze_turn", "synthesize_repo"]),
+                Job.status.in_(["queued", "failed"]),
+            )
+        )
+    else:
+        affected_turn_ids = {
+            int(tid)
+            for tid in (await db.execute(select(Turn.id).where(Turn.repo_id.in_(repo_ids_list)))).scalars().all()
+        }
+        repo_id_set = set(repo_ids_list)
+        job_rows = (
             await db.execute(
-                select(Job).where(
+                select(Job.id, Job.type, Job.payload).where(
                     Job.type.in_(["analyze_turn", "synthesize_repo"]),
                     Job.status.in_(["queued", "failed"]),
                 )
             )
-        ).scalars().all()
-    )
-    for job in stale_jobs:
-        payload = job.payload if isinstance(job.payload, dict) else {}
-        if (
-            (job.type == "analyze_turn" and int(payload.get("turn_id") or -1) in affected_turn_ids)
-            or (job.type == "synthesize_repo" and int(payload.get("repo_id") or -1) in set(repo_ids_list))
-        ):
-            await db.delete(job)
+        ).all()
+        stale_job_ids: list[int] = []
+        for job_id, job_type, payload in job_rows:
+            p = payload if isinstance(payload, dict) else {}
+            try:
+                if (
+                    (job_type == "analyze_turn" and int(p.get("turn_id") or -1) in affected_turn_ids)
+                    or (job_type == "synthesize_repo" and int(p.get("repo_id") or -1) in repo_id_set)
+                ):
+                    stale_job_ids.append(int(job_id))
+            except (TypeError, ValueError):
+                continue
+        if stale_job_ids:
+            await db.execute(
+                delete(Job).where(
+                    Job.id.in_(stale_job_ids),
+                    Job.status.in_(["queued", "failed"]),
+                )
+            )
 
     insights_del = await db.execute(delete(RepoInsight).where(RepoInsight.repo_id.in_(repo_ids_list)))
     insights_cleared = int(insights_del.rowcount or 0)
@@ -708,16 +726,18 @@ async def refresh_kiro_analysis(
                             for sk in (sess.workspace_snapshot or {}).get("skills", [])
                             if isinstance(sk, dict) and sk.get("name")
                         ]
-                        tier0 = extract_tier0_signals(
-                            parsed_turn,
-                            available_skills=avail_skills,
-                            prev_context_usage_pct=prev_ctx_by_session.get(int(t.session_id)),
+                        tier0 = sanitize_for_pg(
+                            extract_tier0_signals(
+                                parsed_turn,
+                                available_skills=avail_skills,
+                                prev_context_usage_pct=prev_ctx_by_session.get(int(t.session_id)),
+                            )
                         )
-                        t.parsed = parsed_turn.as_dict()
+                        t.parsed = sanitize_for_pg(parsed_turn.as_dict())
                         t.tier0_signals = tier0
                         t.tool_calls_count = int(tier0.get("total_tool_calls", 0))
                         t.failed_tool_calls = int(tier0.get("failed_tool_calls", 0))
-                        t.steering_loaded = list(parsed_turn.steering_loaded)
+                        t.steering_loaded = sanitize_for_pg(list(parsed_turn.steering_loaded))
                         if parsed_turn.credits is not None:
                             t.credits = parsed_turn.credits
                         if parsed_turn.duration_ms is not None:

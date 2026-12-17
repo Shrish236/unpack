@@ -22,7 +22,7 @@ from ..config import settings
 from ..db import session_scope
 from ..llm.client import LLMClient, get_llm_client, run_structured_llm
 from ..models import AgentSession, Turn, TurnFinding
-from .kiro_transcript import KiroParsedTurn, KiroSessionMeta, parse_kiro_session
+from .kiro_transcript import KiroParsedTurn, KiroSessionMeta, parse_kiro_session, sanitize_for_pg
 from .suggestions import refresh_repo_suggestions
 
 log = logging.getLogger("unpack.turn_analysis")
@@ -557,34 +557,35 @@ async def analyze_turn_in_session(
 
     # Always update context trajectory in running_state (even if this turn skipped LLM)
     _update_context_trajectory(running_state, parsed_turn, tier0)
-    sess.running_state = running_state
+    sess.running_state = sanitize_for_pg(running_state)
     tier0["rejected_llm"] = rejected_llm
-    turn.tier0_signals = tier0
+    turn.tier0_signals = sanitize_for_pg(tier0)
 
     # Replace any previous findings for this turn (idempotent re-runs)
     await db.execute(delete(TurnFinding).where(TurnFinding.turn_id == turn.id))
     for f in findings:
+        f_clean = sanitize_for_pg(f)
         db.add(
             TurnFinding(
                 repo_id=turn.repo_id,
                 session_id=turn.session_id,
                 turn_id=turn.id,
-                kind=f["kind"],
-                type=f["type"],
-                statement=f["statement"],
-                entity_key=f.get("entity_key"),
-                rule_ref=f.get("rule_ref"),
-                quote=f["quote"],
-                evidence=f.get("evidence") or {},
-                cost_credits=float(f.get("cost_credits") or 0.0),
-                cost_ms=int(f.get("cost_ms") or 0),
-                source=f.get("source") or "tier0",
+                kind=f_clean["kind"],
+                type=f_clean["type"],
+                statement=f_clean["statement"],
+                entity_key=f_clean.get("entity_key"),
+                rule_ref=f_clean.get("rule_ref"),
+                quote=f_clean["quote"],
+                evidence=f_clean.get("evidence") or {},
+                cost_credits=float(f_clean.get("cost_credits") or 0.0),
+                cost_ms=int(f_clean.get("cost_ms") or 0),
+                source=f_clean.get("source") or "tier0",
             )
         )
 
     turn.status = "done"
     turn.analysis_model = analysis_model
-    turn.analysis_error = analysis_error[:500] if analysis_error else None
+    turn.analysis_error = sanitize_for_pg(analysis_error[:500]) if analysis_error else None
     await db.flush()
 
     sug_count = await refresh_repo_suggestions(db, turn.repo_id)

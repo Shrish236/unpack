@@ -21,7 +21,7 @@ from ..deps import bearer
 from ..errors import ApiError
 from ..jobs.queue import enqueue
 from ..models import AgentSession, Repo, Turn
-from ..pipeline.kiro_transcript import extract_tier0_signals, parse_kiro_session
+from ..pipeline.kiro_transcript import extract_tier0_signals, parse_kiro_session, sanitize_for_pg
 from ..security import hash_token
 from ..storage.transcripts import TranscriptStore
 
@@ -146,6 +146,7 @@ async def ingest_turn(request: Request, db: Annotated[AsyncSession, Depends(get_
         raise ApiError(400, "invalid_payload", "body is not valid JSON") from exc
     if not isinstance(obj, dict):
         raise ApiError(400, "invalid_payload", "body must be a JSON object")
+    obj = sanitize_for_pg(obj)
     if obj.get("schema_version", 1) != 1:
         raise ApiError(422, "unsupported_schema_version", "unsupported schema_version", {"supported": [1]})
 
@@ -244,10 +245,12 @@ async def ingest_turn(request: Request, db: Annotated[AsyncSession, Depends(get_
             prev_ctx_pct = float(raw_prev)
 
     tier0 = (
-        extract_tier0_signals(
-            parsed_turn,
-            available_skills=avail_skills,
-            prev_context_usage_pct=prev_ctx_pct,
+        sanitize_for_pg(
+            extract_tier0_signals(
+                parsed_turn,
+                available_skills=avail_skills,
+                prev_context_usage_pct=prev_ctx_pct,
+            )
         )
         if parsed_turn
         else {}
@@ -262,19 +265,20 @@ async def ingest_turn(request: Request, db: Annotated[AsyncSession, Depends(get_
             payload=obj,
         )
 
+    parsed_dict = sanitize_for_pg(parsed_turn.as_dict()) if parsed_turn else {}
     turn = Turn(
         session_id=agent_sess.id,
         repo_id=repo.id,
         turn_index=data.turn_index,
-        execution_id=parsed_turn.execution_id if parsed_turn else "",
-        prompt=parsed_turn.prompt if parsed_turn else "",
-        stop_reason=parsed_turn.stop_reason if parsed_turn else "",
+        execution_id=sanitize_for_pg(parsed_turn.execution_id) if parsed_turn else "",
+        prompt=sanitize_for_pg(parsed_turn.prompt) if parsed_turn else "",
+        stop_reason=sanitize_for_pg(parsed_turn.stop_reason) if parsed_turn else "",
         credits=parsed_turn.credits if parsed_turn else None,
         duration_ms=parsed_turn.duration_ms if parsed_turn else None,
         tool_calls_count=int(tier0.get("total_tool_calls", 0)),
         failed_tool_calls=int(tier0.get("failed_tool_calls", 0)),
-        steering_loaded=list(parsed_turn.steering_loaded) if parsed_turn else [],
-        parsed=parsed_turn.as_dict() if parsed_turn else {},
+        steering_loaded=sanitize_for_pg(list(parsed_turn.steering_loaded)) if parsed_turn else [],
+        parsed=parsed_dict,
         tier0_signals=tier0,
         transcript_uri=transcript_uri,
         status="queued",
