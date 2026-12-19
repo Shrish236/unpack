@@ -80,8 +80,10 @@ def build_analyzer_agent_spec(scope: MCPScope, *, python_bin: str | None = None)
     """Build a harness-neutral read-only analyzer agent spec scoped to `scope`."""
     py = python_bin or sys.executable
     db_url = scope.database_url or settings.DATABASE_URL
+    repo_root = str(Path(__file__).resolve().parents[3])
     env: dict[str, str] = {
         "DATABASE_URL": db_url,
+        "PYTHONPATH": repo_root,
         "UNPACK_MCP_REPO_ID": str(scope.repo_id),
         "UNPACK_MCP_MAX_CALLS": str(max(1, int(scope.max_calls))),
     }

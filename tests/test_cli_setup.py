@@ -31,7 +31,7 @@ def test_build_and_write_server_env_kiro_and_gemini(tmp_path: Path):
     env_path = tmp_path / ".env"
     kiro_vals = build_server_env(harness="kiro", postgres_port=5433)
     assert kiro_vals["LLM_BACKEND"] == "kiro"
-    assert kiro_vals["LLM_MODEL"] == "claude-haiku-5.5"
+    assert kiro_vals["LLM_MODEL"] == "claude-haiku-4.5"
     assert kiro_vals["LLM_EFFORT"] == "low"
     assert kiro_vals["LLM_API_KEY"] == ""
     assert kiro_vals["POSTGRES_PORT"] == "5433"
@@ -41,7 +41,7 @@ def test_build_and_write_server_env_kiro_and_gemini(tmp_path: Path):
 
     write_env_file(env_path, kiro_vals)
     parsed = parse_env_file(env_path)
-    assert parsed["LLM_MODEL"] == "claude-haiku-5.5"
+    assert parsed["LLM_MODEL"] == "claude-haiku-4.5"
     assert parsed["POSTGRES_PORT"] == "5433"
 
     # Re-running preserves valid secrets while switching harness cleanly
@@ -74,7 +74,7 @@ def test_cli_server_setup_env_only_writes_valid_env(tmp_path: Path, monkeypatch)
     parsed = parse_env_file(env_path)
     assert parsed["POSTGRES_PORT"] == "5433"
     assert parsed["LLM_BACKEND"] == "kiro"
-    assert parsed["LLM_MODEL"] == "claude-haiku-5.5"
+    assert parsed["LLM_MODEL"] == "claude-haiku-4.5"
 
 
 def test_cli_install_harness_kiro_installs_client_watcher_only(tmp_path: Path, monkeypatch):
@@ -94,10 +94,10 @@ def test_cli_install_harness_kiro_installs_client_watcher_only(tmp_path: Path, m
     assert not (tmp_path / ".env").exists()
 
 
-def test_unified_settings_defaults_to_kiro_claude_haiku_5_5(monkeypatch):
+def test_unified_settings_defaults_to_kiro_claude_haiku_4_5(monkeypatch):
     fresh = Settings(_env_file=None)
     assert fresh.LLM_BACKEND == "kiro"
-    assert fresh.LLM_MODEL == "claude-haiku-5.5"
+    assert fresh.LLM_MODEL == "claude-haiku-4.5"
     assert fresh.ANALYSIS_ENABLED is True
 
     set_llm_client(None)

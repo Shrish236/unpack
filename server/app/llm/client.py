@@ -264,7 +264,7 @@ def mark_quota_used(model: str, message: str) -> None:
 
 def model_order() -> list[str]:
     """Primary first, then each comma separated fallback, without repeats."""
-    primary = settings.LLM_MODEL.strip() or "claude-haiku-5.5"
+    primary = settings.LLM_MODEL.strip() or "claude-haiku-4.5"
     order = [primary]
     for extra in settings.LLM_MODEL_FALLBACK.split(","):
         if extra.strip() and extra.strip() not in order:

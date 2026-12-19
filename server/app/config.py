@@ -20,11 +20,11 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = ""
 
-    # Analysis & LLM settings (harness-agnostic; defaults to local Kiro CLI with claude-haiku-5.5)
+    # Analysis & LLM settings (harness-agnostic; defaults to local Kiro CLI with claude-haiku-4.5)
     ANALYSIS_ENABLED: bool = True  # automatic 3-tier session analysis
     LLM_BACKEND: str = "kiro"  # kiro | gemini | mock
     LLM_API_KEY: str = ""  # required only for API-key backends (e.g. gemini); empty for local CLI harnesses
-    LLM_MODEL: str = "claude-haiku-5.5"
+    LLM_MODEL: str = "claude-haiku-4.5"
     LLM_MODEL_FALLBACK: str = ""  # optional comma-separated fallback models, tried in order
     LLM_MODEL_REPAIR: str = ""  # optional JSON repair model (defaults to active model)
     LLM_EFFORT: str = "low"  # reasoning effort passed to harness CLIs (e.g. kiro-cli --effort)

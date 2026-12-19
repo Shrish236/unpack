@@ -26,7 +26,7 @@ SUPPORTED_HARNESSES = ("kiro", "gemini", "claude", "antigravity")
 HARNESS_SERVER_DEFAULTS: dict[str, dict[str, str]] = {
     "kiro": {
         "LLM_BACKEND": "kiro",
-        "LLM_MODEL": "claude-haiku-5.5",
+        "LLM_MODEL": "claude-haiku-4.5",
         "LLM_EFFORT": "low",
         "ANALYSIS_ENABLED": "true",
     },
@@ -44,7 +44,7 @@ HARNESS_SERVER_DEFAULTS: dict[str, dict[str, str]] = {
     },
     "claude": {
         "LLM_BACKEND": "kiro",
-        "LLM_MODEL": "claude-haiku-5.5",
+        "LLM_MODEL": "claude-haiku-4.5",
         "LLM_EFFORT": "low",
         "ANALYSIS_ENABLED": "true",
     },
@@ -419,7 +419,7 @@ def register_server_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Primary agent harness (prompts interactively if omitted)",
     )
-    setup_p.add_argument("--model", default=None, help="Override LLM_MODEL (default: claude-haiku-5.5 for kiro)")
+    setup_p.add_argument("--model", default=None, help="Override LLM_MODEL (default: claude-haiku-4.5 for kiro)")
     setup_p.add_argument("--api-key", default=None, help="LLM_API_KEY (not needed for kiro)")
     setup_p.add_argument("--effort", default=None, help="Override LLM_EFFORT (default: low for kiro)")
     setup_p.add_argument("--base-url", default=DEFAULT_SERVER_URL, help="Server base URL (default: http://localhost:8000)")

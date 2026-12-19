@@ -224,7 +224,7 @@ async def test_turn_analysis_end_to_end_verifies_quotes_and_builds_suggestions(c
         res1 = await dispatch("analyze_turn", {"turn_id": t1_id})
         assert res1["status"] == "done"
         assert res1["rejected_llm"] == 1  # hallucinated quote dropped!
-        assert res1["analysis_model"] == "claude-haiku-5.5"
+        assert res1["analysis_model"] == "claude-haiku-4.5"
 
         res3 = await dispatch("analyze_turn", {"turn_id": t3_id})
         assert res3["status"] == "done"

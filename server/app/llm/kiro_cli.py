@@ -274,9 +274,24 @@ def parse_stream_json_output(stdout: str) -> tuple[str, str | None, dict[str, An
     return res.text, res.session_id, res.run_error
 
 
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
+
+
 def extract_json_object(text: str) -> str:
     """Pull a JSON object out of markdown fences or surrounding prose if Kiro added any wrapper text."""
     stripped = _strip_ansi(text).strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        return stripped
+    # Prefer the last valid fenced JSON object block (handles prose narration before final ```json block).
+    fenced_blocks = _FENCED_JSON_RE.findall(stripped)
+    for block in reversed(fenced_blocks):
+        cand = block.strip()
+        if cand.startswith("{") and cand.endswith("}"):
+            try:
+                json.loads(cand)
+                return cand
+            except json.JSONDecodeError:
+                continue
     if stripped.startswith("```"):
         lines = stripped.splitlines()
         if len(lines) >= 2 and lines[-1].strip() == "```":
