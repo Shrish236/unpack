@@ -262,9 +262,22 @@ def mark_quota_used(model: str, message: str) -> None:
     _cooldown[model] = time.monotonic() + quota_cooldown_s(message)
 
 
-def model_order() -> list[str]:
-    """Primary first, then each comma separated fallback, without repeats."""
-    primary = settings.LLM_MODEL.strip() or "claude-haiku-4.5"
+def _tier_model_override(purpose: str | None) -> str:
+    if not purpose:
+        return ""
+    p = purpose.strip().lower()
+    if p == "kiro_turn":
+        return settings.LLM_MODEL_TURN.strip()
+    if p == "session_collate":
+        return settings.LLM_MODEL_SESSION.strip()
+    if p == "repo_synthesis":
+        return settings.LLM_MODEL_REPO.strip()
+    return ""
+
+
+def model_order(purpose: str | None = None) -> list[str]:
+    """Tier override (if set), else LLM_MODEL, then each comma-separated fallback, without repeats."""
+    primary = _tier_model_override(purpose) or settings.LLM_MODEL.strip() or "claude-haiku-4.5"
     order = [primary]
     for extra in settings.LLM_MODEL_FALLBACK.split(","):
         if extra.strip() and extra.strip() not in order:
@@ -589,7 +602,7 @@ async def run_structured_llm(
     req_hash = hashlib.sha256((system_prompt + "\n" + user_prompt).encode("utf-8")).hexdigest()[:16]
     calls: list[LLMCallRecord] = []
 
-    models_to_try = model_order()  # primary, then one or several fallbacks
+    models_to_try = model_order(purpose)  # primary (or per-tier override), then fallbacks
     pass_mcp = mcp_scope is not None and _client_supports_mcp_scope(llm)
 
     last_error: str | None = None

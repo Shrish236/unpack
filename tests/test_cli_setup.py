@@ -105,3 +105,25 @@ def test_unified_settings_defaults_to_kiro_claude_haiku_4_5(monkeypatch):
     assert isinstance(get_llm_client(), KiroCLIClient)
     monkeypatch.setattr("server.app.config.settings.LLM_BACKEND", "gemini")
     assert isinstance(get_llm_client(), GoogleGenAIClient)
+
+
+def test_env_model_switching_and_per_tier_overrides(monkeypatch):
+    from server.app.llm.client import model_order
+
+    monkeypatch.setattr("server.app.config.settings.LLM_MODEL", "claude-sonnet-4")
+    monkeypatch.setattr("server.app.config.settings.LLM_MODEL_TURN", "")
+    monkeypatch.setattr("server.app.config.settings.LLM_MODEL_SESSION", "")
+    monkeypatch.setattr("server.app.config.settings.LLM_MODEL_REPO", "")
+    monkeypatch.setattr("server.app.config.settings.LLM_MODEL_FALLBACK", "claude-haiku-4.5")
+
+    assert model_order("kiro_turn") == ["claude-sonnet-4", "claude-haiku-4.5"]
+    assert model_order("session_collate") == ["claude-sonnet-4", "claude-haiku-4.5"]
+    assert model_order("repo_synthesis") == ["claude-sonnet-4", "claude-haiku-4.5"]
+
+    # Optional per-tier override in .env
+    monkeypatch.setattr("server.app.config.settings.LLM_MODEL_TURN", "claude-haiku-4.5")
+    monkeypatch.setattr("server.app.config.settings.LLM_MODEL_REPO", "claude-opus-4")
+    assert model_order("kiro_turn") == ["claude-haiku-4.5"]
+    assert model_order("session_collate") == ["claude-sonnet-4", "claude-haiku-4.5"]
+    assert model_order("repo_synthesis") == ["claude-opus-4", "claude-haiku-4.5"]
+

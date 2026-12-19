@@ -318,8 +318,8 @@ class KiroCLIClient:
         delete_session: bool = True,
     ) -> None:
         self._binary = binary
-        self._effort = effort or settings.LLM_EFFORT
-        self._model = model if model is not None else settings.LLM_MODEL
+        self._effort = effort
+        self._model = model
         self._stage_dir = stage_dir
         self._delete_session = delete_session
 
@@ -397,10 +397,12 @@ class KiroCLIClient:
             f"{user_prompt.strip()}\n"
         )
 
-        effective_model = self._model.strip() if self._model else ""
-        # Ignore Gemini model defaults if caller passed a Gemini model name from settings
-        if not effective_model and model and not model.lower().startswith("gemini"):
-            effective_model = model
+        effective_model = (
+            self._model if self._model is not None else (model or settings.LLM_MODEL or "")
+        ).strip()
+        effective_effort = (
+            self._effort if self._effort is not None else (settings.LLM_EFFORT or "")
+        ).strip() or "low"
 
         cmd = [
             kiro_bin,
@@ -415,7 +417,7 @@ class KiroCLIClient:
             cmd.extend(["--agent", KIRO_ANALYZER_AGENT_NAME, f"--trust-tools=@{MCP_SERVER_NAME}"])
         else:
             cmd.append("--trust-tools=")
-        cmd.extend(["--effort", self._effort or "low"])
+        cmd.extend(["--effort", effective_effort])
         if effective_model:
             cmd.extend(["--model", effective_model])
 
@@ -478,6 +480,6 @@ class KiroCLIClient:
             external_run_id=session_id,
             backend="kiro",
             execution_mode="harness_cli",
-            effort=self._effort or "low",
+            effort=effective_effort,
             finish_reason="stop",
         )

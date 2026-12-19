@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     LLM_BACKEND: str = "kiro"  # kiro | gemini | mock
     LLM_API_KEY: str = ""  # required only for API-key backends (e.g. gemini); empty for local CLI harnesses
     LLM_MODEL: str = "claude-haiku-4.5"
+    LLM_MODEL_TURN: str = ""  # optional Tier 1 override (defaults to LLM_MODEL)
+    LLM_MODEL_SESSION: str = ""  # optional Tier 2 override (defaults to LLM_MODEL)
+    LLM_MODEL_REPO: str = ""  # optional Tier 3 override (defaults to LLM_MODEL)
     LLM_MODEL_FALLBACK: str = ""  # optional comma-separated fallback models, tried in order
     LLM_MODEL_REPAIR: str = ""  # optional JSON repair model (defaults to active model)
     LLM_EFFORT: str = "low"  # reasoning effort passed to harness CLIs (e.g. kiro-cli --effort)
