@@ -39,9 +39,15 @@ function fmtCredits(v: number | null | undefined): string {
 }
 
 function kindChipClass(kind: KiroSuggestionKind): string {
-  if (kind === "steering") return "chip human";
-  if (kind === "skill") return "chip agent";
+  if (kind === "steering" || kind === "repo_doc") return "chip human";
+  if (kind === "skill" || kind === "mcp_or_tool") return "chip agent";
   return "chip bad";
+}
+
+function actionLabel(action?: string): string {
+  if (action === "prune_or_scope") return "Prune / scope";
+  if (action === "create_new") return "Create new";
+  return "Edit existing";
 }
 
 function SuggestionCard({
@@ -71,21 +77,17 @@ function SuggestionCard({
       <div className="kr-sugg-top">
         <div>
           <div className="kr-meta-row">
-            <span className={kindChipClass(item.kind)}>{item.kind}</span>
+            <span className={`chip ${item.priority === "must_do" ? "bad" : "agent"}`}>
+              {item.priority === "must_do" ? "Must-do (Tier 3)" : "Recommended"}
+            </span>
+            <span className={kindChipClass(item.kind)}>{item.kind.replace("_", " ")}</span>
+            <span className="chip">{actionLabel(item.action)}</span>
             <span className={`chip ${item.status === "accepted" ? "ok" : item.status === "dismissed" ? "" : "warn"}`}>
               {item.status}
             </span>
             <span>{item.session_count} session{item.session_count === 1 ? "" : "s"}</span>
             <span>·</span>
             <span>{item.occurrence_count} hit{item.occurrence_count === 1 ? "" : "s"}</span>
-            <span>·</span>
-            <span>{fmtCredits(item.total_credits)} credits</span>
-            {item.total_duration_ms > 0 && (
-              <>
-                <span>·</span>
-                <span>{fmtDuration(item.total_duration_ms)}</span>
-              </>
-            )}
           </div>
           <h3 className="kr-sugg-title">{item.title}</h3>
           <p className="kr-sugg-stmt">{item.statement}</p>
@@ -231,6 +233,25 @@ function SessionInspector({
                     )}
                   </div>
                   {si.session_summary && <p style={{ fontSize: "var(--fs-3)", lineHeight: 1.5 }}>{si.session_summary}</p>}
+                  {(si.initial_goal || si.final_outcome_achieved) && (
+                    <div style={{ display: "grid", gap: 4 }}>
+                      {si.initial_goal && (
+                        <p className="panel-sub">
+                          <strong>Started with:</strong> {si.initial_goal}
+                        </p>
+                      )}
+                      {si.final_outcome_achieved && (
+                        <p className="panel-sub">
+                          <strong>Achieved:</strong> {si.final_outcome_achieved}
+                        </p>
+                      )}
+                      {si.goal_deviation_summary && (
+                        <p className="panel-sub">
+                          <strong>Deviation / drift:</strong> {si.goal_deviation_summary}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {si.path_assessment && (
                     <p className="panel-sub">
                       <strong>Path:</strong> {si.path_assessment}
@@ -241,16 +262,35 @@ function SessionInspector({
                       <strong>Human guidance:</strong> {si.human_guidance_summary}
                     </p>
                   )}
-                  {(si.skills_assessment?.skills_missed?.length || si.steering_assessment?.steering_ignored_or_noisy?.length) ? (
+                  {(si.skills_assessment?.skills_missed?.length ||
+                    si.steering_assessment?.steering_ignored_or_noisy?.length ||
+                    si.steering_assessment?.existing_files_to_edit?.length ||
+                    si.efficiency_audit?.unused_available_tools_or_mcps?.length ||
+                    si.efficiency_audit?.missing_tools_or_mcps?.length) ? (
                     <div className="kr-meta-row">
                       {(si.skills_assessment?.skills_missed || []).map((sk) => (
-                        <span key={sk} className="chip bad">
+                        <span key={`sk-${sk}`} className="chip bad">
                           missed skill: {sk}
                         </span>
                       ))}
                       {(si.steering_assessment?.steering_ignored_or_noisy || []).map((st) => (
-                        <span key={st} className="chip bad">
+                        <span key={`st-${st}`} className="chip bad">
                           steering issue: {st}
+                        </span>
+                      ))}
+                      {(si.steering_assessment?.existing_files_to_edit || []).map((ef) => (
+                        <span key={`ef-${ef}`} className="chip human">
+                          edit existing: {ef}
+                        </span>
+                      ))}
+                      {(si.efficiency_audit?.unused_available_tools_or_mcps || []).map((um) => (
+                        <span key={`um-${um}`} className="chip warn">
+                          unused tool/MCP: {um}
+                        </span>
+                      ))}
+                      {(si.efficiency_audit?.missing_tools_or_mcps || []).map((mm) => (
+                        <span key={`mm-${mm}`} className="chip agent">
+                          missing tool/MCP: {mm}
                         </span>
                       ))}
                     </div>
@@ -264,6 +304,22 @@ function SessionInspector({
                           </strong>{" "}
                           {ev.description}
                           {ev.resolution ? ` — ${ev.resolution}` : ""}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {(si.session_recommendations?.length ?? 0) > 0 && (
+                    <div style={{ display: "grid", gap: 6 }}>
+                      <strong style={{ fontSize: "var(--fs-2)" }}>Session-level recommendations (Tier 2 · 3x)</strong>
+                      {si.session_recommendations!.map((rec, i) => (
+                        <div key={i} className="kr-finding">
+                          <div className="kr-meta-row">
+                            <span className="chip agent">{rec.kind.replace("_", " ")}</span>
+                            <span className="chip">{actionLabel(rec.action)}</span>
+                            {rec.target_path && <span className="mono">{rec.target_path}</span>}
+                          </div>
+                          <strong>{rec.title}</strong>
+                          <div>{rec.recommendation}</div>
                         </div>
                       ))}
                     </div>
@@ -285,7 +341,25 @@ function SessionInspector({
                     <span className={`chip ${t.status === "done" ? "ok" : t.status === "failed" ? "bad" : ""}`}>
                       {t.status}
                     </span>
-                    <span>{fmtCredits(t.credits)} credits</span>
+                    {t.turn_evaluation?.alignment && (
+                      <span
+                        className={`chip ${
+                          t.turn_evaluation.alignment === "aligned"
+                            ? "ok"
+                            : t.turn_evaluation.alignment === "deviated" || t.turn_evaluation.alignment === "blocked"
+                              ? "bad"
+                              : "warn"
+                        }`}
+                      >
+                        {t.turn_evaluation.alignment}
+                      </span>
+                    )}
+                    {t.turn_evaluation?.efficiency && t.turn_evaluation.efficiency !== "efficient" && (
+                      <span className={`chip ${t.turn_evaluation.efficiency === "looped" ? "bad" : "warn"}`}>
+                        {t.turn_evaluation.efficiency.replace("_", " ")}
+                      </span>
+                    )}
+                    <span>{fmtCredits(t.credits)} turn cr</span>
                     <span>·</span>
                     <span>{fmtDuration(t.duration_ms)}</span>
                     <span>·</span>
@@ -303,6 +377,26 @@ function SessionInspector({
                 </div>
 
                 {t.prompt && <div className="kr-prompt">{t.prompt}</div>}
+
+                {t.turn_evaluation && (t.turn_evaluation.outcome_achieved || t.turn_evaluation.deviation_reason || t.turn_evaluation.wasted_effort_notes) && (
+                  <div className="kr-finding">
+                    {t.turn_evaluation.outcome_achieved && (
+                      <div>
+                        <strong>Turn output:</strong> {t.turn_evaluation.outcome_achieved}
+                      </div>
+                    )}
+                    {t.turn_evaluation.deviation_reason && (
+                      <div style={{ color: "var(--bad)" }}>
+                        <strong>Deviation:</strong> {t.turn_evaluation.deviation_reason}
+                      </div>
+                    )}
+                    {t.turn_evaluation.wasted_effort_notes && (
+                      <div>
+                        <strong>Efficiency note:</strong> {t.turn_evaluation.wasted_effort_notes}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {t.context_assessment?.overload_cause && (
                   <div className="kr-finding friction">
@@ -441,6 +535,18 @@ function RepoView({
                 ))}
               </select>
             </label>
+            {detail.pipeline_status &&
+              (detail.pipeline_status.pending_turns > 0 ||
+                detail.pipeline_status.pending_collations > 0 ||
+                detail.pipeline_status.pending_synthesis > 0) && (
+                <span className="chip warn">
+                  {detail.pipeline_status.pending_turns > 0
+                    ? `Tier 1 running (${detail.pipeline_status.pending_turns} turns left)`
+                    : detail.pipeline_status.pending_collations > 0
+                      ? `Tier 2 running (${detail.pipeline_status.pending_collations} sessions left)`
+                      : "Tier 3 synthesis running…"}
+                </span>
+              )}
             {Object.entries(summary.models).map(([model, count]) => (
               <span key={model} className="chip agent">
                 {model}: {count}t
@@ -450,7 +556,7 @@ function RepoView({
               type="button"
               className="btn sm"
               disabled={refreshMutation.isPending}
-              title="Re-parse stored transcripts and re-queue Turn + Session Collation + Repo Synthesis from scratch"
+              title="Re-parse stored transcripts and re-run Tier 1 -> Tier 2 -> Tier 3 in strict order"
               onClick={() => refreshMutation.mutate()}
             >
               <RotateCcw size={13} aria-hidden="true" />
@@ -505,7 +611,7 @@ function RepoView({
         />
         <Kpi
           value={summary.open_suggestions}
-          label="Open suggestions"
+          label="Tier 3 suggestions"
           sub={`${summary.analyzed_turns} / ${summary.turns_count} turns analyzed`}
           tone={summary.open_suggestions > 0 ? "hot" : "ok"}
         />
@@ -540,7 +646,8 @@ function RepoView({
                 { id: "all", label: "All kinds" },
                 { id: "steering", label: "Steering" },
                 { id: "skill", label: "Skills" },
-                { id: "friction", label: "Friction" },
+                { id: "mcp_or_tool", label: "Tools / MCP" },
+                { id: "repo_doc", label: "Repo docs" },
               ]}
             />
           </div>
@@ -551,8 +658,8 @@ function RepoView({
         <section className="kr-sugg-list">
           {!insight ? (
             <Panel
-              title="Cross-session repository insights"
-              sub="Run one single headless synthesis pass across up to 30 sessions to surface common failing commands, unused skills, wrong tool calls, and context overload."
+              title="Cross-session repository insights (Tier 3)"
+              sub="Automatically triggers once all Tier 1 turns and Tier 2 session audits for this repository complete."
             >
               <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
                 <button
@@ -573,13 +680,13 @@ function RepoView({
             <>
               <Panel
                 title="Executive summary"
-                sub={`${insight.analyzed_sessions_count} sessions · ${insight.analyzed_turns_count} turns · ${fmtCredits(insight.total_credits)} credits · model ${insight.model_id || "—"}`}
+                sub={`${insight.analyzed_sessions_count} sessions · ${insight.analyzed_turns_count} turns · ${fmtCredits(insight.total_credits)} total session credits · model ${insight.model_id || "—"}`}
               >
                 <p style={{ fontSize: "var(--fs-4)", lineHeight: 1.6 }}>{insight.executive_summary}</p>
               </Panel>
 
               <section className="grid-2">
-                <Panel title={`Top cross-session pain points (${insight.pain_points.length})`} sub="Grounded in verified turn findings">
+                <Panel title={`Top cross-session pain points (${insight.pain_points.length})`} sub="Grounded in verified Tier 1 & Tier 2 findings">
                   {insight.pain_points.length === 0 ? (
                     <p className="panel-sub">No recurring cross-session pain points flagged.</p>
                   ) : (
@@ -587,10 +694,14 @@ function RepoView({
                       {insight.pain_points.map((pp, idx) => (
                         <div key={idx} className="kr-finding friction">
                           <div className="kr-meta-row">
-                            <span className="chip bad">{pp.category.replace("_", " ")}</span>
+                            <span className="chip bad">{pp.category.replace(/_/g, " ")}</span>
                             <span>{pp.sessions_affected} session{pp.sessions_affected === 1 ? "" : "s"}</span>
-                            <span>·</span>
-                            <span>{fmtCredits(pp.credits_affected)} cr</span>
+                            {typeof pp.turns_affected === "number" && pp.turns_affected > 0 && (
+                              <>
+                                <span>·</span>
+                                <span>{pp.turns_affected} turn{pp.turns_affected === 1 ? "" : "s"}</span>
+                              </>
+                            )}
                           </div>
                           <strong>{pp.title}</strong>
                           <div>{pp.impact_summary}</div>
@@ -644,10 +755,10 @@ function RepoView({
         <section className="kr-sugg-list">
           {visibleSuggestions.length === 0 ? (
             <Panel
-              title="No suggestions match this filter"
-              sub="Keep coding with Kiro — repeated corrections, skill violations, and recurring tool failures will appear here."
+              title="No Tier 3 suggestions match this filter"
+              sub="Tier 3 cross-session synthesis automatically generates high-conviction edits to existing steering/skill/doc files once all Tier 1 turns and Tier 2 sessions finish."
             >
-              <div className="kr-code-box">unpack kiro sync</div>
+              <div className="kr-code-box">unpack kiro synthesize --repo {detail.repo.full_name}</div>
             </Panel>
           ) : (
             visibleSuggestions.map((s) => (
@@ -687,7 +798,7 @@ function RepoView({
                     {s.outcome && (
                       <span
                         className={`chip ${
-                          s.outcome === "smooth" ? "ok" : s.outcome === "looped" || s.outcome === "struggled" ? "bad" : "agent"
+                          s.outcome === "smooth" ? "ok" : s.outcome === "looped" || s.outcome === "struggled" || s.outcome === "diverted" ? "bad" : "agent"
                         }`}
                       >
                         {s.outcome}
@@ -696,7 +807,7 @@ function RepoView({
                     {s.findings_count > 0 && (
                       <>
                         <span>·</span>
-                        <span>{s.findings_count} findings</span>
+                        <span>{s.findings_count} notes</span>
                       </>
                     )}
                   </div>
@@ -776,26 +887,24 @@ function RepoView({
             )}
           </Panel>
 
-          <Panel title="Top friction entities" sub="Repeated failures and loops grouped by entity" aside={<Sparkles size={15} />}>
+          <Panel title="Repeated retry loops" sub="Only genuine multi-failure loops (single errors excluded)" aside={<Sparkles size={15} />}>
             {summary.top_friction_entities.length === 0 ? (
-              <p className="panel-sub">No friction entities detected yet.</p>
+              <p className="panel-sub">No recurring retry loops detected.</p>
             ) : (
               <table className="table">
                 <thead>
                   <tr>
                     <th>Entity</th>
-                    <th>Hits</th>
-                    <th>Credits</th>
-                    <th>Time</th>
+                    <th>Sessions</th>
+                    <th>Loops</th>
                   </tr>
                 </thead>
                 <tbody>
                   {summary.top_friction_entities.map((e) => (
                     <tr key={e.entity_key}>
                       <td className="mono">{e.entity_key}</td>
+                      <td className="mono">{e.sessions ?? 1}</td>
                       <td className="mono">{e.count}</td>
-                      <td className="mono">{fmtCredits(e.credits)}</td>
-                      <td className="mono">{fmtDuration(e.duration_ms)}</td>
                     </tr>
                   ))}
                 </tbody>

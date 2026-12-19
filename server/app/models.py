@@ -187,14 +187,16 @@ class TurnFinding(Base):
 
 
 class RepoSuggestion(Base):
-    """Actionable steering, skill, or friction suggestion derived from repeated turn findings."""
+    """Actionable Tier 3 repo improvement derived from cross-session synthesis."""
 
     __tablename__ = "repo_suggestions"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
     fingerprint = Column(Text, nullable=False)
-    kind = Column(Text, nullable=False)  # steering | skill | friction
+    kind = Column(Text, nullable=False)  # steering | skill | mcp_or_tool | repo_doc | workflow | friction
+    action = Column(Text, nullable=False, default="edit_existing", server_default="edit_existing")  # edit_existing | prune_or_scope | create_new
+    priority = Column(Text, nullable=False, default="must_do", server_default="must_do")  # must_do | recommended
     title = Column(Text, nullable=False)
     statement = Column(Text, nullable=False)
     target_path = Column(Text, nullable=True)
@@ -241,7 +243,7 @@ class RepoInsight(Base):
 
 
 class SessionInsight(Base):
-    """Tier 2 holistic single-session collation across all turns of one AgentSession."""
+    """Tier 2 holistic single-session audit across all turns of one AgentSession."""
 
     __tablename__ = "session_insights"
 
@@ -252,15 +254,20 @@ class SessionInsight(Base):
     human_interventions = Column(Integer, nullable=False, default=0)
     total_credits = Column(Float, nullable=False, default=0.0)
     peak_context_pct = Column(Float, nullable=True)
-    outcome = Column(Text, nullable=False, default="unknown")  # smooth | course_corrected | struggled | looped | unknown
+    outcome = Column(Text, nullable=False, default="unknown")  # smooth | course_corrected | struggled | looped | diverted | unknown
+    initial_goal = Column(Text, nullable=False, default="", server_default="")
+    final_outcome_achieved = Column(Text, nullable=False, default="", server_default="")
+    goal_deviation_summary = Column(Text, nullable=False, default="", server_default="")
     session_summary = Column(Text, nullable=False, default="")
     path_assessment = Column(Text, nullable=False, default="")
     confusion_and_loops = Column(JSONB, nullable=False, default=list, server_default="[]")
     human_guidance_summary = Column(Text, nullable=False, default="")
+    efficiency_audit = Column(JSONB, nullable=False, default=dict, server_default="{}")
     skills_assessment = Column(JSONB, nullable=False, default=dict, server_default="{}")
     steering_assessment = Column(JSONB, nullable=False, default=dict, server_default="{}")
     context_verdict = Column(JSONB, nullable=False, default=dict, server_default="{}")
     collated_findings = Column(JSONB, nullable=False, default=list, server_default="[]")
+    session_recommendations = Column(JSONB, nullable=False, default=list, server_default="[]")
     model_id = Column(Text, nullable=True)
     status = Column(Text, nullable=False, default="done")  # done | failed
     error = Column(Text, nullable=True)

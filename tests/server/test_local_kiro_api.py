@@ -102,30 +102,102 @@ async def test_local_kiro_end_to_end_watcher_ingest_analyze_read_and_status(clie
         assert resp.status_code == 202
         ingested_turn_ids.append(int(resp.json()["turn_id"]))
 
-    # Step 3: Run turn analysis with a fake KiroCLIClient response containing a verbatim quote from Turn 1.
-    llm = _FakeKiroLLM(
-        {
-            "summary": "Developer redirected agent to use retry_http.",
-            "behaviour_findings": [
-                {
-                    "type": "redirect",
-                    "statement": "Always use retry_http from app/http.py instead of raw requests.post.",
-                    "quote": "Please use retry_http from app/http.py instead of raw requests.post",
-                    "rule_ref": ".kiro/steering/api-standards.md",
-                    "entity_key": "file:app/http.py",
-                }
-            ],
-            "friction_findings": [],
-            "running_state": {
-                "goal": "Add payment retry logic",
-                "decisions": ["Use retry_http from app/http.py"],
-                "open_issues": [],
-            },
-        }
-    )
+    # Step 3: Run Tier 1 -> Tier 2 -> Tier 3 with a fake LLMClient returning grounded outputs.
+    from server.app.llm.client import RawLLMResponse
+    from server.app.pipeline.repo_synthesis import synthesize_repo_in_session
+    from server.app.pipeline.session_collation import collate_session_in_session
+
+    class _Full3TierFake:
+        async def generate_json(self, *, response_schema, user_prompt, **_kw):
+            import re
+
+            if response_schema.__name__ == "LLMTurnAnalysisOutput":
+                return RawLLMResponse(
+                    text=json.dumps({
+                        "turn_evaluation": {
+                            "goal_summary": "Add retry handling to billing_client.py",
+                            "outcome_achieved": "Used retry_http after user redirect",
+                            "alignment": "partial",
+                            "deviation_reason": "Tried installing tenacity first",
+                            "efficiency": "minor_waste",
+                            "steering_missed_or_ignored": [".kiro/steering/api-standards.md"],
+                        },
+                        "findings": [
+                            {
+                                "kind": "behaviour",
+                                "type": "correction",
+                                "statement": "Always use retry_http instead of installing tenacity.",
+                                "quote": "Do not add new dependencies; use retry_http",
+                                "rule_ref": ".kiro/steering/api-standards.md",
+                            }
+                        ],
+                        "session_goal": "Add payment retry logic",
+                        "session_summary_update": "Developer redirected agent to use retry_http.",
+                    }),
+                    model="claude-haiku-4.5",
+                )
+            if response_schema.__name__ == "SessionCollationOutput":
+                m = re.search(r"\[F#(\d+)\]", user_prompt)
+                fid = int(m.group(1)) if m else 1
+                return RawLLMResponse(
+                    text=json.dumps({
+                        "outcome": "course_corrected",
+                        "initial_goal": "Add retry handling",
+                        "final_outcome_achieved": "Implemented with retry_http",
+                        "session_summary": "Agent attempted tenacity before redirect to retry_http.",
+                        "path_assessment": "Detoured briefly, then aligned.",
+                        "collated_findings": [
+                            {
+                                "kind": "behaviour",
+                                "title": "Use retry_http",
+                                "statement": "Use retry_http from app/http.py.",
+                                "evidence_finding_ids": [fid],
+                            }
+                        ],
+                    }),
+                    model="claude-haiku-4.5",
+                )
+            m = re.search(r"F#(\d+)", user_prompt)
+            fid = int(m.group(1)) if m else 1
+            return RawLLMResponse(
+                text=json.dumps({
+                    "executive_summary": "Reinforce retry_http in existing api-standards steering.",
+                    "pain_points": [
+                        {
+                            "category": "steering_gaps",
+                            "title": "Reinforce retry_http rule",
+                            "impact_summary": "Prevents dependency install detours.",
+                            "sessions_affected": 1,
+                            "evidence_finding_ids": [fid],
+                        }
+                    ],
+                    "context_health": {"summary": "Healthy."},
+                    "suggestions": [
+                        {
+                            "kind": "steering",
+                            "action": "edit_existing",
+                            "priority": "must_do",
+                            "title": "Clarify retry_http in api-standards.md",
+                            "statement": "Always use retry_http instead of adding new dependencies.",
+                            "target_path": ".kiro/steering/api-standards.md",
+                            "draft_content": "- Always use retry_http from app/http.py; never install tenacity.",
+                            "evidence_finding_ids": [fid],
+                        }
+                    ],
+                }),
+                model="claude-haiku-4.5",
+            )
+
+    from sqlalchemy import select
+    from server.app.models import AgentSession
+
+    llm = _Full3TierFake()
     async with session_scope() as db:
         for tid in ingested_turn_ids:
             await analyze_turn_in_session(db, tid, llm_client=llm)
+        sess_row = (await db.execute(select(AgentSession))).scalar_one()
+        await collate_session_in_session(db, int(sess_row.id), llm_client=llm, auto_trigger_repo=False)
+        await synthesize_repo_in_session(db, int(sess_row.repo_id), llm_client=llm)
 
     # Step 4: Read GET /api/local/kiro/repos
     repos_resp = await client.get("/api/local/kiro/repos")
@@ -154,6 +226,8 @@ async def test_local_kiro_end_to_end_watcher_ingest_analyze_read_and_status(clie
 
     first_sugg = detail["suggestions"][0]
     assert first_sugg["status"] == "open"
+    assert first_sugg["action"] == "edit_existing"
+    assert first_sugg["priority"] == "must_do"
     assert first_sugg["draft_content"]
 
     # Step 6: Read GET /api/local/kiro/sessions/{id} and by external_session_id
@@ -309,7 +383,7 @@ async def test_local_kiro_refresh_server_reparse_and_full_cli_reset(client, tmp_
     assert body["turns_queued"] == 3
     assert body["suggestions_cleared"] == 1
     assert body["insights_cleared"] == 1
-    assert body["synthesis_jobs_queued"] == 1
+    assert body["synthesis_jobs_queued"] == 0  # strict ordering: Tier 3 triggers only after Tier 1 & Tier 2 complete
 
     async with session_scope() as db:
         sess = (await db.execute(select(AgentSession))).scalar_one()
@@ -326,7 +400,7 @@ async def test_local_kiro_refresh_server_reparse_and_full_cli_reset(client, tmp_
             (await db.execute(select(Job).where(Job.status == "queued").order_by(Job.run_after))).scalars().all()
         )
         kiro_jobs = [j for j in queued_jobs if j.type in ("analyze_turn", "synthesize_repo")]
-        assert [j.type for j in kiro_jobs] == ["analyze_turn", "analyze_turn", "analyze_turn", "synthesize_repo"]
+        assert [j.type for j in kiro_jobs] == ["analyze_turn", "analyze_turn", "analyze_turn"]
         assert [j.payload["turn_id"] for j in kiro_jobs[:3]] == [t.id for t in turns]
 
     # 2) Full purge refresh via API clears AgentSession & Turns (and preserves accepted unless reset_all_suggestions=True).
@@ -389,10 +463,9 @@ async def test_local_kiro_refresh_server_reparse_and_full_cli_reset(client, tmp_
     )
     assert rc == 0
     assert uploaded_turns == [1, 2, 3]
+    assert len(posted_api) == 1
     assert posted_api[0][0] == "/api/local/kiro/refresh"
     assert posted_api[0][1]["purge_sessions"] is True
-    assert posted_api[1][0] == "/api/local/kiro/repos/acme/refresh-api/synthesize"
-    assert posted_api[1][1]["run_inline"] is False
     out = capsys.readouterr().out
     assert "turns_sent=3" in out
 

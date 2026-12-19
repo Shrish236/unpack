@@ -223,7 +223,7 @@ async def test_cross_session_repo_synthesis_grounds_evidence_and_preserves_accep
             refreshed = await db.get(RepoSuggestion, synth_sugg["id"])
             assert refreshed is not None and refreshed.status == "accepted"
 
-        # Step 5: Verify background job dispatch path
+        # Step 5: Verify background job dispatch path + strict Tier 2 barrier
         queued_resp = await client.post(
             "/api/local/kiro/repos/acme/synth-repo/synthesize",
             json={"window_sessions": 30, "run_inline": False},
@@ -231,9 +231,24 @@ async def test_cross_session_repo_synthesis_grounds_evidence_and_preserves_accep
         assert queued_resp.status_code == 200
         assert queued_resp.json()["status"] == "queued"
         async with session_scope() as db:
+            from server.app.models import Job
+
             repo_row = (await db.execute(select(Repo).where(Repo.name == "synth-repo"))).scalar_one()
-            job_res = await dispatch("synthesize_repo", {"repo_id": int(repo_row.id), "window_sessions": 30})
-            assert job_res["status"] == "done"
+            repo_row_id = int(repo_row.id)
+
+        # Pending collate_session jobs exist -> Tier 3 MUST defer instead of running early!
+        deferred_res = await dispatch("synthesize_repo", {"repo_id": repo_row_id, "window_sessions": 30})
+        assert deferred_res["status"] == "deferred"
+
+        # Once Tier 2 collations finish, Tier 3 runs cleanly
+        async with session_scope() as db:
+            from server.app.models import Job
+
+            for j in (await db.execute(select(Job).where(Job.type == "collate_session"))).scalars().all():
+                j.status = "done"
+                j.dedupe_key = None
+        job_res = await dispatch("synthesize_repo", {"repo_id": repo_row_id, "window_sessions": 30})
+        assert job_res["status"] == "done"
 
         # Step 6: Verify CLI `unpack kiro insights` rendering
         monkeypatch.setattr(kiro_commands, "_api_get_json", lambda *a, **kw: ins_list)

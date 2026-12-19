@@ -39,7 +39,9 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
   return data as T;
 }
 
-export type KiroSuggestionKind = "steering" | "skill" | "friction";
+export type KiroSuggestionKind = "steering" | "skill" | "mcp_or_tool" | "repo_doc" | "workflow" | "friction";
+export type KiroSuggestionAction = "edit_existing" | "prune_or_scope" | "create_new";
+export type KiroSuggestionPriority = "must_do" | "recommended";
 export type KiroSuggestionStatus = "open" | "accepted" | "dismissed";
 
 export interface AnalysisUsageScopeBucket {
@@ -78,7 +80,8 @@ export interface KiroRepoSummaryItem {
 }
 
 export interface KiroSuggestionEvidence {
-  session_id?: string;
+  session_id?: string | number;
+  external_session_id?: string;
   turn_index?: number;
   quote?: string;
   statement?: string;
@@ -88,6 +91,8 @@ export interface KiroSuggestion {
   id: number;
   fingerprint: string;
   kind: KiroSuggestionKind;
+  action?: KiroSuggestionAction;
+  priority?: KiroSuggestionPriority;
   title: string;
   statement: string;
   target_path: string | null;
@@ -95,8 +100,6 @@ export interface KiroSuggestion {
   entity_key: string | null;
   session_count: number;
   occurrence_count: number;
-  total_credits: number;
-  total_duration_ms: number;
   evidence: KiroSuggestionEvidence[];
   status: KiroSuggestionStatus;
   first_seen_at: string | null;
@@ -122,6 +125,22 @@ export interface KiroSessionItem {
   last_activity_at: string | null;
 }
 
+export interface KiroSessionEfficiencyAudit {
+  excessive_or_fruitless_tools?: string[];
+  explored_before_guidance?: string[];
+  unused_available_tools_or_mcps?: string[];
+  missing_tools_or_mcps?: string[];
+  repeated_work_notes?: string;
+}
+
+export interface KiroSessionRecommendation {
+  kind: string;
+  action?: KiroSuggestionAction;
+  target_path?: string | null;
+  title: string;
+  recommendation: string;
+}
+
 export interface KiroSessionInsight {
   id: number;
   session_id: number;
@@ -130,14 +149,24 @@ export interface KiroSessionInsight {
   total_credits: number;
   peak_context_pct: number | null;
   outcome: string;
+  initial_goal?: string;
+  final_outcome_achieved?: string;
+  goal_deviation_summary?: string;
   session_summary: string;
   path_assessment: string;
   confusion_and_loops: { turns?: number[]; description: string; resolution?: string }[];
   human_guidance_summary: string;
-  skills_assessment: { skills_used?: string[]; skills_missed?: string[]; notes?: string };
-  steering_assessment: { steering_effective?: string[]; steering_ignored_or_noisy?: string[]; notes?: string };
+  efficiency_audit?: KiroSessionEfficiencyAudit;
+  skills_assessment: { skills_used?: string[]; skills_missed?: string[]; searched_before_skill?: string[]; notes?: string };
+  steering_assessment: {
+    steering_effective?: string[];
+    steering_ignored_or_noisy?: string[];
+    existing_files_to_edit?: string[];
+    notes?: string;
+  };
   context_verdict: { helped?: boolean; peak_context_pct?: number | null; issues?: string[]; summary?: string };
   collated_findings: { kind: string; title: string; statement: string; evidence_finding_ids?: number[] }[];
+  session_recommendations?: KiroSessionRecommendation[];
   model_id: string | null;
   status: string;
   error: string | null;
@@ -148,6 +177,7 @@ export interface KiroWorkspaceSnapshotSummary {
   captured_at: string | null;
   steering: { path: string; scope: string; inclusion: string; file_match_pattern?: string | null }[];
   skills: { name: string; path: string; description: string }[];
+  repo_docs?: { path: string }[];
   mcp_servers: { name: string; transport: string; disabled: boolean }[];
   specs: string[];
 }
@@ -157,7 +187,7 @@ export interface KiroPainPoint {
   title: string;
   impact_summary: string;
   sessions_affected: number;
-  credits_affected: number;
+  turns_affected?: number;
   evidence: KiroSuggestionEvidence[];
 }
 
@@ -187,6 +217,11 @@ export interface KiroRepoInsight {
 
 export interface KiroRepoDetail {
   repo: { owner: string; name: string; full_name: string };
+  pipeline_status?: {
+    pending_turns: number;
+    pending_collations: number;
+    pending_synthesis: number;
+  };
   summary: {
     sessions_count: number;
     collated_sessions_count?: number;
@@ -201,7 +236,7 @@ export interface KiroRepoDetail {
     models: Record<string, number>;
     tools: { name: string; calls: number; errors: number; error_rate: number }[];
     steering_loaded: { path: string; turns: number }[];
-    top_friction_entities: { entity_key: string; count: number; credits: number; duration_ms: number }[];
+    top_friction_entities: { entity_key: string; count: number; sessions?: number }[];
     workspace_snapshot: KiroWorkspaceSnapshotSummary | null;
   };
   analysis_usage?: AnalysisUsageSummary | null;
@@ -218,9 +253,22 @@ export interface KiroTurnFinding {
   entity_key: string | null;
   rule_ref: string | null;
   quote: string;
-  cost_credits: number;
-  cost_ms: number;
   source: string;
+}
+
+export interface KiroTurnEvaluation {
+  goal_summary?: string;
+  outcome_achieved?: string;
+  alignment?: "aligned" | "partial" | "deviated" | "blocked" | "no_op";
+  deviation_reason?: string;
+  efficiency?: "efficient" | "minor_waste" | "wasteful" | "looped";
+  wasted_effort_notes?: string;
+  applicable_steering?: string[];
+  steering_used?: string[];
+  steering_missed_or_ignored?: string[];
+  applicable_skills?: string[];
+  skills_used?: string[];
+  skills_missed?: string[];
 }
 
 export interface KiroTurnContextAssessment {
@@ -245,6 +293,7 @@ export interface KiroTurnDetail {
   analysis_error: string | null;
   started_at: string | null;
   ended_at: string | null;
+  turn_evaluation?: KiroTurnEvaluation | null;
   tool_calls: {
     tool_call_id?: string;
     tool_use_id?: string;

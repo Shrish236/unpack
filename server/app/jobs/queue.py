@@ -51,7 +51,14 @@ CLAIM_SQL = text(
     WHERE id = (
         SELECT id FROM jobs
         WHERE status = 'queued' AND run_after <= now()
-        ORDER BY run_after
+        ORDER BY
+            CASE type
+                WHEN 'analyze_turn' THEN 1
+                WHEN 'collate_session' THEN 2
+                WHEN 'synthesize_repo' THEN 3
+                ELSE 4
+            END,
+            run_after
         FOR UPDATE SKIP LOCKED
         LIMIT 1
     )
@@ -71,6 +78,21 @@ async def finish(job_id: int) -> None:
         await session.execute(
             text("UPDATE jobs SET status = 'done', dedupe_key = NULL, locked_at = NULL WHERE id = :id"),
             {"id": job_id},
+        )
+
+
+async def defer(job_id: int, delay_seconds: float = 10.0, reason: str | None = None) -> None:
+    """Return a waiting higher-tier job to the queue without counting the wait as a failed attempt."""
+    run_after = datetime.now(timezone.utc) + timedelta(seconds=max(1.0, float(delay_seconds)))
+    async with session_scope() as session:
+        await session.execute(
+            text(
+                "UPDATE jobs "
+                "SET status = 'queued', run_after = :run_after, locked_at = NULL, "
+                "    attempts = GREATEST(0, attempts - 1), last_error = :reason "
+                "WHERE id = :id"
+            ),
+            {"id": job_id, "run_after": run_after, "reason": (reason or "")[:500] or None},
         )
 
 

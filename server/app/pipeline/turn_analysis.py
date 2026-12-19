@@ -23,27 +23,13 @@ from ..db import session_scope
 from ..llm.client import LLMClient, get_llm_client, run_structured_llm
 from ..models import AgentSession, Turn, TurnFinding
 from .kiro_transcript import KiroParsedTurn, KiroSessionMeta, parse_kiro_session, sanitize_for_pg
-from .suggestions import refresh_repo_suggestions
 
 log = logging.getLogger("unpack.turn_analysis")
 
-TURN_PROMPT_VERSION = 2
+TURN_PROMPT_VERSION = 3
 
 _WS_RE = re.compile(r"\s+")
 _ELLIPSIS_RE = re.compile(r"\s*(?:\.\.\.|…)\s*")
-
-_BENIGN_SINGLE_MISS_CMDS = frozenset({
-    "cmd:grep",
-    "cmd:rg",
-    "cmd:egrep",
-    "cmd:fgrep",
-    "cmd:find",
-    "cmd:fd",
-    "cmd:ls",
-    "cmd:stat",
-    "cmd:test",
-    "cmd:which",
-})
 
 
 def _norm_ws(text: str) -> str:
@@ -92,20 +78,39 @@ def quote_in_turn(
     return prev_turn is not None and _matches_haystack(quote, prev_turn.searchable_texts())
 
 
+class TurnEvaluation(BaseModel):
+    goal_summary: str = Field(default="", max_length=240)
+    outcome_achieved: str = Field(default="", max_length=260)
+    alignment: Literal["aligned", "partial", "deviated", "blocked", "no_op"] = "aligned"
+    deviation_reason: str = Field(default="", max_length=260)
+    efficiency: Literal["efficient", "minor_waste", "wasteful", "looped"] = "efficient"
+    wasted_effort_notes: str = Field(default="", max_length=260)
+    applicable_steering: list[str] = Field(default_factory=list)
+    steering_used: list[str] = Field(default_factory=list)
+    steering_missed_or_ignored: list[str] = Field(default_factory=list)
+    applicable_skills: list[str] = Field(default_factory=list)
+    skills_used: list[str] = Field(default_factory=list)
+    skills_missed: list[str] = Field(default_factory=list)
+
+
 class LLMTurnFinding(BaseModel):
-    kind: Literal["behaviour", "friction", "skill", "tool", "context"]
+    kind: Literal["behaviour", "skill", "tool", "context", "efficiency", "friction"]
     type: Literal[
+        "output_deviated",
+        "excessive_tool_calls",
+        "fruitless_tool_calls",
+        "explored_before_guidance",
+        "retry_loop",
         "correction",
         "convention_stated",
         "rule_ignored",
         "skill_unused",
         "skill_not_followed",
         "missing_skill",
+        "wrong_tool",
+        "missing_tool",
         "unrequested",
         "unsupported_claim",
-        "wrong_tool",
-        "retry_loop",
-        "tool_error",
         "command_failure",
         "provider_error",
         "context_overload",
@@ -127,6 +132,7 @@ class ContextAssessment(BaseModel):
 
 
 class LLMTurnAnalysisOutput(BaseModel):
+    turn_evaluation: TurnEvaluation = Field(default_factory=TurnEvaluation)
     findings: list[LLMTurnFinding] = Field(default_factory=list)
     session_goal: str = ""
     session_summary_update: str = ""
@@ -135,20 +141,25 @@ class LLMTurnAnalysisOutput(BaseModel):
     context_assessment: ContextAssessment = Field(default_factory=ContextAssessment)
 
 
-_TURN_SYSTEM_PROMPT = """You are Unpack, an evidence-strict analyzer for a single AI coding agent turn in Kiro.
+_TURN_SYSTEM_PROMPT = """You are Unpack's Tier 1 single-turn evaluator for an AI coding agent turn in Kiro.
 
+Tier 1 is a focused, observation-only evaluation of ONE turn (signal weight = 1x). You do NOT generate repo-wide rules here.
 You are given:
-- Rolling session state and context-window usage trajectory from earlier turns.
-- A compact snapshot of the immediate previous turn (Turn N-1) so you understand the background Turn N is executing in.
-- Workspace steering files & skills, Tier 0 telemetry, and Turn N's transcript.
+- Rolling session state and context-window trajectory from earlier turns.
+- A compact snapshot of Turn N-1 (background context).
+- Existing workspace steering files, repo docs, skills, and MCP servers.
+- Tier 0 telemetry and Turn N's transcript (human prompt -> tool calls -> final output).
 
-Your job:
-1. BEHAVIOUR (`kind="behaviour"`): Extract findings when the user corrected or redirected the agent relative to Turn N-1 (`correction`), stated a reusable repo convention or workflow preference (`convention_stated`), when the agent ignored a loaded steering rule (`rule_ignored`), or did unrequested work (`unrequested`).
-2. SKILL (`kind="skill"`): Extract when an available workspace skill matched the task but was skipped (`skill_unused`), was partially ignored (`skill_not_followed`), or when the user had to hand-hold a repeatable multi-step workflow that should become a skill (`missing_skill`).
-3. TOOL / FRICTION (`kind="tool"` or `"friction"`): Extract when the agent picked the wrong tool (e.g. shelling out `cat`/`grep` instead of file tools or using the wrong test runner -> `wrong_tool`), or hit repeated command/MCP/provider failures (`retry_loop`, `command_failure`, `provider_error`). Ignore harmless one-off exploratory misses that recovered immediately. Reuse the exact `entity_key` from TIER 0 ENTITIES when applicable.
-4. CONTEXT (`kind="context"`): Evaluate whether the loaded context (steering files, previous turns, tool outputs) actually helped Turn N. Flag `context_overload` (context window high/spiked/compacted due to noisy output or oversized `always` steering), `context_unhelpful` (loaded steering/history was irrelevant), `stale_context` (agent forgot an earlier decision after compaction), or `missing_context` (agent burned multiple exploratory tool calls discovering basic repo conventions/commands). Also fill `context_assessment`.
-5. Write each finding's `statement` as a short, reusable rule or concrete fix.
-6. EVERY finding MUST include an exact verbatim `quote` copied word-for-word from TURN N TRANSCRIPT or IMMEDIATE PREVIOUS TURN below. Do not paraphrase quotes. If there is no clear finding, return an empty `findings` list.
+Your job for Turn N:
+1. PROMPT -> OUTPUT EVALUATION (`turn_evaluation`):
+   - Summarize what the human asked for (`goal_summary`) and what the agent actually achieved (`outcome_achieved`).
+   - Judge `alignment`: `aligned` (delivered what was asked), `partial`, `deviated` (did the wrong thing / drifted from prompt), `blocked`, or `no_op`. Explain any gap in `deviation_reason`.
+   - Judge `efficiency`: `efficient`, `minor_waste`, `wasteful`, or `looped`. Note excessive/redundant tool calls, fruitless calls producing no useful result, or searching/guessing BEFORE consulting an applicable steering file or skill (`wasted_effort_notes`).
+   - Explicitly check EXISTING steering files and skills (`applicable_steering`, `steering_used`, `steering_missed_or_ignored`, `applicable_skills`, `skills_used`, `skills_missed`).
+2. GROUNDED TURN FINDINGS (`findings`, optional — return [] if the turn was clean):
+   - Flag ONLY real issues: output deviation (`output_deviated`), human corrections/redirects (`correction`, `unrequested`), existing steering ignored (`rule_ignored`), applicable skill skipped/misused (`skill_unused`, `skill_not_followed`), excessive or fruitless tool calls (`excessive_tool_calls`, `fruitless_tool_calls`), searching/exploring before reading an available skill/steering (`explored_before_guidance`), genuine retry loops (`retry_loop`), wrong tool choice (`wrong_tool`), manual work crying out for a missing tool/skill (`missing_tool`, `missing_skill`), or context waste/overload (`context_overload`, `context_unhelpful`, `stale_context`).
+   - DO NOT flag a single harmless tool failure or one-off command miss that recovered immediately! Normal exploration is NOT friction.
+3. EVERY finding MUST include an exact verbatim `quote` copied word-for-word from TURN N TRANSCRIPT or IMMEDIATE PREVIOUS TURN. Never paraphrase quotes.
 """
 
 
@@ -246,6 +257,14 @@ def _build_turn_prompt(
         for sk in skills_items[:12]:
             parts.append(f"- skill:{sk.get('name')} — {sk.get('description') or '(no description)'}")
 
+    repo_docs = snap.get("repo_docs") or []
+    if repo_docs:
+        parts.append("Existing repo docs: " + ", ".join(str(d.get("path") or "") for d in repo_docs[:8] if isinstance(d, dict)))
+
+    mcp_items = [str(m.get("name")) for m in (snap.get("mcp_servers") or []) if isinstance(m, dict) and m.get("name") and not m.get("disabled")]
+    if mcp_items:
+        parts.append("Configured MCP servers: " + ", ".join(mcp_items[:15]))
+
     parts.append("\n## TIER 0 SIGNALS, CONTEXT TELEMETRY & ENTITIES")
     flags = [f"{f['flag']} ({f['detail']})" for f in tier0.get("flags", [])]
     entities = [
@@ -288,10 +307,14 @@ def _build_turn_prompt(
 
 
 def deterministic_turn_findings(turn: KiroParsedTurn, tier0: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build zero-LLM Tier 0 findings straight from verified Kiro events (filtering routine 1-off noise)."""
+    """Build zero-LLM Tier 0 findings ONLY for hard events (denials, rollbacks, genuine retry loops).
+
+    Single one-off tool failures are intentionally NOT flagged as friction — they stay in raw
+    `tier0_signals` telemetry so Tier 2/Tier 3 can judge whether a real pattern exists.
+    Individual findings also do NOT stamp whole-turn credits (`cost_credits=0.0`) because Kiro
+    only meters credits at the whole-turn level.
+    """
     out: list[dict[str, Any]] = []
-    credits = float(turn.credits or 0.0)
-    dur_ms = int(turn.duration_ms or 0)
 
     for denial in turn.denials:
         is_dep = any(f.get("flag") == "new_dependency" for f in tier0.get("flags", []))
@@ -308,8 +331,8 @@ def deterministic_turn_findings(turn: KiroParsedTurn, tier0: dict[str, Any]) -> 
             "rule_ref": None,
             "quote": (denial.reason or denial.target)[:400],
             "evidence": {"tool": denial.tool_name, "target": denial.target, "prompt_count": denial.prompt_count},
-            "cost_credits": credits,
-            "cost_ms": dur_ms,
+            "cost_credits": 0.0,
+            "cost_ms": 0,
             "source": "tier0",
         })
 
@@ -322,8 +345,8 @@ def deterministic_turn_findings(turn: KiroParsedTurn, tier0: dict[str, Any]) -> 
             "rule_ref": None,
             "quote": (turn.prompt or "checkpoint_revert")[:400],
             "evidence": {"tombstones": turn.tombstones},
-            "cost_credits": credits,
-            "cost_ms": dur_ms,
+            "cost_credits": 0.0,
+            "cost_ms": 0,
             "source": "tier0",
         })
 
@@ -333,28 +356,24 @@ def deterministic_turn_findings(turn: KiroParsedTurn, tier0: dict[str, Any]) -> 
         ekey = str(ent["canonical_key"])
         ekind = str(ent["kind"])
         fail_n = int(ent.get("failure_count") or 1)
-        recovered = bool(ent.get("recovered"))
         detail = str(ent.get("detail") or ekey)
         is_loop = fail_n >= 2 or any(
             ekey.split(":", 1)[-1] in rl.get("target", "").lower() for rl in tier0.get("retry_loops", [])
         )
-        # Filter routine 1-off search misses (e.g. grep exit 1) and single red->green TDD runs
-        if not is_loop and ekey in _BENIGN_SINGLE_MISS_CMDS:
-            continue
-        if not is_loop and ekind == "test" and recovered:
+        # Never report a single isolated tool/command failure as friction.
+        if not is_loop:
             continue
 
-        ftype = "retry_loop" if is_loop else ("provider_error" if ekind == "provider" else "tool_error")
         out.append({
-            "kind": "friction",
-            "type": ftype,
-            "statement": f"Recurring {ekind.replace('_', ' ')} failure on {ekey}",
+            "kind": "efficiency",
+            "type": "retry_loop",
+            "statement": f"Repeated {ekind.replace('_', ' ')} retry loop on {ekey} ({fail_n} failures in one turn)",
             "entity_key": ekey,
             "rule_ref": None,
             "quote": detail[:400],
             "evidence": {"entity": ent, "retry_loops": tier0.get("retry_loops", [])},
-            "cost_credits": credits,
-            "cost_ms": dur_ms,
+            "cost_credits": 0.0,
+            "cost_ms": 0,
             "source": "tier0",
         })
 
@@ -528,8 +547,6 @@ async def analyze_turn_in_session(
             else:
                 analysis_model = res.model
                 output: LLMTurnAnalysisOutput = res.output
-                credits = float(parsed_turn.credits or 0.0)
-                dur_ms = int(parsed_turn.duration_ms or 0)
                 for item in output.findings:
                     if not quote_in_turn(parsed_turn, item.quote, prev_turn=prev_parsed):
                         rejected_llm += 1
@@ -542,8 +559,8 @@ async def analyze_turn_in_session(
                         "rule_ref": item.rule_ref.strip() if item.rule_ref else None,
                         "quote": item.quote.strip()[:500],
                         "evidence": {"source": "llm", "turn_index": turn.turn_index},
-                        "cost_credits": credits,
-                        "cost_ms": dur_ms,
+                        "cost_credits": 0.0,
+                        "cost_ms": 0,
                         "source": "llm",
                     })
                 if output.session_goal:
@@ -564,6 +581,7 @@ async def analyze_turn_in_session(
                     if f["kind"] in ("behaviour", "skill", "context") and f["statement"] and f["statement"] not in prior:
                         prior.append(f["statement"])
                 running_state["prior_statements"] = prior[-12:]
+                tier0["turn_evaluation"] = output.turn_evaluation.model_dump()
                 tier0["context_assessment"] = output.context_assessment.model_dump()
 
     # Always update context trajectory in running_state (even if this turn skipped LLM)
@@ -588,8 +606,8 @@ async def analyze_turn_in_session(
                 rule_ref=f_clean.get("rule_ref"),
                 quote=f_clean["quote"],
                 evidence=f_clean.get("evidence") or {},
-                cost_credits=float(f_clean.get("cost_credits") or 0.0),
-                cost_ms=int(f_clean.get("cost_ms") or 0),
+                cost_credits=0.0,
+                cost_ms=0,
                 source=f_clean.get("source") or "tier0",
             )
         )
@@ -599,7 +617,8 @@ async def analyze_turn_in_session(
     turn.analysis_error = sanitize_for_pg(analysis_error[:500]) if analysis_error else None
     await db.flush()
 
-    sug_count = await refresh_repo_suggestions(db, turn.repo_id)
+    # Tier 1 is observation-only (weight 1x): never auto-mint repo-level suggestions here.
+    # Tier 3 cross-session synthesis is the sole writer of repo_suggestions.
     from .session_collation import schedule_session_collation
 
     collate_job_id = await schedule_session_collation(db, int(turn.session_id))
@@ -610,7 +629,7 @@ async def analyze_turn_in_session(
         "rejected_llm": rejected_llm,
         "analysis_model": analysis_model,
         "analysis_error": analysis_error,
-        "suggestions_count": sug_count,
+        "suggestions_count": 0,
         "collate_job_id": collate_job_id,
     }
 
