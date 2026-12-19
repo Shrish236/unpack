@@ -1,33 +1,22 @@
-"""FastAPI application for Unpack: routers, security headers, errors and health checks."""
+"""FastAPI application for Unpack: session observability API, health checks, and SPA dashboard."""
 
 from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from .config import require_valid_settings
 from .db import get_engine, session_scope
 from .errors import ApiError, api_error_handler, error_body
-from .routers import (
-    admin,
-    auth,
-    dashboard,
-    github_setup,
-    governance,
-    images,
-    ingest,
-    live,
-    local_kiro,
-    turns_ingest,
-)
+from .routers import auth, local_kiro, turns_ingest
 
 CSP = (
     "default-src 'self'; "
@@ -50,8 +39,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Unpack API",
-    version="0.2.0",
-    description="Turns AI-written code changes into an explained, explorable graph",
+    version="0.3.0",
+    description="Session observability and continuous improvement for AI coding agents",
     lifespan=lifespan,
 )
 app.add_exception_handler(ApiError, api_error_handler)
@@ -74,16 +63,9 @@ async def headers(request: Request, call_next):
     return response
 
 
-app.include_router(ingest.router)
 app.include_router(turns_ingest.router)
-app.include_router(github_setup.router)
-app.include_router(auth.router)
-app.include_router(live.router)
-app.include_router(admin.router)
-app.include_router(images.router)
-app.include_router(dashboard.router)
-app.include_router(governance.router)
 app.include_router(local_kiro.router)
+app.include_router(auth.router)
 
 
 @app.get("/healthz")
@@ -104,9 +86,8 @@ async def readyz() -> JSONResponse:
         failing = True
     try:
         async with session_scope() as session:
-            beat = (await session.execute(text(
-                "SELECT max(beat_at) FROM worker_heartbeat"))).scalar_one_or_none()
-        age = (datetime.now(timezone.utc) - beat).total_seconds() if beat else None
+            beat = (await session.execute(text("SELECT max(beat_at) FROM worker_heartbeat"))).scalar_one_or_none()
+        age = (datetime.now(UTC) - beat).total_seconds() if beat else None
         result["worker_heartbeat_age_s"] = int(age) if age is not None else None
         result["worker"] = "ok" if age is not None and age < 60 else "failing"
         if result["worker"] == "failing":
@@ -117,6 +98,16 @@ async def readyz() -> JSONResponse:
     return JSONResponse(result, status_code=503 if failing else 200)
 
 
-STATIC_DIR = Path(__file__).resolve().parents[2] / "web" / "dist" / "assets"
-if STATIC_DIR.exists():
+DIST_DIR = Path(__file__).resolve().parents[2] / "web" / "dist"
+STATIC_DIR = DIST_DIR / "assets"
+if STATIC_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=str(STATIC_DIR)), name="assets")
+
+
+@app.get("/")
+@app.get("/kiro")
+async def spa_index():
+    index_path = DIST_DIR / "index.html"
+    if index_path.is_file():
+        return FileResponse(index_path)
+    return JSONResponse({"ok": True, "message": "Unpack API is running. Build web/dist to serve the UI."})

@@ -8,6 +8,7 @@ import {
   type KiroSuggestionStatus,
 } from "../api";
 import {
+  useCollateKiroSession,
   useKiroRepoDetail,
   useKiroRepos,
   useKiroSessionDetail,
@@ -157,8 +158,17 @@ function SuggestionCard({
   );
 }
 
-function SessionInspector({ sessionId }: { sessionId: number | null }) {
+function SessionInspector({
+  sessionId,
+  owner,
+  name,
+}: {
+  sessionId: number | null;
+  owner: string;
+  name: string;
+}) {
   const q = useKiroSessionDetail(sessionId);
+  const collateMutation = useCollateKiroSession(owner, name);
   if (sessionId === null) {
     return (
       <Panel title="Session turns" sub="Select a Kiro session on the left to inspect turns and findings.">
@@ -168,12 +178,105 @@ function SessionInspector({ sessionId }: { sessionId: number | null }) {
   }
   return (
     <DataGate q={q}>
-      {(detail) => (
-        <Panel
-          title={detail.session.title}
-          sub={`${detail.session.external_session_id} · ${detail.session.model_id || "unknown model"} · ${detail.session.capture_mode}`}
-        >
-          <div className="kr-turn-list">
+      {(detail) => {
+        const si = detail.session_insight;
+        const sUsage = detail.analysis_usage;
+        return (
+          <div style={{ display: "grid", gap: 16 }}>
+            <Panel
+              title="Session collation (Tier 2)"
+              sub={
+                si
+                  ? `Outcome: ${si.outcome} · ${si.human_interventions} human intervention(s) · model ${si.model_id || "—"}`
+                  : "Holistic session path, skills/steering check, loops & human guidance"
+              }
+              aside={
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={collateMutation.isPending}
+                  onClick={() => collateMutation.mutate(detail.session.id)}
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  {collateMutation.isPending ? "Collating…" : si ? "Re-collate" : "Collate session"}
+                </button>
+              }
+            >
+              {!si || si.status !== "done" ? (
+                <p className="panel-sub">
+                  {si?.error
+                    ? `Collation failed: ${si.error}`
+                    : "Auto-collation runs shortly after the last turn finishes, or click Collate session now."}
+                </p>
+              ) : (
+                <div style={{ display: "grid", gap: 10 }}>
+                  <div className="kr-meta-row">
+                    <span
+                      className={`chip ${
+                        si.outcome === "smooth" ? "ok" : si.outcome === "looped" || si.outcome === "struggled" ? "bad" : "agent"
+                      }`}
+                    >
+                      {si.outcome}
+                    </span>
+                    <span className="chip">{si.human_interventions} human interventions</span>
+                    {typeof si.peak_context_pct === "number" && (
+                      <span className={`chip ${si.peak_context_pct >= 65 ? "bad" : ""}`}>
+                        peak ctx {si.peak_context_pct.toFixed(0)}%
+                      </span>
+                    )}
+                    {sUsage && sUsage.total_calls > 0 && (
+                      <span className="chip">
+                        unpack cost: {sUsage.total_credits.toFixed(3)} cr ({sUsage.total_mcp_tool_calls} MCP)
+                      </span>
+                    )}
+                  </div>
+                  {si.session_summary && <p style={{ fontSize: "var(--fs-3)", lineHeight: 1.5 }}>{si.session_summary}</p>}
+                  {si.path_assessment && (
+                    <p className="panel-sub">
+                      <strong>Path:</strong> {si.path_assessment}
+                    </p>
+                  )}
+                  {si.human_guidance_summary && (
+                    <p className="panel-sub">
+                      <strong>Human guidance:</strong> {si.human_guidance_summary}
+                    </p>
+                  )}
+                  {(si.skills_assessment?.skills_missed?.length || si.steering_assessment?.steering_ignored_or_noisy?.length) ? (
+                    <div className="kr-meta-row">
+                      {(si.skills_assessment?.skills_missed || []).map((sk) => (
+                        <span key={sk} className="chip bad">
+                          missed skill: {sk}
+                        </span>
+                      ))}
+                      {(si.steering_assessment?.steering_ignored_or_noisy || []).map((st) => (
+                        <span key={st} className="chip bad">
+                          steering issue: {st}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  {si.confusion_and_loops.length > 0 && (
+                    <div style={{ display: "grid", gap: 6 }}>
+                      {si.confusion_and_loops.map((ev, i) => (
+                        <div key={i} className="kr-finding friction">
+                          <strong>
+                            Loop / confusion{ev.turns?.length ? ` (T${ev.turns.join(", T")})` : ""}:
+                          </strong>{" "}
+                          {ev.description}
+                          {ev.resolution ? ` — ${ev.resolution}` : ""}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </Panel>
+
+            <Panel
+              title={detail.session.title}
+              sub={`${detail.session.external_session_id} · ${detail.session.model_id || "unknown model"} · ${detail.session.capture_mode}`}
+            >
+              <div className="kr-turn-list">
             {detail.turns.map((t) => (
               <div key={t.id} className="kr-turn">
                 <div className="kr-turn-head">
@@ -270,7 +373,9 @@ function SessionInspector({ sessionId }: { sessionId: number | null }) {
             ))}
           </div>
         </Panel>
-      )}
+          </div>
+        );
+      }}
     </DataGate>
   );
 }
@@ -305,7 +410,7 @@ function RepoView({
     return true;
   });
 
-  const { summary, latest_insight: insight } = detail;
+  const { summary, latest_insight: insight, analysis_usage: usage } = detail;
   const errPct =
     summary.failure_rate === null ? "0%" : `${Math.round(summary.failure_rate * 100)}%`;
 
@@ -314,11 +419,11 @@ function RepoView({
       <PageHead
         crumbs={
           <>
-            Local Kiro V3 <b>/</b> <span>{detail.repo.full_name}</span>
+            Unpack Sessions <b>/</b> <span>{detail.repo.full_name}</span>
           </>
         }
-        title="Kiro usage & suggestions"
-        sub="Read-only capture from ~/.kiro/sessions, analyzed locally via your Kiro subscription. Review and copy suggested steering files or skills — Unpack never modifies .kiro/ automatically."
+        title="Session observability & insights"
+        sub="Automatic 3-tier analysis (Turn → Session Collation → Repo Synthesis) with read-only MCP drill-down. Review and adopt suggested steering files or skills — Unpack never modifies .kiro/ automatically."
         meta={
           <>
             <label className="chip" style={{ display: "inline-flex", alignItems: "center", gap: 6, paddingRight: 8 }}>
@@ -345,7 +450,7 @@ function RepoView({
               type="button"
               className="btn sm"
               disabled={refreshMutation.isPending}
-              title="Re-parse stored transcripts and re-queue Tier 1 turn analysis + Tier 2 synthesis from scratch"
+              title="Re-parse stored transcripts and re-queue Turn + Session Collation + Repo Synthesis from scratch"
               onClick={() => refreshMutation.mutate()}
             >
               <RotateCcw size={13} aria-hidden="true" />
@@ -370,13 +475,27 @@ function RepoView({
         }
       />
 
-      <section className="kpis" aria-label="Kiro usage summary">
-        <Kpi value={summary.sessions_count} label="Sessions captured" sub={`${summary.turns_count} total turns`} />
+      <section className="kpis" aria-label="Session usage summary">
+        <Kpi
+          value={summary.sessions_count}
+          label="Sessions captured"
+          sub={`${summary.collated_sessions_count ?? 0} collated · ${summary.turns_count} turns`}
+        />
         <Kpi
           value={fmtCredits(summary.total_credits)}
-          label="Kiro credits used"
+          label="Dev credits used"
           sub={fmtDuration(summary.total_duration_ms)}
           tone="agent"
+        />
+        <Kpi
+          value={usage ? fmtCredits(usage.total_credits) : "0.00"}
+          label="Unpack analysis cost"
+          sub={
+            usage
+              ? `${usage.total_calls} calls · ${usage.total_mcp_tool_calls} MCP`
+              : "0 analysis calls"
+          }
+          tone="ok"
         />
         <Kpi
           value={errPct}
@@ -565,6 +684,15 @@ function RepoView({
                         <span style={{ color: "var(--bad)" }}>{s.failed_tool_calls} err</span>
                       </>
                     )}
+                    {s.outcome && (
+                      <span
+                        className={`chip ${
+                          s.outcome === "smooth" ? "ok" : s.outcome === "looped" || s.outcome === "struggled" ? "bad" : "agent"
+                        }`}
+                      >
+                        {s.outcome}
+                      </span>
+                    )}
                     {s.findings_count > 0 && (
                       <>
                         <span>·</span>
@@ -577,12 +705,48 @@ function RepoView({
             </div>
           </Panel>
 
-          <SessionInspector sessionId={selectedSessionId} />
+          <SessionInspector sessionId={selectedSessionId} owner={detail.repo.owner} name={detail.repo.name} />
         </section>
       )}
 
       {tab === "usage" && (
         <section className="grid-2">
+          <Panel
+            title="Unpack analysis usage (by tier)"
+            sub="Credits, tokens, and MCP calls spent by Unpack's own analyzer across any harness or model"
+          >
+            {!usage || usage.total_calls === 0 ? (
+              <p className="panel-sub">No analysis LLM calls logged yet.</p>
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Tier</th>
+                    <th>Calls</th>
+                    <th>Credits</th>
+                    <th>MCP queries</th>
+                    <th>Cost (USD)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(["turn", "session", "repo"] as const).map((tier) => {
+                    const b = usage.by_scope[tier];
+                    if (!b) return null;
+                    return (
+                      <tr key={tier}>
+                        <td className="mono">{tier}</td>
+                        <td className="mono">{b.calls}</td>
+                        <td className="mono">{b.credits_used.toFixed(4)}</td>
+                        <td className="mono">{b.mcp_tool_calls}</td>
+                        <td className="mono">${b.cost_usd.toFixed(4)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </Panel>
+
           <Panel title="Tool usage" sub="Calls and failure rate across captured turns" aside={<Wrench size={15} />}>
             {summary.tools.length === 0 ? (
               <p className="panel-sub">No tool calls recorded yet.</p>

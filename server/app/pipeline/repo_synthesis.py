@@ -1,4 +1,4 @@
-"""Tier 2 Cross-Session Repository Synthesis.
+"""Tier 3 Cross-Session Repository Synthesis (with read-only Unpack MCP drill-down).
 
 Runs ONE single headless `kiro-cli` (or configured LLM) session over a compact digest
 of the last N analyzed sessions (e.g. 20–30 sessions) for a single repository to surface:
@@ -21,13 +21,24 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..config import settings
 from ..db import session_scope
+from ..llm.agent_config import MCPScope
 from ..llm.client import LLMClient, get_llm_client, run_structured_llm
-from ..models import AgentSession, Repo, RepoInsight, RepoSuggestion, Turn, TurnFinding
+from ..llm.usage_ledger import record_llm_runs
+from ..models import (
+    AgentSession,
+    Repo,
+    RepoInsight,
+    RepoSuggestion,
+    SessionInsight,
+    Turn,
+    TurnFinding,
+)
 
 log = logging.getLogger("unpack.repo_synthesis")
 
-SYNTHESIS_PROMPT_VERSION = 1
+SYNTHESIS_PROMPT_VERSION = 2
 
 
 class SynthesizedPainPoint(BaseModel):
@@ -69,19 +80,24 @@ class RepoSynthesisOutput(BaseModel):
     suggestions: list[SynthesizedSuggestion] = Field(default_factory=list)
 
 
-_SYNTHESIS_SYSTEM_PROMPT = """You are Unpack's repository-level engineering synthesizer.
+_SYNTHESIS_SYSTEM_PROMPT = """You are Unpack's Tier 3 repository-level engineering synthesizer.
 
-You are given a compact digest of the last 20-30 AI coding sessions for a SINGLE repository, including:
+You are given a compact, insights-first digest of the last 20-30 AI coding sessions for a SINGLE repository:
 - Overall usage, credits, tool error rates, and context-window pressure / compaction metrics.
 - Workspace `.kiro/steering/` and `.kiro/skills/` inventory (loaded vs unused).
-- Verified turn-level findings (`F#<id>`) with verbatim quotes from real sessions.
+- Collated per-session insights (outcome, path assessment, loops, human interventions, skills/steering verdicts, and root-cause findings `[F#<id>]`).
 
-Your job in this ONE synthesis pass:
-1. Write a crisp 2-3 sentence `executive_summary` naming the biggest recurring pain points and highest-leverage fix for this repository.
+To avoid overloading context, raw session transcripts are NOT included here. If you need to verify
+an exact command, turn quote, or steering file before recommending a repo update, call the read-only
+`@unpack_db` MCP tools (`get_session_overview`, `get_turn_detail`, `search_repo_findings`,
+`get_workspace_config`, `get_existing_suggestions`) — ONLY when needed so we conserve credits.
+
+Your goal is to make EVERY future agent session on this repo produce better output using fewer tokens & credits:
+1. Write a crisp 2-3 sentence `executive_summary` naming the biggest recurring pain points and highest-leverage repo update.
 2. Rank the top cross-session `pain_points` (common failing commands, unused/missing skills, wrong tool calls, repeated developer corrections, and context overload). Group duplicates instead of listing the same issue twice.
 3. Evaluate `context_health`: explain if context overload/compaction is happening, call out overly broad `always` steering files or verbose tool outputs if evidenced, and recommend concrete context hygiene steps.
-4. Produce clean, deduplicated, ready-to-adopt `suggestions` (`.kiro/steering/*.md` with `fileMatch` when applicable, `.kiro/skills/<name>/SKILL.md`, or concrete tool/command fixes). Do NOT recommend rules that already exist verbatim in workspace steering unless recommending a scope/rewrite improvement.
-5. GROUNDING RULE: Only cite real finding IDs (`evidence_finding_ids`) from the `[F#<id>]` list provided in the digest. Never invent finding IDs or facts not supported by the digest.
+4. Produce clean, deduplicated, ready-to-adopt `suggestions` (`.kiro/steering/*.md` with `fileMatch` when applicable, `.kiro/skills/<name>/SKILL.md`, `AGENTS.md`/repo docs, or concrete tool/command fixes). Do NOT recommend rules that already exist verbatim or were dismissed.
+5. GROUNDING RULE: Only cite real finding IDs (`evidence_finding_ids`) from `[F#<id>]` in the digest or returned by `@unpack_db`. Never invent finding IDs.
 """
 
 
@@ -182,7 +198,9 @@ async def build_repo_digest(
             compacted_sessions.add(sid)
         ca = t0.get("context_assessment")
         if isinstance(ca, dict) and ca.get("overload_cause"):
-            overload_notes.append(f"sess={sess_by_id[sid].external_session_id} T{t.turn_index}: {ca['overload_cause']}")
+            overload_notes.append(
+                f"session_id={sid} ({sess_by_id[sid].external_session_id}) T{t.turn_index} (turn_id={t.id}): {ca['overload_cause']}"
+            )
 
     high_ctx_sessions = [sid for sid, pct in peak_ctx_by_session.items() if pct >= 65.0]
     avg_peak_ctx = (
@@ -219,7 +237,7 @@ async def build_repo_digest(
 
     # Build bounded prompt text for the single synthesis kiro-cli session
     lines: list[str] = [
-        f"## REPOSITORY: {repo_name}",
+        f"## REPOSITORY: {repo_name} (repo_id={repo_id})",
         f"Window: {len(sessions)} sessions, {len(turns)} turns, {total_credits:.2f} Kiro credits total",
         (
             f"Tools: {total_tool_calls} total calls, {failed_tool_calls} failed "
@@ -259,32 +277,90 @@ async def build_repo_digest(
     else:
         lines.append("- (no workspace skills)")
 
+    session_insights_by_sid: dict[int, SessionInsight] = {}
+    for si in (
+        await db.execute(
+            select(SessionInsight).where(
+                SessionInsight.session_id.in_(session_ids),
+                SessionInsight.status == "done",
+            )
+        )
+    ).scalars().all():
+        session_insights_by_sid[int(si.session_id)] = si
+
     if overload_notes:
         lines.append("\n## PER-TURN CONTEXT OVERLOAD NOTES")
-        for note in overload_notes[:12]:
-            lines.append(f"- {note[:240]}")
+        for note in overload_notes[:10]:
+            lines.append(f"- {note[:220]}")
 
-    lines.append(f"\n## VERIFIED FINDINGS ACROSS {len(sessions)} SESSIONS ({len(findings)} total)")
-    if not findings:
-        lines.append("(no turn findings recorded yet; summarize based on usage and tool telemetry)")
-    else:
-        # Cap at 120 most recent/relevant findings to keep prompt crisp and credit-efficient
-        for f in findings[-120:]:
-            item = finding_lookup[int(f.id)]
-            meta_bits = [f"kind={item['kind']}", f"type={item['type']}"]
-            if item["entity_key"]:
-                meta_bits.append(f"entity={item['entity_key']}")
-            if item["rule_ref"]:
-                meta_bits.append(f"rule={item['rule_ref']}")
+    # Insights-first digest: pass collated SessionInsights so context stays lean; agent can drill down via @unpack_db MCP.
+    if session_insights_by_sid:
+        lines.append(
+            f"\n## COLLATED SESSION INSIGHTS ({len(session_insights_by_sid)}/{len(sessions)} sessions collated — "
+            "use @unpack_db MCP `get_session_overview(session_id=...)` / `get_turn_detail(turn_id=...)` to inspect raw turns on demand)"
+        )
+        for s in sessions:
+            si = session_insights_by_sid.get(int(s.id))
+            if si is None:
+                continue
+            sk_ass = si.skills_assessment if isinstance(si.skills_assessment, dict) else {}
+            st_ass = si.steering_assessment if isinstance(si.steering_assessment, dict) else {}
+            ctx_v = si.context_verdict if isinstance(si.context_verdict, dict) else {}
             lines.append(
-                f"- [F#{item['finding_id']}] ({item['external_session_id']} T{item['turn_index']}, "
-                f"{', '.join(meta_bits)}, credits={item['cost_credits']:.2f}): "
-                f"{item['statement']} | quote: \"{item['quote'][:160]}\""
+                f"- Session `session_id={s.id}` (external_session_id={s.external_session_id}, outcome={si.outcome}, "
+                f"turns={si.turns_analyzed}, human_interventions={si.human_interventions}, "
+                f"credits={float(si.total_credits or 0.0):.2f}, peak_ctx={si.peak_context_pct}%): "
+                f"{si.session_summary[:240]}"
             )
+            if si.path_assessment:
+                lines.append(f"  path: {si.path_assessment[:200]}")
+            missed_sk = sk_ass.get("skills_missed") or []
+            if missed_sk:
+                lines.append(f"  skills_missed: {', '.join(str(x) for x in missed_sk[:6])}")
+            noisy_st = st_ass.get("steering_ignored_or_noisy") or []
+            if noisy_st:
+                lines.append(f"  steering_issues: {', '.join(str(x) for x in noisy_st[:6])}")
+            if ctx_v.get("summary"):
+                lines.append(f"  context: {str(ctx_v['summary'])[:180]}")
+            for cf in (si.collated_findings or [])[:6]:
+                if isinstance(cf, dict):
+                    fids = [f"F#{fid}" for fid in (cf.get("evidence_finding_ids") or []) if fid in finding_lookup]
+                    fid_str = f" [{', '.join(fids)}]" if fids else ""
+                    lines.append(f"  * ({cf.get('kind')}) {cf.get('title')}: {cf.get('statement')}{fid_str}")
+
+    uncollated_sessions = [s for s in sessions if int(s.id) not in session_insights_by_sid]
+    if uncollated_sessions:
+        lines.append("\n## UNCOLLATED SESSIONS IN WINDOW (query via `get_session_overview(session_id=...)`)")
+        for s in uncollated_sessions[:20]:
+            lines.append(
+                f"- session_id={s.id} (external_session_id={s.external_session_id}, title={(s.title or '')[:100]})"
+            )
+
+    uncollated_findings = [f for f in findings if int(f.session_id) not in session_insights_by_sid]
+    if uncollated_findings or not session_insights_by_sid:
+        target_findings = uncollated_findings if session_insights_by_sid else findings
+        lines.append(f"\n## VERIFIED TURN FINDINGS ({len(target_findings)} uncollated)")
+        if not target_findings:
+            lines.append("(no turn findings recorded yet; summarize based on usage and tool telemetry)")
+        else:
+            for f in target_findings[-80:]:
+                item = finding_lookup[int(f.id)]
+                meta_bits = [f"kind={item['kind']}", f"type={item['type']}"]
+                if item["entity_key"]:
+                    meta_bits.append(f"entity={item['entity_key']}")
+                if item["rule_ref"]:
+                    meta_bits.append(f"rule={item['rule_ref']}")
+                lines.append(
+                    f"- [F#{item['finding_id']}] (session_id={item['session_id']}, turn_id={item['turn_id']}, "
+                    f"{item['external_session_id']} T{item['turn_index']}, "
+                    f"{', '.join(meta_bits)}, credits={item['cost_credits']:.2f}): "
+                    f"{item['statement']} | quote: \"{item['quote'][:160]}\""
+                )
 
     return {
         "repo_name": repo_name,
         "sessions_count": len(sessions),
+        "collated_sessions_count": len(session_insights_by_sid),
         "turns_count": len(turns),
         "total_credits": round(total_credits, 4),
         "compacted_sessions_count": len(compacted_sessions),
@@ -350,11 +426,16 @@ async def synthesize_repo_in_session(
     window_sessions: int = 30,
     llm_client: LLMClient | None = None,
 ) -> dict[str, Any]:
-    """Run ONE headless LLM synthesis session across up to `window_sessions` for a repository."""
+    """Run ONE headless LLM synthesis session (with read-only MCP) across up to `window_sessions`."""
     digest = await build_repo_digest(db, repo_id, window_sessions=window_sessions)
     if digest["sessions_count"] == 0:
         return {"status": "empty", "sessions_count": 0, "insight": None}
 
+    mcp_scope = MCPScope(
+        repo_id=int(repo_id),
+        session_id=None,
+        max_calls=max(1, int(settings.MCP_MAX_CALLS_REPO or 6)),
+    )
     client = llm_client or get_llm_client()
     res = await run_structured_llm(
         system_prompt=_SYNTHESIS_SYSTEM_PROMPT,
@@ -363,6 +444,14 @@ async def synthesize_repo_in_session(
         purpose="repo_synthesis",
         prompt_version=SYNTHESIS_PROMPT_VERSION,
         client=client,
+        mcp_scope=mcp_scope,
+    )
+
+    await record_llm_runs(
+        db,
+        res.calls,
+        scope="repo",
+        repo_id=int(repo_id),
     )
 
     if res.output is None:

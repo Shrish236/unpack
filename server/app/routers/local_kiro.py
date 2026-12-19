@@ -16,9 +16,20 @@ from ..config import settings
 from ..db import get_db
 from ..deps import bearer, viewer
 from ..errors import ApiError
-from ..models import AgentSession, Job, Repo, RepoInsight, RepoSuggestion, Turn, TurnFinding
+from ..llm.usage_ledger import summarize_analysis_usage
+from ..models import (
+    AgentSession,
+    Job,
+    Repo,
+    RepoInsight,
+    RepoSuggestion,
+    SessionInsight,
+    Turn,
+    TurnFinding,
+)
 from ..pipeline.kiro_transcript import extract_tier0_signals, parse_kiro_session, sanitize_for_pg
 from ..pipeline.repo_synthesis import serialize_repo_insight, synthesize_repo_in_session
+from ..pipeline.session_collation import collate_session_in_session, serialize_session_insight
 from ..storage.transcripts import TranscriptStore
 from .turns_ingest import _is_local_mode
 
@@ -311,12 +322,21 @@ async def get_kiro_repo_detail(
         )
     )
 
+    session_ids = [int(s.id) for s in sessions]
+    session_insights_by_sid: dict[int, SessionInsight] = {}
+    if session_ids:
+        for si in (
+            await db.execute(select(SessionInsight).where(SessionInsight.session_id.in_(session_ids)))
+        ).scalars().all():
+            session_insights_by_sid[int(si.session_id)] = si
+
     session_items: list[dict[str, Any]] = []
     for s in sessions[:30]:
         sturns = turns_by_session.get(int(s.id), [])
         scredits = sum(float(t.credits or 0.0) for t in sturns)
         sdur = sum(int(t.duration_ms or 0) for t in sturns)
         sfail = sum(int(t.failed_tool_calls or 0) for t in sturns)
+        si = session_insights_by_sid.get(int(s.id))
         session_items.append(
             {
                 "id": int(s.id),
@@ -330,6 +350,9 @@ async def get_kiro_repo_detail(
                 "total_duration_ms": sdur,
                 "failed_tool_calls": sfail,
                 "findings_count": findings_by_session.get(int(s.id), 0),
+                "outcome": si.outcome if si and si.status == "done" else None,
+                "human_interventions": int(si.human_interventions) if si and si.status == "done" else None,
+                "session_summary": si.session_summary if si and si.status == "done" else None,
                 "started_at": _iso(s.started_at),
                 "last_activity_at": _iso(s.last_activity_at),
             }
@@ -343,6 +366,7 @@ async def get_kiro_repo_detail(
             .limit(1)
         )
     ).scalar_one_or_none()
+    analysis_usage = await summarize_analysis_usage(db, repo_id=int(repo.id))
 
     return {
         "repo": {
@@ -352,6 +376,7 @@ async def get_kiro_repo_detail(
         },
         "summary": {
             "sessions_count": len(sessions),
+            "collated_sessions_count": sum(1 for si in session_insights_by_sid.values() if si.status == "done"),
             "turns_count": len(turns),
             "analyzed_turns": analyzed_turns,
             "total_credits": round(total_credits, 4),
@@ -366,6 +391,7 @@ async def get_kiro_repo_detail(
             "top_friction_entities": top_friction,
             "workspace_snapshot": latest_snapshot,
         },
+        "analysis_usage": analysis_usage,
         "latest_insight": serialize_repo_insight(latest_insight_row) if latest_insight_row else None,
         "suggestions": [_serialize_suggestion(s) for s in suggestions],
         "sessions": session_items,
@@ -377,7 +403,7 @@ async def get_kiro_session_detail(
     session_ref: str,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict[str, Any]:
-    """Return turn-by-turn breakdown and findings for one Kiro session (by numeric ID or external_session_id)."""
+    """Return turn-by-turn breakdown, collated SessionInsight, and findings for one Kiro session."""
     session_row: AgentSession | None = None
     if session_ref.isdigit():
         session_row = await db.get(AgentSession, int(session_ref))
@@ -462,6 +488,11 @@ async def get_kiro_session_detail(
             }
         )
 
+    session_insight_row = (
+        await db.execute(select(SessionInsight).where(SessionInsight.session_id == session_row.id))
+    ).scalar_one_or_none()
+    sess_usage = await summarize_analysis_usage(db, session_id=int(session_row.id))
+
     return {
         "repo": {
             "owner": repo.owner if repo else "",
@@ -481,6 +512,8 @@ async def get_kiro_session_detail(
             "started_at": _iso(session_row.started_at),
             "last_activity_at": _iso(session_row.last_activity_at),
         },
+        "session_insight": serialize_session_insight(session_insight_row) if session_insight_row else None,
+        "analysis_usage": sess_usage,
         "turns": turn_items,
     }
 
@@ -617,7 +650,7 @@ async def refresh_kiro_analysis(
     if not (body.owner and body.name):
         await db.execute(
             delete(Job).where(
-                Job.type.in_(["analyze_turn", "synthesize_repo"]),
+                Job.type.in_(["analyze_turn", "collate_session", "synthesize_repo"]),
                 Job.status.in_(["queued", "failed"]),
             )
         )
@@ -626,11 +659,17 @@ async def refresh_kiro_analysis(
             int(tid)
             for tid in (await db.execute(select(Turn.id).where(Turn.repo_id.in_(repo_ids_list)))).scalars().all()
         }
+        affected_session_ids = {
+            int(sid)
+            for sid in (
+                await db.execute(select(AgentSession.id).where(AgentSession.repo_id.in_(repo_ids_list)))
+            ).scalars().all()
+        }
         repo_id_set = set(repo_ids_list)
         job_rows = (
             await db.execute(
                 select(Job.id, Job.type, Job.payload).where(
-                    Job.type.in_(["analyze_turn", "synthesize_repo"]),
+                    Job.type.in_(["analyze_turn", "collate_session", "synthesize_repo"]),
                     Job.status.in_(["queued", "failed"]),
                 )
             )
@@ -641,6 +680,7 @@ async def refresh_kiro_analysis(
             try:
                 if (
                     (job_type == "analyze_turn" and int(p.get("turn_id") or -1) in affected_turn_ids)
+                    or (job_type == "collate_session" and int(p.get("session_id") or -1) in affected_session_ids)
                     or (job_type == "synthesize_repo" and int(p.get("repo_id") or -1) in repo_id_set)
                 ):
                     stale_job_ids.append(int(job_id))
@@ -654,6 +694,7 @@ async def refresh_kiro_analysis(
                 )
             )
 
+    await db.execute(delete(SessionInsight).where(SessionInsight.repo_id.in_(repo_ids_list)))
     insights_del = await db.execute(delete(RepoInsight).where(RepoInsight.repo_id.in_(repo_ids_list)))
     insights_cleared = int(insights_del.rowcount or 0)
 
@@ -763,6 +804,18 @@ async def refresh_kiro_analysis(
             run_after=base_ts + timedelta(milliseconds=idx),
         )
 
+    session_jobs_queued = 0
+    sessions_with_turns = sorted({int(t.session_id) for t in turns})
+    for s_idx, sid in enumerate(sessions_with_turns):
+        await enqueue(
+            db,
+            "collate_session",
+            {"session_id": sid},
+            dedupe_key=f"collate:{sid}",
+            run_after=base_ts + timedelta(milliseconds=len(turns) + 200 + s_idx),
+        )
+        session_jobs_queued += 1
+
     synthesis_jobs_queued = 0
     if body.include_synthesis:
         window = max(1, min(int(body.window_sessions or 30), 100))
@@ -772,7 +825,7 @@ async def refresh_kiro_analysis(
                 db,
                 "synthesize_repo",
                 {"repo_id": rid, "window_sessions": window},
-                run_after=base_ts + timedelta(milliseconds=len(turns) + 500 + r_idx),
+                run_after=base_ts + timedelta(milliseconds=len(turns) + 500 + len(sessions_with_turns) + r_idx),
             )
             synthesis_jobs_queued += 1
 
@@ -783,6 +836,7 @@ async def refresh_kiro_analysis(
         "sessions_cleared": 0,
         "turns_reparsed": turns_reparsed,
         "turns_queued": len(turns),
+        "session_collations_queued": session_jobs_queued,
         "suggestions_cleared": suggestions_cleared,
         "insights_cleared": insights_cleared,
         "synthesis_jobs_queued": synthesis_jobs_queued,
@@ -847,4 +901,73 @@ async def list_repo_insights(
         "repo": {"owner": repo.owner, "name": repo.name, "full_name": f"{repo.owner}/{repo.name}"},
         "latest": items[0] if items else None,
         "insights": items,
+    }
+
+
+class CollateSessionBody(BaseModel):
+    run_inline: bool = True
+
+
+@router.post("/sessions/{session_ref}/collate", dependencies=[Depends(_require_local_or_viewer)])
+async def collate_session_endpoint(
+    session_ref: str,
+    body: CollateSessionBody,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Run (or queue) Tier 2 holistic session collation for one session."""
+    from ..jobs.queue import enqueue
+
+    session_row: AgentSession | None = None
+    if session_ref.isdigit():
+        session_row = await db.get(AgentSession, int(session_ref))
+    if session_row is None:
+        session_row = (
+            await db.execute(
+                select(AgentSession)
+                .where(AgentSession.external_session_id == session_ref)
+                .order_by(desc(AgentSession.last_activity_at), desc(AgentSession.id))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    if session_row is None:
+        raise ApiError(404, "session_not_found", f"session {session_ref} not found")
+
+    if not body.run_inline:
+        job_id = await enqueue(
+            db,
+            "collate_session",
+            {"session_id": int(session_row.id)},
+            dedupe_key=f"collate:{session_row.id}",
+        )
+        await db.commit()
+        return {"status": "queued", "job_id": job_id}
+
+    res = await collate_session_in_session(db, int(session_row.id), auto_trigger_repo=True)
+    await db.commit()
+    return res
+
+
+@router.get("/usage", dependencies=[Depends(_require_local_or_viewer)])
+async def get_analysis_usage(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    owner: str | None = None,
+    name: str | None = None,
+    days: int | None = None,
+) -> dict[str, Any]:
+    """Return universal Unpack analysis LLM usage & cost breakdown (credits, tokens, USD, MCP calls)."""
+    repo_id: int | None = None
+    repo_label: str | None = None
+    if owner and name:
+        repo = (
+            await db.execute(select(Repo).where(Repo.owner == owner, Repo.name == name))
+        ).scalar_one_or_none()
+        if repo is None:
+            raise ApiError(404, "repo_not_found", f"repository {owner}/{name} not found")
+        repo_id = int(repo.id)
+        repo_label = f"{repo.owner}/{repo.name}"
+    summary = await summarize_analysis_usage(db, repo_id=repo_id, days=days)
+    return {
+        "repo": repo_label,
+        "days": days,
+        "usage": summary,
     }

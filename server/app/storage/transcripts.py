@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ..pipeline.repos import data_dir
+from ..config import settings
 
 
 def _safe_segment(value: str) -> str:
@@ -22,7 +22,7 @@ class TranscriptStore:
 
     @property
     def root(self) -> Path:
-        return (self._root or data_dir()) / "transcripts"
+        return (self._root or Path(settings.DATA_DIR)) / "transcripts"
 
     def write_turn(
         self,

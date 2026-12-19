@@ -114,17 +114,9 @@ def _no_model_cooldowns():
 
 @pytest.fixture(autouse=True)
 def _isolated_data_dir(tmp_path, monkeypatch):
-    """Every test gets its own data directory and an empty in-memory graph cache.
-
-    Repository and graph caches are keyed by ids and SHAs that restart in each test, so sharing either
-    would let one test read another test's graph.
-    """
-    from server.app.pipeline import repos as repos_module
-
+    """Every test gets its own isolated DATA_DIR for stored transcripts."""
     monkeypatch.setattr(settings, "DATA_DIR", str(tmp_path / "data"))
-    repos_module._lru.clear()
     yield
-    repos_module._lru.clear()
 
 
 @pytest.fixture
@@ -146,7 +138,8 @@ async def db_ready():
     reset_engine()
     async with get_engine().begin() as conn:
         if not _schema_built:
-            await conn.run_sync(Base.metadata.drop_all)
+            await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+            await conn.execute(text("CREATE SCHEMA public"))
             _schema_built = True
         await conn.run_sync(Base.metadata.create_all)
         names = ", ".join(f'"{t.name}"' for t in Base.metadata.sorted_tables)

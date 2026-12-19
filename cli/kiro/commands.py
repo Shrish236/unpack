@@ -707,6 +707,95 @@ def register_kiro_subparser(subparsers: argparse._SubParsersAction) -> None:
     ins_p.add_argument("--token", default=None, help="Override auth token")
     ins_p.add_argument("--json", action="store_true", help="Output raw JSON")
 
+    # collate (Tier 2 single-session collation)
+    col_p = ksub.add_parser("collate", help="Run Tier 2 holistic session collation for one session")
+    col_p.add_argument("--session", required=True, help="Numeric session ID or external_session_id")
+    col_p.add_argument("--background", action="store_true", help="Queue on worker instead of running inline")
+    col_p.add_argument("--server", default=None, help="Override Unpack server URL")
+    col_p.add_argument("--token", default=None, help="Override auth token")
+    col_p.add_argument("--json", action="store_true", help="Output raw JSON")
+
+    # usage (Unpack's own analysis LLM credits/tokens/cost overhead)
+    usg_p = ksub.add_parser("usage", help="Show credits/tokens/cost spent by Unpack's own analysis calls")
+    usg_p.add_argument("--repo", default=None, help="Filter to owner/name repository")
+    usg_p.add_argument("--days", type=int, default=None, help="Limit to last N days")
+    usg_p.add_argument("--server", default=None, help="Override Unpack server URL")
+    usg_p.add_argument("--token", default=None, help="Override auth token")
+    usg_p.add_argument("--json", action="store_true", help="Output raw JSON")
+
+
+def _cmd_collate(args: argparse.Namespace) -> int:
+    cfg = load_kiro_config(server_override=args.server, token_override=args.token)
+    path = f"/api/local/kiro/sessions/{urllib.parse.quote(str(args.session), safe='')}/collate"
+    try:
+        res = _api_post_json(cfg.server_url, path, {"run_inline": not args.background}, token=cfg.token)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Session collation failed for {args.session}: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+    if res.get("status") == "queued":
+        print(f"Queued session collation job {res.get('job_id')} for {args.session}.")
+        return 0
+    ins = res.get("insight") or {}
+    print(f"=== Session Insight ({args.session}) ===")
+    print(
+        f"  Outcome: {ins.get('outcome', 'unknown')}  |  Turns: {ins.get('turns_analyzed', 0)}  |  "
+        f"Human interventions: {ins.get('human_interventions', 0)}  |  Credits: {float(ins.get('total_credits') or 0.0):.2f}"
+    )
+    if ins.get("session_summary"):
+        print(f"  Summary: {ins['session_summary']}")
+    if ins.get("path_assessment"):
+        print(f"  Path:    {ins['path_assessment']}")
+    return 0
+
+
+def _cmd_usage(args: argparse.Namespace) -> int:
+    cfg = load_kiro_config(server_override=args.server, token_override=args.token)
+    params: dict[str, str] = {}
+    if args.repo:
+        if "/" not in args.repo:
+            print("--repo must be in owner/name format", file=sys.stderr)
+            return 2
+        owner, name = args.repo.split("/", 1)
+        params["owner"] = owner
+        params["name"] = name
+    if args.days is not None:
+        params["days"] = str(int(args.days))
+    qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+    try:
+        data = _api_get_json(cfg.server_url, f"/api/local/kiro/usage{qs}", token=cfg.token)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Could not fetch analysis usage from {cfg.server_url}: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+        return 0
+    u = data.get("usage") or {}
+    label = data.get("repo") or "all repositories"
+    print(f"=== Unpack Analysis Usage ({label}) ===")
+    print(
+        f"  Calls:   {u.get('total_calls', 0)} total ({u.get('ok_calls', 0)} ok, {u.get('error_calls', 0)} err)  |  "
+        f"MCP queries: {u.get('total_mcp_tool_calls', 0)}  |  Avg latency: {u.get('avg_latency_ms', 0)}ms"
+    )
+    print(
+        f"  Cost:    {float(u.get('total_credits') or 0.0):.4f} credits  |  "
+        f"${float(u.get('total_cost_usd') or 0.0):.4f} USD  |  "
+        f"tokens: {int(u.get('total_input_tokens') or 0) + int(u.get('total_output_tokens') or 0)}"
+    )
+    by_scope = u.get("by_scope") or {}
+    if by_scope:
+        print("  By tier:")
+        for scope_name in ("turn", "session", "repo"):
+            if scope_name in by_scope:
+                s = by_scope[scope_name]
+                print(
+                    f"    - {scope_name:8s}: calls={s.get('calls', 0)} credits={float(s.get('credits_used') or 0.0):.4f} "
+                    f"mcp_calls={s.get('mcp_tool_calls', 0)}"
+                )
+    return 0
+
 
 def dispatch_kiro_command(args: argparse.Namespace) -> int:
     cmd = args.kiro_command
@@ -732,4 +821,8 @@ def dispatch_kiro_command(args: argparse.Namespace) -> int:
         return _cmd_synthesize(args)
     if cmd == "insights":
         return _cmd_insights(args)
+    if cmd == "collate":
+        return _cmd_collate(args)
+    if cmd == "usage":
+        return _cmd_usage(args)
     return 1
