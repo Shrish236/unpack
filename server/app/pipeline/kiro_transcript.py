@@ -1081,8 +1081,8 @@ def extract_tier0_signals(
         llm_reasons.append("correction_prompt")
     if any(f["flag"] in ("context_high", "context_compacted", "context_spike") for f in unique_flags):
         llm_reasons.append("context_pressure")
-    if available_skills and len(all_calls) > 0:
-        llm_reasons.append("skills_available_check")
+    # Note: skill usage evaluation runs holistically at Tier 2 (session collation), not per-turn.
+    _ = available_skills
 
     return {
         "tool_stats": tool_stats,

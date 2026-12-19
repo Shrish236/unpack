@@ -510,6 +510,17 @@ async def analyze_turn_in_session(
                 purpose="kiro_turn",
                 prompt_version=TURN_PROMPT_VERSION,
                 client=client,
+                mcp_scope=None,  # Tier 1 is strictly single-turn; MCP is used in Tier 2/3 only.
+            )
+            from ..llm.usage_ledger import record_llm_runs
+
+            await record_llm_runs(
+                db,
+                res.calls,
+                scope="turn",
+                repo_id=int(turn.repo_id),
+                session_id=int(turn.session_id),
+                turn_id=int(turn.id),
             )
             if res.output is None:
                 analysis_error = res.error or "turn LLM analysis failed"
@@ -589,6 +600,9 @@ async def analyze_turn_in_session(
     await db.flush()
 
     sug_count = await refresh_repo_suggestions(db, turn.repo_id)
+    from .session_collation import schedule_session_collation
+
+    collate_job_id = await schedule_session_collation(db, int(turn.session_id))
     return {
         "status": "done",
         "turn_id": turn.id,
@@ -597,6 +611,7 @@ async def analyze_turn_in_session(
         "analysis_model": analysis_model,
         "analysis_error": analysis_error,
         "suggestions_count": sug_count,
+        "collate_job_id": collate_job_id,
     }
 
 
