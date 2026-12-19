@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     LLM_DAILY_TOKEN_BUDGET_PER_REPO: int = 5000000
     LLM_MAX_CALLS_PER_DAY: int = 50
     HARNESS_BIN: str = ""  # optional explicit path to harness CLI binary (auto-detected if empty)
+    SESSION_COLLATE_DEBOUNCE_SECONDS: int = 120  # wait after last turn before auto-collating a session
+    REPO_SYNTHESIS_MIN_NEW_SESSIONS: int = 3  # auto-synthesize repo after N newly collated sessions (1 on first run)
+    MCP_MAX_CALLS_SESSION: int = 4  # read-only MCP query budget for Tier 2 session collation
+    MCP_MAX_CALLS_REPO: int = 6  # read-only MCP query budget for Tier 3 repo synthesis
     PROMPT_VERSION: int = 3
     GRAPH_CONTEXT_ENABLED: bool = True  # put callers, callees and test reach of changed functions in the prompts
     LLM_GRAPH_TOOLS: bool = True  # let the model look things up in the code graph before it answers (1-3 extra calls)

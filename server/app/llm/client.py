@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import random
@@ -126,18 +127,36 @@ class RawLLMResponse:
     input_tokens: int = 0
     output_tokens: int = 0
     thinking_tokens: int | None = None
+    cached_tokens: int | None = None
+    credits_used: float | None = None
+    estimated_cost_usd: float | None = None
+    billing_unit: str = "tokens"
+    mcp_tool_calls: int = 0
+    external_run_id: str | None = None
+    backend: str = ""
+    execution_mode: str = "api"
+    effort: str | None = None
     finish_reason: str | None = None
 
 
 @dataclass
 class LLMCallRecord:
-    purpose: str  # reasons | json_repair
+    purpose: str  # kiro_turn | session_collate | repo_synthesis | json_repair
     model: str
     attempt: int
     prompt_version: int
     input_tokens: int = 0
     output_tokens: int = 0
     thinking_tokens: int | None = None
+    cached_tokens: int | None = None
+    credits_used: float | None = None
+    estimated_cost_usd: float | None = None
+    billing_unit: str = ""
+    mcp_tool_calls: int = 0
+    external_run_id: str | None = None
+    backend: str = ""
+    execution_mode: str = ""
+    effort: str | None = None
     latency_ms: int = 0
     status: str = "ok"
     error: str | None = None
@@ -157,6 +176,14 @@ class LLMInvocationResult:
     @property
     def tokens_used(self) -> int:
         return sum(c.input_tokens + c.output_tokens for c in self.calls)
+
+    @property
+    def credits_used(self) -> float:
+        return round(sum(float(c.credits_used or 0.0) for c in self.calls), 4)
+
+    @property
+    def mcp_tool_calls(self) -> int:
+        return sum(int(c.mcp_tool_calls or 0) for c in self.calls)
 
 
 class LLMBackendError(RuntimeError):
@@ -486,6 +513,48 @@ async def run_reasoning_llm(
     )
 
 
+def _client_supports_mcp_scope(llm: Any) -> bool:
+    try:
+        sig = inspect.signature(llm.generate_json)
+        return "mcp_scope" in sig.parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _call_record_from_raw(
+    raw: RawLLMResponse,
+    *,
+    purpose: str,
+    attempt: int,
+    prompt_version: int,
+    latency_ms: int,
+    req_hash: str,
+) -> LLMCallRecord:
+    return LLMCallRecord(
+        purpose=purpose,
+        model=raw.model,
+        attempt=attempt,
+        prompt_version=prompt_version,
+        input_tokens=raw.input_tokens,
+        output_tokens=raw.output_tokens,
+        thinking_tokens=raw.thinking_tokens,
+        cached_tokens=raw.cached_tokens,
+        credits_used=raw.credits_used,
+        estimated_cost_usd=raw.estimated_cost_usd,
+        billing_unit=raw.billing_unit,
+        mcp_tool_calls=raw.mcp_tool_calls,
+        external_run_id=raw.external_run_id,
+        backend=raw.backend,
+        execution_mode=raw.execution_mode,
+        effort=raw.effort,
+        latency_ms=latency_ms,
+        status="ok",
+        finish_reason=raw.finish_reason,
+        request_hash=req_hash,
+        response_text=raw.text,
+    )
+
+
 async def run_structured_llm(
     *,
     system_prompt: str,
@@ -495,6 +564,7 @@ async def run_structured_llm(
     prompt_version: int = 1,
     daily_tokens_used: int = 0,
     client: LLMClient | None = None,
+    mcp_scope: Any | None = None,
 ) -> LLMInvocationResult:
     """One structured LLM call with retry, model fallback and JSON repair. `output` is an instance of `schema`."""
     if daily_tokens_used >= settings.LLM_DAILY_TOKEN_BUDGET_PER_REPO:
@@ -512,6 +582,7 @@ async def run_structured_llm(
     calls: list[LLMCallRecord] = []
 
     models_to_try = model_order()  # primary, then one or several fallbacks
+    pass_mcp = mcp_scope is not None and _client_supports_mcp_scope(llm)
 
     last_error: str | None = None
     attempt = 0
@@ -531,16 +602,19 @@ async def run_structured_llm(
                 await asyncio.sleep(settings.LLM_RETRY_BACKOFF_S * (2 ** (attempt - 2)) * (0.75 + random.random() / 2))
             started = time.monotonic()
             try:
+                gen_kwargs: dict[str, Any] = {
+                    "model": model,
+                    "system_prompt": system_prompt,
+                    "user_prompt": user_prompt,
+                    "response_schema": schema,
+                    "temperature": _temperature_for_model(model),
+                    "max_output_tokens": settings.LLM_MAX_OUTPUT_TOKENS,
+                    "timeout_s": settings.LLM_TIMEOUT_S,
+                }
+                if pass_mcp:
+                    gen_kwargs["mcp_scope"] = mcp_scope
                 async with _llm_slot():
-                    raw = await llm.generate_json(
-                        model=model,
-                        system_prompt=system_prompt,
-                        user_prompt=user_prompt,
-                        response_schema=schema,
-                        temperature=_temperature_for_model(model),
-                        max_output_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
-                        timeout_s=settings.LLM_TIMEOUT_S,
-                    )
+                    raw = await llm.generate_json(**gen_kwargs)
             except Exception as exc:
                 latency_ms = int((time.monotonic() - started) * 1000)
                 last_error = str(exc)
@@ -552,7 +626,7 @@ async def run_structured_llm(
                         attempt=attempt,
                         prompt_version=prompt_version,
                         latency_ms=latency_ms,
-                        status="error",
+                        status="timeout" if "timed out" in last_error.lower() else "error",
                         error=last_error[:500],
                         request_hash=req_hash,
                     )
@@ -572,19 +646,13 @@ async def run_structured_llm(
 
             latency_ms = int((time.monotonic() - started) * 1000)
             calls.append(
-                LLMCallRecord(
+                _call_record_from_raw(
+                    raw,
                     purpose=purpose,
-                    model=raw.model,
                     attempt=attempt,
                     prompt_version=prompt_version,
-                    input_tokens=raw.input_tokens,
-                    output_tokens=raw.output_tokens,
-                    thinking_tokens=raw.thinking_tokens,
                     latency_ms=latency_ms,
-                    status="ok",
-                    finish_reason=raw.finish_reason,
-                    request_hash=req_hash,
-                    response_text=raw.text,
+                    req_hash=req_hash,
                 )
             )
 
@@ -612,19 +680,13 @@ async def run_structured_llm(
                     )
                     repair_ms = int((time.monotonic() - repair_started) * 1000)
                     calls.append(
-                        LLMCallRecord(
+                        _call_record_from_raw(
+                            repaired_raw,
                             purpose="json_repair",
-                            model=repaired_raw.model,
                             attempt=attempt,
                             prompt_version=prompt_version,
-                            input_tokens=repaired_raw.input_tokens,
-                            output_tokens=repaired_raw.output_tokens,
-                            thinking_tokens=repaired_raw.thinking_tokens,
                             latency_ms=repair_ms,
-                            status="ok",
-                            finish_reason=repaired_raw.finish_reason,
-                            request_hash=req_hash,
-                            response_text=repaired_raw.text,
+                            req_hash=req_hash,
                         )
                     )
                     parsed = _parse_json(repaired_raw.text, schema)

@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -111,15 +112,43 @@ def _extract_text_from_event(event: dict[str, Any]) -> str:
     return ""
 
 
-def parse_stream_json_output(stdout: str) -> tuple[str, str | None, dict[str, Any] | None]:
-    """Parse Kiro CLI `--output-format stream-json` stdout.
+@dataclass
+class StreamJsonResult:
+    text: str
+    session_id: str | None = None
+    run_error: dict[str, Any] | None = None
+    credits_used: float | None = None
+    mcp_tool_calls: int = 0
 
-    Returns `(assistant_text, session_id, run_error)`.
-    Falls back cleanly if stdout is plain JSON/text rather than NDJSON stream events.
-    """
+
+def _extract_credits_from_event(obj: dict[str, Any]) -> float | None:
+    """Extract numeric credits from Kiro V3 `metadata.meteringUsage` or `usage_summary` events."""
+    data = obj.get("data") if isinstance(obj.get("data"), dict) else obj
+    metering = data.get("meteringUsage") or data.get("metering_usage")
+    if isinstance(metering, list):
+        total = 0.0
+        found = False
+        for item in metering:
+            if not isinstance(item, dict):
+                continue
+            unit = str(item.get("unit") or "").lower()
+            val = item.get("value")
+            if isinstance(val, (int, float)) and (not unit or "credit" in unit):
+                total += float(val)
+                found = True
+        if found:
+            return total
+    val = data.get("credits")
+    if isinstance(val, (int, float)):
+        return float(val)
+    return None
+
+
+def parse_stream_json_events(stdout: str) -> StreamJsonResult:
+    """Parse Kiro CLI `--output-format stream-json` stdout including metering credits & tool calls."""
     cleaned = _strip_ansi(stdout).strip()
     if not cleaned:
-        return "", None, None
+        return StreamJsonResult(text="")
 
     # Fast path: single plain JSON response (e.g. a non-stream JSON payload)
     if cleaned.startswith("{") and "\n" not in cleaned:
@@ -127,9 +156,9 @@ def parse_stream_json_output(stdout: str) -> tuple[str, str | None, dict[str, An
             obj = json.loads(cleaned)
             if isinstance(obj, dict) and obj.get("type") == "runError":
                 err_data = obj.get("data") if isinstance(obj.get("data"), dict) else {"message": cleaned}
-                return "", err_data.get("sessionId"), err_data
+                return StreamJsonResult(text="", session_id=err_data.get("sessionId"), run_error=err_data)
             if isinstance(obj, dict) and "type" not in obj and "params" not in obj:
-                return cleaned, None, None
+                return StreamJsonResult(text=cleaned)
         except json.JSONDecodeError:
             pass
 
@@ -138,6 +167,10 @@ def parse_stream_json_output(stdout: str) -> tuple[str, str | None, dict[str, An
     final_text: str | None = None
     chunks: list[str] = []
     parsed_any_event = False
+    credits_total = 0.0
+    saw_credits = False
+    seen_tool_call_ids: set[str] = set()
+    unnamed_tool_calls = 0
 
     for line in cleaned.splitlines():
         line = line.strip()
@@ -161,6 +194,26 @@ def parse_stream_json_output(stdout: str) -> tuple[str, str | None, dict[str, An
             if isinstance(candidate, str) and candidate:
                 session_id = candidate
 
+        cr = _extract_credits_from_event(obj)
+        if cr is not None:
+            credits_total += cr
+            saw_credits = True
+
+        # Count MCP / tool calls executed during headless session
+        ev_type = str(obj.get("type") or obj.get("event") or "").lower()
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else obj
+        upd = data.get("update") if isinstance(data.get("update"), dict) else None
+        if upd is None and isinstance(obj.get("params"), dict) and isinstance(obj["params"].get("update"), dict):
+            upd = obj["params"]["update"]
+        su = str(upd.get("sessionUpdate") or "").lower() if isinstance(upd, dict) else ""
+        if ev_type == "tool_call" or su == "tool_call":
+            src = upd if isinstance(upd, dict) else data
+            tc_id = src.get("toolCallId") or src.get("tool_call_id") or src.get("id")
+            if isinstance(tc_id, str) and tc_id:
+                seen_tool_call_ids.add(tc_id)
+            else:
+                unnamed_tool_calls += 1
+
         if obj.get("type") == "runError":
             run_error = obj.get("data") if isinstance(obj.get("data"), dict) else {"message": str(obj)}
             continue
@@ -176,14 +229,49 @@ def parse_stream_json_output(stdout: str) -> tuple[str, str | None, dict[str, An
         if piece:
             chunks.append(piece)
 
+    mcp_calls = len(seen_tool_call_ids) + unnamed_tool_calls
+    credits_out = round(credits_total, 6) if saw_credits else None
+
     if final_text:
-        return final_text, session_id, run_error
+        return StreamJsonResult(
+            text=final_text,
+            session_id=session_id,
+            run_error=run_error,
+            credits_used=credits_out,
+            mcp_tool_calls=mcp_calls,
+        )
     if chunks:
-        return "".join(chunks).strip(), session_id, run_error
+        return StreamJsonResult(
+            text="".join(chunks).strip(),
+            session_id=session_id,
+            run_error=run_error,
+            credits_used=credits_out,
+            mcp_tool_calls=mcp_calls,
+        )
     if parsed_any_event and run_error is not None:
-        return "", session_id, run_error
-    # Plain-text fallback
-    return cleaned, session_id, run_error
+        return StreamJsonResult(
+            text="",
+            session_id=session_id,
+            run_error=run_error,
+            credits_used=credits_out,
+            mcp_tool_calls=mcp_calls,
+        )
+    return StreamJsonResult(
+        text=cleaned,
+        session_id=session_id,
+        run_error=run_error,
+        credits_used=credits_out,
+        mcp_tool_calls=mcp_calls,
+    )
+
+
+def parse_stream_json_output(stdout: str) -> tuple[str, str | None, dict[str, Any] | None]:
+    """Parse Kiro CLI `--output-format stream-json` stdout.
+
+    Returns `(assistant_text, session_id, run_error)`.
+    """
+    res = parse_stream_json_events(stdout)
+    return res.text, res.session_id, res.run_error
 
 
 def extract_json_object(text: str) -> str:
@@ -307,7 +395,10 @@ class KiroCLIClient:
 
         stdout = stdout_b.decode("utf-8", errors="replace")
         stderr = _strip_ansi(stderr_b.decode("utf-8", errors="replace")).strip()
-        text, session_id, run_error = parse_stream_json_output(stdout)
+        parsed_ev = parse_stream_json_events(stdout)
+        text = parsed_ev.text
+        session_id = parsed_ev.session_id
+        run_error = parsed_ev.run_error
 
         if session_id:
             await self._cleanup_session(kiro_bin, session_id, stage)
@@ -334,5 +425,12 @@ class KiroCLIClient:
             model=effective_model or "kiro-cli-default",
             input_tokens=0,
             output_tokens=0,
+            credits_used=parsed_ev.credits_used,
+            billing_unit="credit",
+            mcp_tool_calls=parsed_ev.mcp_tool_calls,
+            external_run_id=session_id,
+            backend="kiro",
+            execution_mode="harness_cli",
+            effort=self._effort or "low",
             finish_reason="stop",
         )

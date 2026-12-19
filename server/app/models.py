@@ -754,6 +754,77 @@ class RepoInsight(Base):
     )
 
 
+class SessionInsight(Base):
+    """Tier 2 holistic single-session collation across all turns of one AgentSession."""
+
+    __tablename__ = "session_insights"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
+    session_id = Column(BigInteger, ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False, unique=True)
+    turns_analyzed = Column(Integer, nullable=False, default=0)
+    human_interventions = Column(Integer, nullable=False, default=0)
+    total_credits = Column(Float, nullable=False, default=0.0)
+    peak_context_pct = Column(Float, nullable=True)
+    outcome = Column(Text, nullable=False, default="unknown")  # smooth | course_corrected | struggled | looped | unknown
+    session_summary = Column(Text, nullable=False, default="")
+    path_assessment = Column(Text, nullable=False, default="")
+    confusion_and_loops = Column(JSONB, nullable=False, default=list, server_default="[]")
+    human_guidance_summary = Column(Text, nullable=False, default="")
+    skills_assessment = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    steering_assessment = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    context_verdict = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    collated_findings = Column(JSONB, nullable=False, default=list, server_default="[]")
+    model_id = Column(Text, nullable=True)
+    status = Column(Text, nullable=False, default="done")  # done | failed
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        Index("ix_session_insights_repo_updated", "repo_id", "updated_at"),
+    )
+
+
+class AnalysisLLMRun(Base):
+    """Universal harness- and model-agnostic cost/usage ledger for Unpack's own analysis calls."""
+
+    __tablename__ = "analysis_llm_runs"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    scope = Column(Text, nullable=False)  # turn | session | repo
+    purpose = Column(Text, nullable=False)  # kiro_turn | session_collate | repo_synthesis | json_repair
+    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=True)
+    session_id = Column(BigInteger, ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True)
+    turn_id = Column(BigInteger, ForeignKey("turns.id", ondelete="SET NULL"), nullable=True)
+    backend = Column(Text, nullable=False, default="kiro")  # kiro | claude_code | gemini | anthropic | openai | ...
+    execution_mode = Column(Text, nullable=False, default="harness_cli")  # harness_cli | api
+    model = Column(Text, nullable=False, default="")
+    effort = Column(Text, nullable=True)
+    prompt_version = Column(Integer, nullable=False, default=1)
+    attempt = Column(Integer, nullable=False, default=1)
+    billing_unit = Column(Text, nullable=False, default="credit")  # credit | usd | tokens
+    credits_used = Column(Float, nullable=True)
+    input_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    thinking_tokens = Column(Integer, nullable=True)
+    cached_tokens = Column(Integer, nullable=True)
+    estimated_cost_usd = Column(Float, nullable=True)
+    mcp_tool_calls = Column(Integer, nullable=False, default=0)
+    latency_ms = Column(Integer, nullable=False, default=0)
+    status = Column(Text, nullable=False, default="ok")  # ok | error | quota | timeout
+    error = Column(Text, nullable=True)
+    external_run_id = Column(Text, nullable=True)
+    request_hash = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_analysis_llm_runs_repo_created", "repo_id", "created_at"),
+        Index("ix_analysis_llm_runs_scope_created", "scope", "created_at"),
+        Index("ix_analysis_llm_runs_session", "session_id"),
+    )
+
+
 DASHBOARD_TABLES = (
     "exec_weeks", "exec_periods", "exec_human_kinds", "exec_policy_events", "exec_agents",
     "teams", "team_areas", "team_area_weeks", "team_suggestions", "team_mix", "team_tools", "team_prs",
