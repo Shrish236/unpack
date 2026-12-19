@@ -122,17 +122,18 @@ async def test_readonly_mcp_server_stdio_tools_scoping_and_call_budget(client):
         )
         await db.flush()
         repo_a_id = int(repo_a.id)
+        sess_a_id = int(sess_a.id)
         turn_a_id = int(turn_a.id)
         turn_b_id = int(turn_b.id)
 
-    # Spawn real MCP server over stdio with max_calls=6
+    # Spawn real MCP server over stdio with max_calls=7
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_repo_sessions", "arguments": {}}},
-        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_session_overview", "arguments": {"session_ref": "sess_a_1"}}},
-        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "get_turn_detail", "arguments": {"turn_id": turn_a_id, "include_tool_outputs": True}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_session_overview", "arguments": {"session_id": str(sess_a_id)}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "get_turn_detail", "arguments": {"session_id": str(sess_a_id), "turn_index": 1, "include_tool_outputs": True}}},
         # Cross-repo access MUST be rejected!
         {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "get_turn_detail", "arguments": {"turn_id": turn_b_id}}},
         {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "get_workspace_config", "arguments": {"path": "testing.md"}}},
@@ -144,6 +145,7 @@ async def test_readonly_mcp_server_stdio_tools_scoping_and_call_budget(client):
     env = os.environ.copy()
     env["DATABASE_URL"] = settings.DATABASE_URL
     env["UNPACK_MCP_REPO_ID"] = str(repo_a_id)
+    env["UNPACK_MCP_SESSION_ID"] = str(sess_a_id)
     env["UNPACK_MCP_MAX_CALLS"] = "6"
 
     import asyncio
@@ -164,15 +166,19 @@ async def test_readonly_mcp_server_stdio_tools_scoping_and_call_budget(client):
     responses = {r["id"]: r["result"] for r in (json.loads(ln) for ln in stdout.splitlines() if ln.strip())}
 
     assert responses[1]["serverInfo"]["name"] == "unpack_db"
+    assert f"session_id={sess_a_id}" in responses[1]["instructions"]
     assert len(responses[2]["tools"]) == 6
 
     list_res = json.loads(responses[3]["content"][0]["text"])
     assert [s["external_session_id"] for s in list_res["sessions"]] == ["sess_a_1"]
+    assert list_res["sessions"][0]["session_id"] == sess_a_id
 
     ov_res = json.loads(responses[4]["content"][0]["text"])
+    assert ov_res["session_id"] == sess_a_id
     assert ov_res["turns"][0]["turn_id"] == turn_a_id
 
     td_res = json.loads(responses[5]["content"][0]["text"])
+    assert td_res["turn_id"] == turn_a_id
     assert td_res["tool_calls"][0]["output_preview"] == "AssertionError"
 
     # Cross-repo turn blocked

@@ -138,7 +138,8 @@ async def db_ready():
     reset_engine()
     async with get_engine().begin() as conn:
         if not _schema_built:
-            await conn.run_sync(Base.metadata.drop_all)
+            await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+            await conn.execute(text("CREATE SCHEMA public"))
             _schema_built = True
         await conn.run_sync(Base.metadata.create_all)
         names = ", ".join(f'"{t.name}"' for t in Base.metadata.sorted_tables)

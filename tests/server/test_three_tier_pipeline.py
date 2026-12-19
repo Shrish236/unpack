@@ -251,6 +251,7 @@ async def test_automatic_three_tier_pipeline_mcp_scoping_and_usage_ledger(client
         col_call = next(c for c in calls_seen if c["schema"] == "SessionCollationOutput")
         assert isinstance(col_call["mcp_scope"], MCPScope)
         assert col_call["mcp_scope"].session_id == sess_id
+        assert f"session_id={sess_id}" in col_call["user_prompt"]
 
         async with session_scope() as db:
             si = (await db.execute(select(SessionInsight).where(SessionInsight.session_id == sess_id))).scalar_one()
@@ -268,6 +269,8 @@ async def test_automatic_three_tier_pipeline_mcp_scoping_and_usage_ledger(client
         assert isinstance(syn_call["mcp_scope"], MCPScope)
         assert syn_call["mcp_scope"].repo_id == repo_id
         assert syn_call["mcp_scope"].session_id is None
+        assert f"repo_id={repo_id}" in syn_call["user_prompt"]
+        assert f"session_id={sess_id}" in syn_call["user_prompt"]
         assert "COLLATED SESSION INSIGHTS" in syn_call["user_prompt"]
         assert "outcome=course_corrected" in syn_call["user_prompt"]
 

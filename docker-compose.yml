@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   postgres:
     image: postgres:16-alpine
@@ -51,7 +49,6 @@ services:
       - "8000:8000"
     volumes:
       - ./data:/data
-      - ./secrets:/secrets:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -68,27 +65,11 @@ services:
       - .env
     environment:
       DATABASE_URL: postgresql://unpack:unpackpass@postgres:5432/unpack
-      # The worker renders the comment image by calling the API over the compose network.
-      INTERNAL_API_URL: http://api:8000
-      ANALYSIS_PROCESSES: "2"  # analyses in parallel, one per process
     volumes:
       - ./data:/data
-      - ./secrets:/secrets:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
-
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: unpack-tunnel
-    restart: unless-stopped
-    command: tunnel run
-    environment:
-      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
-    profiles:
-      - tunnel
-    depends_on:
-      - api
 
 volumes:
   postgres_data:

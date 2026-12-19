@@ -82,14 +82,14 @@ class SessionCollationOutput(BaseModel):
 _SESSION_COLLATION_SYSTEM_PROMPT = """You are Unpack's Tier 2 session analyzer.
 
 You are given a compact overview of ONE complete AI coding session:
-- Session metadata, total credits, turn count, peak context usage, and human intervention count.
+- Session identifiers (`repo_id`, `session_id`, `external_session_id`), total credits, turn count, peak context usage, and human intervention count.
 - A 1-line-per-turn timeline (`T1..TN`, each with its `turn_id`).
 - Verified Tier 0 / Tier 1 findings (`[F#<id>]`) from individual turns.
 - Available `.kiro/steering/` and `.kiro/skills/` inventory (names + load counts).
 
-If you need deeper details for a specific turn (full prompt, tool outputs, or a full steering/skill file),
-you may call the read-only `@unpack_db` MCP tools (`get_turn_detail`, `get_workspace_config`), but ONLY
-when necessary so we conserve credits.
+If you need deeper details for this session or a specific turn (full prompt, tool outputs, or a full steering/skill file),
+you may call the read-only `@unpack_db` MCP tools (`get_session_overview(session_id=...)`, `get_turn_detail(turn_id=...)` or
+`get_turn_detail(session_id=..., turn_index=...)`, `search_repo_findings`, `get_workspace_config`), ONLY when necessary so we conserve credits.
 
 Your job for this entire session:
 1. Summarize what the developer set out to do and what was achieved (`session_summary`, `outcome`).
@@ -150,7 +150,8 @@ async def build_session_digest(db: AsyncSession, session_id: int) -> dict[str, A
     valid_finding_ids = {int(f.id) for f in findings}
 
     lines: list[str] = [
-        f"## SESSION: {sess.title or sess.external_session_id} (session_id={sess.id}, external_id={sess.external_session_id})",
+        f"## SESSION: {sess.title or sess.external_session_id}",
+        f"Identifiers (for @unpack_db MCP queries): repo_id={sess.repo_id}, session_id={sess.id}, external_session_id={sess.external_session_id}",
         (
             f"Stats: turns={len(turns)}, credits={total_credits:.2f}, tools={total_tools} (failed={failed_tools}), "
             f"human_interventions={human_interventions}, "

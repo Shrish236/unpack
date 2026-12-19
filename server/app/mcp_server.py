@@ -59,29 +59,33 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         "name": "get_session_overview",
         "description": (
             "Get metadata, rolling running_state, workspace config summary, collated insight, and a "
-            "compact turn-by-turn timeline for one session (by numeric session_id or external_session_id)."
+            "compact turn-by-turn timeline for one session. Pass `session_id` (numeric DB id or "
+            "external_session_id); may be omitted when scoped to a single session."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "session_ref": {"type": "string", "description": "Numeric session ID or external_session_id"},
+                "session_id": {"type": "string", "description": "Numeric session_id or external_session_id"},
+                "session_ref": {"type": "string", "description": "Alias for session_id"},
             },
-            "required": ["session_ref"],
         },
     },
     {
         "name": "get_turn_detail",
         "description": (
             "Inspect one specific turn in detail: user prompt, mid-turn steers, tool calls, flags, "
-            "assistant replies, context usage, and verified findings. Optionally include truncated tool outputs."
+            "assistant replies, context usage, and verified findings. Pass `turn_id` OR (`session_id` + `turn_index`). "
+            "Optionally include truncated tool outputs."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "turn_id": {"type": "integer", "description": "Numeric turn ID from get_session_overview"},
+                "turn_id": {"type": "integer", "description": "Numeric turn ID from the digest or get_session_overview"},
+                "session_id": {"type": "string", "description": "Numeric session_id or external_session_id (when querying by turn_index)"},
+                "session_ref": {"type": "string", "description": "Alias for session_id"},
+                "turn_index": {"type": "integer", "description": "1-based turn_index within the session (alternative to turn_id)"},
                 "include_tool_outputs": {"type": "boolean", "default": False},
             },
-            "required": ["turn_id"],
         },
     },
     {
@@ -252,7 +256,12 @@ class ReadOnlyUnpackMCP:
         return {"repo_id": self.repo_id, "sessions": items}
 
     def _tool_get_session_overview(self, db: Session, args: dict[str, Any]) -> dict[str, Any]:
-        sess = self._resolve_session(db, str(args.get("session_ref") or ""))
+        raw_ref = args.get("session_id")
+        if raw_ref is None or str(raw_ref).strip() == "":
+            raw_ref = args.get("session_ref")
+        if (raw_ref is None or str(raw_ref).strip() == "") and self.session_id is not None:
+            raw_ref = str(self.session_id)
+        sess = self._resolve_session(db, str(raw_ref or ""))
         if sess is None:
             return {"error": "session not found within allowed scope"}
         turns = list(
@@ -314,11 +323,32 @@ class ReadOnlyUnpackMCP:
         }
 
     def _tool_get_turn_detail(self, db: Session, args: dict[str, Any]) -> dict[str, Any]:
-        try:
-            turn_id = int(args.get("turn_id"))
-        except (TypeError, ValueError):
-            return {"error": "invalid turn_id"}
-        turn = db.get(Turn, turn_id)
+        turn: Turn | None = None
+        if args.get("turn_id") is not None:
+            try:
+                turn_id = int(args["turn_id"])
+            except (TypeError, ValueError):
+                return {"error": "invalid turn_id"}
+            turn = db.get(Turn, turn_id)
+        elif args.get("turn_index") is not None:
+            try:
+                turn_index = int(args["turn_index"])
+            except (TypeError, ValueError):
+                return {"error": "invalid turn_index"}
+            raw_ref = args.get("session_id")
+            if raw_ref is None or str(raw_ref).strip() == "":
+                raw_ref = args.get("session_ref")
+            if (raw_ref is None or str(raw_ref).strip() == "") and self.session_id is not None:
+                raw_ref = str(self.session_id)
+            sess = self._resolve_session(db, str(raw_ref or ""))
+            if sess is None:
+                return {"error": "session not found within allowed scope"}
+            turn = db.execute(
+                select(Turn).where(Turn.session_id == sess.id, Turn.turn_index == turn_index).limit(1)
+            ).scalar_one_or_none()
+        else:
+            return {"error": "provide turn_id or (session_id + turn_index)"}
+
         if turn is None or int(turn.repo_id) != self.repo_id:
             return {"error": "turn not found within allowed scope"}
         if self.session_id is not None and int(turn.session_id) != self.session_id:
@@ -502,6 +532,11 @@ class ReadOnlyUnpackMCP:
 
         if method == "initialize":
             proto = str(params.get("protocolVersion") or "2024-11-05")
+            scope_desc = (
+                f"repo_id={self.repo_id}, session_id={self.session_id}"
+                if self.session_id is not None
+                else f"repo_id={self.repo_id} (all sessions in repo)"
+            )
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -509,6 +544,10 @@ class ReadOnlyUnpackMCP:
                     "protocolVersion": proto,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "unpack_db", "version": "0.1.0"},
+                    "instructions": (
+                        f"Read-only Unpack Postgres MCP scoped to {scope_desc} "
+                        f"(budget: {self.max_calls} tool calls)."
+                    ),
                 },
             }
 

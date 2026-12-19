@@ -1,4 +1,4 @@
-"""Tier 2 Cross-Session Repository Synthesis.
+"""Tier 3 Cross-Session Repository Synthesis (with read-only Unpack MCP drill-down).
 
 Runs ONE single headless `kiro-cli` (or configured LLM) session over a compact digest
 of the last N analyzed sessions (e.g. 20–30 sessions) for a single repository to surface:
@@ -198,7 +198,9 @@ async def build_repo_digest(
             compacted_sessions.add(sid)
         ca = t0.get("context_assessment")
         if isinstance(ca, dict) and ca.get("overload_cause"):
-            overload_notes.append(f"sess={sess_by_id[sid].external_session_id} T{t.turn_index}: {ca['overload_cause']}")
+            overload_notes.append(
+                f"session_id={sid} ({sess_by_id[sid].external_session_id}) T{t.turn_index} (turn_id={t.id}): {ca['overload_cause']}"
+            )
 
     high_ctx_sessions = [sid for sid, pct in peak_ctx_by_session.items() if pct >= 65.0]
     avg_peak_ctx = (
@@ -235,7 +237,7 @@ async def build_repo_digest(
 
     # Build bounded prompt text for the single synthesis kiro-cli session
     lines: list[str] = [
-        f"## REPOSITORY: {repo_name}",
+        f"## REPOSITORY: {repo_name} (repo_id={repo_id})",
         f"Window: {len(sessions)} sessions, {len(turns)} turns, {total_credits:.2f} Kiro credits total",
         (
             f"Tools: {total_tool_calls} total calls, {failed_tool_calls} failed "
@@ -295,7 +297,7 @@ async def build_repo_digest(
     if session_insights_by_sid:
         lines.append(
             f"\n## COLLATED SESSION INSIGHTS ({len(session_insights_by_sid)}/{len(sessions)} sessions collated — "
-            "use @unpack_db MCP `get_session_overview` / `get_turn_detail` to inspect raw turns on demand)"
+            "use @unpack_db MCP `get_session_overview(session_id=...)` / `get_turn_detail(turn_id=...)` to inspect raw turns on demand)"
         )
         for s in sessions:
             si = session_insights_by_sid.get(int(s.id))
@@ -305,7 +307,7 @@ async def build_repo_digest(
             st_ass = si.steering_assessment if isinstance(si.steering_assessment, dict) else {}
             ctx_v = si.context_verdict if isinstance(si.context_verdict, dict) else {}
             lines.append(
-                f"- Session `{s.external_session_id}` (id={s.id}, outcome={si.outcome}, "
+                f"- Session `session_id={s.id}` (external_session_id={s.external_session_id}, outcome={si.outcome}, "
                 f"turns={si.turns_analyzed}, human_interventions={si.human_interventions}, "
                 f"credits={float(si.total_credits or 0.0):.2f}, peak_ctx={si.peak_context_pct}%): "
                 f"{si.session_summary[:240]}"
@@ -326,6 +328,14 @@ async def build_repo_digest(
                     fid_str = f" [{', '.join(fids)}]" if fids else ""
                     lines.append(f"  * ({cf.get('kind')}) {cf.get('title')}: {cf.get('statement')}{fid_str}")
 
+    uncollated_sessions = [s for s in sessions if int(s.id) not in session_insights_by_sid]
+    if uncollated_sessions:
+        lines.append("\n## UNCOLLATED SESSIONS IN WINDOW (query via `get_session_overview(session_id=...)`)")
+        for s in uncollated_sessions[:20]:
+            lines.append(
+                f"- session_id={s.id} (external_session_id={s.external_session_id}, title={(s.title or '')[:100]})"
+            )
+
     uncollated_findings = [f for f in findings if int(f.session_id) not in session_insights_by_sid]
     if uncollated_findings or not session_insights_by_sid:
         target_findings = uncollated_findings if session_insights_by_sid else findings
@@ -341,7 +351,8 @@ async def build_repo_digest(
                 if item["rule_ref"]:
                     meta_bits.append(f"rule={item['rule_ref']}")
                 lines.append(
-                    f"- [F#{item['finding_id']}] ({item['external_session_id']} T{item['turn_index']}, "
+                    f"- [F#{item['finding_id']}] (session_id={item['session_id']}, turn_id={item['turn_id']}, "
+                    f"{item['external_session_id']} T{item['turn_index']}, "
                     f"{', '.join(meta_bits)}, credits={item['cost_credits']:.2f}): "
                     f"{item['statement']} | quote: \"{item['quote'][:160]}\""
                 )
