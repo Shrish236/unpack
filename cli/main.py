@@ -338,6 +338,14 @@ def build_parser() -> argparse.ArgumentParser:
     # server
     register_server_subparser(subparsers)
 
+    # mcp (read-only stdio MCP server for analyzer agents)
+    mcp_p = subparsers.add_parser("mcp", help="Run read-only Unpack Postgres MCP server over stdio")
+    mcp_p.add_argument("--readonly", action="store_true", default=True, help="Enforce strictly read-only queries")
+    mcp_p.add_argument("--repo-id", type=int, default=None, help="Scoped repository ID")
+    mcp_p.add_argument("--session-id", type=int, default=None, help="Optional scoped session ID")
+    mcp_p.add_argument("--max-calls", type=int, default=None, help="Max tool calls allowed")
+    mcp_p.add_argument("--database-url", default=None, help="Override DATABASE_URL")
+
     return parser
 
 
@@ -362,6 +370,19 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(dispatch_kiro_command(args))
     elif args.command == "server":
         sys.exit(dispatch_server_command(args))
+    elif args.command == "mcp":
+        from server.app.mcp_server import main as mcp_main
+
+        mcp_argv = ["--readonly"]
+        if args.repo_id is not None:
+            mcp_argv.extend(["--repo-id", str(args.repo_id)])
+        if args.session_id is not None:
+            mcp_argv.extend(["--session-id", str(args.session_id)])
+        if args.max_calls is not None:
+            mcp_argv.extend(["--max-calls", str(args.max_calls)])
+        if args.database_url:
+            mcp_argv.extend(["--database-url", args.database_url])
+        sys.exit(mcp_main(mcp_argv))
 
 
 if __name__ == "__main__":

@@ -336,7 +336,17 @@ class KiroCLIClient:
         temperature: float | None,
         max_output_tokens: int,
         timeout_s: int,
+        mcp_scope: Any | None = None,
     ) -> RawLLMResponse:
+        import uuid
+
+        from .agent_config import (
+            KIRO_ANALYZER_AGENT_NAME,
+            MCP_SERVER_NAME,
+            MCPScope,
+            write_kiro_agent_config,
+        )
+
         _ = (temperature, max_output_tokens)
         kiro_bin = resolve_kiro_binary(self._binary)
         if not kiro_bin:
@@ -345,12 +355,28 @@ class KiroCLIClient:
                 "Install Kiro CLI and run `kiro-cli login`."
             )
 
-        stage = get_eval_stage_dir(self._stage_dir)
+        base_stage = get_eval_stage_dir(self._stage_dir)
+        ephemeral_stage: Path | None = None
+        if isinstance(mcp_scope, MCPScope):
+            ephemeral_stage = base_stage / f"run-{uuid.uuid4().hex[:12]}"
+            ephemeral_stage.mkdir(parents=True, exist_ok=True)
+            write_kiro_agent_config(ephemeral_stage, mcp_scope)
+            stage = ephemeral_stage
+            tool_constraint = (
+                f"- You have optional read-only MCP tools under `@{MCP_SERVER_NAME}` "
+                f"(budget: at most {mcp_scope.max_calls} tool call(s)). Only call them when you need "
+                "underlying turn details, tool outputs, or workspace files not already summarized below.\n"
+                "- Do NOT attempt shell commands or file writes."
+            )
+        else:
+            stage = base_stage
+            tool_constraint = "- Do NOT invoke any tools, read files, or run commands."
+
         schema_json = json.dumps(response_schema.model_json_schema(), indent=2)
         combined_prompt = (
             f"{system_prompt.strip()}\n\n"
             "IMPORTANT EXECUTION CONSTRAINTS:\n"
-            "- Do NOT invoke any tools, read files, or run commands.\n"
+            f"{tool_constraint}\n"
             "- Reply with ONE valid JSON object matching this exact JSON Schema and nothing else:\n"
             f"```json\n{schema_json}\n```\n\n"
             f"{user_prompt.strip()}\n"
@@ -369,39 +395,45 @@ class KiroCLIClient:
             "--trust-workspace",
             "--output-format",
             "stream-json",
-            "--trust-tools=",
-            "--effort",
-            self._effort or "low",
         ]
+        if isinstance(mcp_scope, MCPScope):
+            cmd.extend(["--agent", KIRO_ANALYZER_AGENT_NAME, f"--trust-tools=@{MCP_SERVER_NAME}"])
+        else:
+            cmd.append("--trust-tools=")
+        cmd.extend(["--effort", self._effort or "low"])
         if effective_model:
             cmd.extend(["--model", effective_model])
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(stage),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
         try:
-            stdout_b, stderr_b = await asyncio.wait_for(
-                proc.communicate(combined_prompt.encode("utf-8")),
-                timeout=timeout_s,
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=str(stage),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
-        except TimeoutError as exc:
-            proc.kill()
-            await proc.wait()
-            raise LLMBackendError(f"kiro-cli timed out after {timeout_s}s") from exc
+            try:
+                stdout_b, stderr_b = await asyncio.wait_for(
+                    proc.communicate(combined_prompt.encode("utf-8")),
+                    timeout=timeout_s,
+                )
+            except TimeoutError as exc:
+                proc.kill()
+                await proc.wait()
+                raise LLMBackendError(f"kiro-cli timed out after {timeout_s}s") from exc
 
-        stdout = stdout_b.decode("utf-8", errors="replace")
-        stderr = _strip_ansi(stderr_b.decode("utf-8", errors="replace")).strip()
-        parsed_ev = parse_stream_json_events(stdout)
-        text = parsed_ev.text
-        session_id = parsed_ev.session_id
-        run_error = parsed_ev.run_error
+            stdout = stdout_b.decode("utf-8", errors="replace")
+            stderr = _strip_ansi(stderr_b.decode("utf-8", errors="replace")).strip()
+            parsed_ev = parse_stream_json_events(stdout)
+            text = parsed_ev.text
+            session_id = parsed_ev.session_id
+            run_error = parsed_ev.run_error
 
-        if session_id:
-            await self._cleanup_session(kiro_bin, session_id, stage)
+            if session_id:
+                await self._cleanup_session(kiro_bin, session_id, stage)
+        finally:
+            if ephemeral_stage is not None:
+                shutil.rmtree(ephemeral_stage, ignore_errors=True)
 
         if run_error is not None:
             err_type = str(run_error.get("errorType") or run_error.get("retryErrorType") or "")
