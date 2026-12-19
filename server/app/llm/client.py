@@ -16,9 +16,17 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, Field, ValidationError
 
 from ..config import settings
-from .prompt_builder import load_repair_prompt
 
 log = logging.getLogger("unpack.llm")
+
+
+def _repair_system_prompt(schema: type[BaseModel]) -> str:
+    schema_json = json.dumps(schema.model_json_schema(), indent=2)
+    return (
+        "Fix the broken JSON so it strictly matches the required JSON Schema.\n"
+        "Return ONLY one valid JSON object matching the schema and nothing else.\n"
+        f"```json\n{schema_json}\n```"
+    )
 
 
 # -------------------------------------------------------------
@@ -663,7 +671,7 @@ async def run_structured_llm(
                 # Attempt one JSON repair call using LLM_MODEL_REPAIR (or the same model)
                 repair_started = time.monotonic()
                 repair_model = settings.LLM_MODEL_REPAIR or model
-                repair_sys = load_repair_prompt(prompt_version, schema)
+                repair_sys = _repair_system_prompt(schema)
                 repair_user = (
                     f"Validation error:\n{parse_exc}\n\n"
                     f"Broken JSON:\n{raw.text}"
