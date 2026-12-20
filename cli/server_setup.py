@@ -146,6 +146,22 @@ def build_server_env(
     h = harness.strip().lower()
     defaults = HARNESS_SERVER_DEFAULTS.get(h, HARNESS_SERVER_DEFAULTS["kiro"])
 
+    existing_backend = (existing.get("LLM_BACKEND") or "").strip().lower()
+    same_backend = not existing_backend or existing_backend == defaults["LLM_BACKEND"]
+    existing_model = (existing.get("LLM_MODEL") or "").strip()
+    existing_effort = (existing.get("LLM_EFFORT") or "").strip()
+
+    effective_model = (
+        model
+        if model is not None
+        else (existing_model if (same_backend and not _is_placeholder(existing_model)) else defaults["LLM_MODEL"])
+    )
+    effective_effort = (
+        effort
+        if effort is not None
+        else (existing_effort if (same_backend and existing_effort) else defaults["LLM_EFFORT"])
+    )
+
     out: dict[str, str] = {
         "UNPACK_BASE_URL": base_url,
         "INTERNAL_API_URL": "http://127.0.0.1:8000",
@@ -153,8 +169,8 @@ def build_server_env(
         "DATABASE_URL": f"postgresql+asyncpg://unpack:unpackpass@localhost:{postgres_port}/unpack",
         "ANALYSIS_ENABLED": defaults["ANALYSIS_ENABLED"],
         "LLM_BACKEND": defaults["LLM_BACKEND"],
-        "LLM_MODEL": model if model is not None else defaults["LLM_MODEL"],
-        "LLM_EFFORT": effort if effort is not None else defaults["LLM_EFFORT"],
+        "LLM_MODEL": effective_model,
+        "LLM_EFFORT": effective_effort,
         "LLM_MAX_CALLS_PER_DAY": existing.get("LLM_MAX_CALLS_PER_DAY") or "50",
         "DEV_VIEWER_LOGIN": existing.get("DEV_VIEWER_LOGIN") or "local-dev",
         "DATA_DIR": existing.get("DATA_DIR") or "./data",

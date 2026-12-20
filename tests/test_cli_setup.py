@@ -44,14 +44,31 @@ def test_build_and_write_server_env_kiro_and_gemini(tmp_path: Path):
     assert parsed["LLM_MODEL"] == "claude-haiku-4.5"
     assert parsed["POSTGRES_PORT"] == "5433"
 
-    # Re-running preserves valid secrets while switching harness cleanly
+    # Re-running same harness without --model preserves custom LLM_MODEL & LLM_EFFORT from .env
+    custom_existing = {**parsed, "LLM_MODEL": "claude-sonnet-4", "LLM_EFFORT": "medium"}
+    rerun_kiro = build_server_env(harness="kiro", postgres_port=5433, existing=custom_existing)
+    assert rerun_kiro["LLM_BACKEND"] == "kiro"
+    assert rerun_kiro["LLM_MODEL"] == "claude-sonnet-4"
+    assert rerun_kiro["LLM_EFFORT"] == "medium"
+
+    # Explicit --model flag still overrides existing LLM_MODEL
+    override_kiro = build_server_env(
+        harness="kiro",
+        postgres_port=5433,
+        model="claude-opus-4",
+        existing=custom_existing,
+    )
+    assert override_kiro["LLM_MODEL"] == "claude-opus-4"
+
+    # Re-running preserves valid secrets while switching harness cleanly resets model to new backend default
     gemini_vals = build_server_env(
         harness="gemini",
         postgres_port=5432,
         api_key="test-key-123",
-        existing=parsed,
+        existing=custom_existing,
     )
     assert gemini_vals["LLM_BACKEND"] == "gemini"
+    assert gemini_vals["LLM_MODEL"] == "gemini-3.1-flash-lite"
     assert gemini_vals["LLM_API_KEY"] == "test-key-123"
     assert gemini_vals["SESSION_SECRET"] == kiro_vals["SESSION_SECRET"]
     assert gemini_vals["TOKEN_ENCRYPTION_KEY"] == kiro_vals["TOKEN_ENCRYPTION_KEY"]
