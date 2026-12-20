@@ -18,7 +18,7 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +26,7 @@ from ..config import settings
 from ..db import session_scope
 from ..jobs.queue import enqueue
 from ..llm.agent_config import MCPScope
-from ..llm.client import LLMClient, get_llm_client, run_structured_llm
+from ..llm.client import LenientLLMModel, LLMClient, get_llm_client, run_structured_llm
 from ..llm.usage_ledger import record_llm_runs
 from ..models import AgentSession, Job, RepoInsight, SessionInsight, Turn, TurnFinding
 from .kiro_transcript import sanitize_for_pg
@@ -36,13 +36,13 @@ log = logging.getLogger("unpack.session_collation")
 SESSION_COLLATION_PROMPT_VERSION = 2
 
 
-class SessionConfusionEvent(BaseModel):
+class SessionConfusionEvent(LenientLLMModel):
     turns: list[int] = Field(default_factory=list)
     description: str = Field(min_length=4, max_length=320)
     resolution: str = Field(default="", max_length=240)
 
 
-class SessionEfficiencyAudit(BaseModel):
+class SessionEfficiencyAudit(LenientLLMModel):
     excessive_or_fruitless_tools: list[str] = Field(default_factory=list)
     explored_before_guidance: list[str] = Field(default_factory=list)
     unused_available_tools_or_mcps: list[str] = Field(default_factory=list)
@@ -50,48 +50,48 @@ class SessionEfficiencyAudit(BaseModel):
     repeated_work_notes: str = Field(default="", max_length=360)
 
 
-class SessionSkillsAssessment(BaseModel):
+class SessionSkillsAssessment(LenientLLMModel):
     skills_used: list[str] = Field(default_factory=list)
     skills_missed: list[str] = Field(default_factory=list)
     searched_before_skill: list[str] = Field(default_factory=list)
     notes: str = Field(default="", max_length=400)
 
 
-class SessionSteeringAssessment(BaseModel):
+class SessionSteeringAssessment(LenientLLMModel):
     steering_effective: list[str] = Field(default_factory=list)
     steering_ignored_or_noisy: list[str] = Field(default_factory=list)
     existing_files_to_edit: list[str] = Field(default_factory=list)
     notes: str = Field(default="", max_length=400)
 
 
-class SessionContextVerdict(BaseModel):
+class SessionContextVerdict(LenientLLMModel):
     helped: bool = True
     issues: list[str] = Field(default_factory=list)
     summary: str = Field(default="", max_length=400)
 
 
-class SessionCollatedFinding(BaseModel):
-    kind: Literal["behaviour", "skill", "tool", "context", "efficiency", "friction"]
+class SessionCollatedFinding(LenientLLMModel):
+    kind: Literal["behaviour", "skill", "tool", "context", "efficiency", "friction"] = "behaviour"
     title: str = Field(min_length=4, max_length=140)
     statement: str = Field(min_length=4, max_length=300)
     evidence_finding_ids: list[int] = Field(default_factory=list)
 
 
-class SessionRecommendation(BaseModel):
-    kind: Literal["steering", "skill", "mcp_or_tool", "repo_doc", "workflow"]
+class SessionRecommendation(LenientLLMModel):
+    kind: Literal["steering", "skill", "mcp_or_tool", "repo_doc", "workflow"] = "steering"
     action: Literal["edit_existing", "prune_or_scope", "create_new"] = "edit_existing"
     target_path: str | None = None
     title: str = Field(min_length=4, max_length=140)
     recommendation: str = Field(min_length=4, max_length=360)
 
 
-class SessionCollationOutput(BaseModel):
+class SessionCollationOutput(LenientLLMModel):
     outcome: Literal["smooth", "course_corrected", "struggled", "looped", "diverted", "unknown"] = "unknown"
     initial_goal: str = Field(default="", max_length=320)
     final_outcome_achieved: str = Field(default="", max_length=360)
     goal_deviation_summary: str = Field(default="", max_length=400)
-    session_summary: str = Field(min_length=4, max_length=700)
-    path_assessment: str = Field(min_length=4, max_length=600)
+    session_summary: str = Field(default="", max_length=700)
+    path_assessment: str = Field(default="", max_length=600)
     confusion_and_loops: list[SessionConfusionEvent] = Field(default_factory=list)
     human_guidance_summary: str = Field(default="", max_length=500)
     efficiency_audit: SessionEfficiencyAudit = Field(default_factory=SessionEfficiencyAudit)

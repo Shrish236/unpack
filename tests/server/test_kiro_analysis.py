@@ -429,3 +429,68 @@ async def test_multi_turn_context_handoff_context_overload_and_reanalyze(client,
         assert re_resp.json()["queued_turns"] == 2
     finally:
         set_llm_client(None)
+
+
+def test_lenient_llm_schema_coerces_quirks_and_extracts_embedded_json():
+    from server.app.llm.client import _parse_json
+    from server.app.llm.kiro_cli import extract_json_object
+    from server.app.pipeline.turn_analysis import LLMTurnAnalysisOutput
+
+    # 1) Multiple JSON blocks with prose in between -> extracts the last valid JSON object
+    tricky_text = (
+        '{"note": "scratch"} Here is my evaluation after checking {braces} in the log:\n'
+        '```json {"turn_evaluation": {"goal_summary": "ok"}} ```'
+    )
+    extracted = extract_json_object(tricky_text)
+    assert json.loads(extracted) == {"turn_evaluation": {"goal_summary": "ok"}}
+
+    # 2) Common LLM formatting quirks: nulls for strings/lists, overlong text, US spelling "behavior",
+    # single-string list, unknown finding type, and a malformed finding missing quote.
+    quirky_payload = {
+        "turn_evaluation": {
+            "goal_summary": "x" * 350,
+            "outcome_achieved": "y" * 400,
+            "alignment": "partially_aligned",
+            "deviation_reason": None,
+            "efficiency": "loop",
+            "wasted_effort_notes": None,
+            "skills_used": "deploy-skill",
+            "skills_missed": None,
+        },
+        "findings": [
+            {
+                "kind": "behavior",  # US spelling -> normalised to "behaviour"
+                "type": "invented_type_name",  # unknown -> "other"
+                "statement": "z" * 420,
+                "quote": "verbatim quote from turn",
+            },
+            {
+                "kind": "tool",
+                "type": "wrong_tool",
+                "statement": "missing quote entry",
+                "quote": "",  # dropped instead of failing the whole turn
+            },
+        ],
+        "session_goal": None,
+        "established_decisions": None,
+        "context_assessment": {
+            "useful_context": None,
+            "unhelpful_or_noisy_context": "stale.md",
+            "overload_cause": None,
+        },
+    }
+    parsed = _parse_json(json.dumps(quirky_payload), LLMTurnAnalysisOutput)
+    assert len(parsed.turn_evaluation.goal_summary) == 240
+    assert len(parsed.turn_evaluation.outcome_achieved) == 260
+    assert parsed.turn_evaluation.alignment == "partial"
+    assert parsed.turn_evaluation.deviation_reason == ""
+    assert parsed.turn_evaluation.efficiency == "looped"
+    assert parsed.turn_evaluation.skills_used == ["deploy-skill"]
+    assert parsed.turn_evaluation.skills_missed == []
+    assert len(parsed.findings) == 1
+    assert parsed.findings[0].kind == "behaviour"
+    assert parsed.findings[0].type == "other"
+    assert len(parsed.findings[0].statement) == 300
+    assert parsed.context_assessment.unhelpful_or_noisy_context == ["stale.md"]
+    assert parsed.context_assessment.overload_cause == ""
+
