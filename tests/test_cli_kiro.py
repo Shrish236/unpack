@@ -279,4 +279,9 @@ def test_inspect_golden_fixture_and_cli_parser():
 
 def test_workspace_snapshot_handles_missing_kiro_folders(tmp_path: Path):
     snap = capture_workspace_snapshot(tmp_path, kiro_dir=tmp_path / "empty_kiro")
-    assert snap == {"steering": [], "skills": [], "mcp_servers": [], "specs": []}
+    assert snap == {"steering": [], "skills": [], "repo_docs": [], "mcp_servers": [], "specs": []}
+
+    (tmp_path / "CLAUDE.md").write_text("# Rules\nUse pytest.\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Demo\n", encoding="utf-8")
+    snap2 = capture_workspace_snapshot(tmp_path, kiro_dir=tmp_path / "empty_kiro")
+    assert [d["path"] for d in snap2["repo_docs"]] == ["CLAUDE.md", "README.md"]

@@ -301,3 +301,182 @@ async def test_automatic_three_tier_pipeline_mcp_scoping_and_usage_ledger(client
         assert sess_resp.json()["analysis_usage"]["total_calls"] >= 2
     finally:
         set_llm_client(None)
+
+
+@pytest.mark.asyncio
+async def test_strict_per_repo_tier_ordering_and_automatic_tier3_trigger(client, monkeypatch):
+    """Verify strict per-repo progression: ALL Tier 1 -> ALL Tier 2 -> automatic Tier 3 (with deferrals)."""
+    from server.app.jobs import queue as job_queue
+    from server.app.models import RepoSuggestion
+
+    monkeypatch.setattr(settings, "DEV_VIEWER_LOGIN", "local-dev")
+    monkeypatch.setattr(settings, "ANALYSIS_ENABLED", True)
+
+    all_lines = (FIXTURE_DIR / "messages.jsonl").read_text(encoding="utf-8").splitlines()
+    sub_lines = (FIXTURE_DIR / "sub-executions" / "sub_review_01.jsonl").read_text(encoding="utf-8").splitlines()
+    t1_lines = all_lines[:23]
+    t2_lines = all_lines[23:36]
+
+    class _StrictOrderFakeLLM:
+        async def generate_json(self, *, response_schema, user_prompt, **_kw):
+            import re
+
+            if response_schema.__name__ == "LLMTurnAnalysisOutput":
+                return RawLLMResponse(
+                    text=json.dumps({
+                        "turn_evaluation": {
+                            "goal_summary": "Add retry wrapper",
+                            "outcome_achieved": "Switched to retry_http",
+                            "alignment": "partial",
+                            "deviation_reason": "Proposed tenacity first",
+                            "efficiency": "minor_waste",
+                            "steering_missed_or_ignored": [".kiro/steering/api-standards.md"],
+                        },
+                        "findings": [
+                            {
+                                "kind": "behaviour",
+                                "type": "correction",
+                                "statement": "Use retry_http instead of tenacity",
+                                "rule_ref": ".kiro/steering/api-standards.md",
+                                "quote": "Do not add new dependencies; use retry_http",
+                            }
+                        ],
+                        "session_goal": "Add retry wrapper",
+                        "session_summary_update": "Redirected to retry_http.",
+                    }),
+                    model="claude-haiku-4.5",
+                    credits_used=0.04,
+                    billing_unit="credit",
+                )
+            if response_schema.__name__ == "SessionCollationOutput":
+                m = re.search(r"\[F#(\d+)\]", user_prompt)
+                fid = int(m.group(1)) if m else 1
+                return RawLLMResponse(
+                    text=json.dumps({
+                        "outcome": "course_corrected",
+                        "initial_goal": "Add retry wrapper",
+                        "final_outcome_achieved": "Implemented with retry_http",
+                        "goal_deviation_summary": "Briefly proposed tenacity before redirect",
+                        "session_summary": "Course-corrected to retry_http.",
+                        "path_assessment": "Recovered after redirect.",
+                        "efficiency_audit": {
+                            "unused_available_tools_or_mcps": ["jira"],
+                            "missing_tools_or_mcps": [],
+                        },
+                        "steering_assessment": {
+                            "steering_effective": [],
+                            "steering_ignored_or_noisy": [".kiro/steering/api-standards.md"],
+                            "existing_files_to_edit": [".kiro/steering/api-standards.md"],
+                        },
+                        "collated_findings": [
+                            {
+                                "kind": "behaviour",
+                                "title": "Use retry_http",
+                                "statement": "Use retry_http instead of tenacity.",
+                                "evidence_finding_ids": [fid],
+                            }
+                        ],
+                    }),
+                    model="claude-haiku-4.5",
+                    credits_used=0.08,
+                    billing_unit="credit",
+                )
+            m = re.search(r"F#(\d+)", user_prompt)
+            fid = int(m.group(1)) if m else 1
+            return RawLLMResponse(
+                text=json.dumps({
+                    "executive_summary": "Update existing api-standards.md to reinforce retry_http.",
+                    "pain_points": [
+                        {
+                            "category": "steering_gaps",
+                            "title": "Existing api-standards.md ignored",
+                            "impact_summary": "Repeated dependency proposals across sessions.",
+                            "sessions_affected": 2,
+                            "evidence_finding_ids": [fid],
+                        }
+                    ],
+                    "context_health": {"summary": "Healthy."},
+                    "suggestions": [
+                        {
+                            "kind": "steering",
+                            "action": "edit_existing",
+                            "priority": "must_do",
+                            "title": "Strengthen retry_http rule in api-standards.md",
+                            "statement": "Explicitly ban tenacity and point to app/http.py::retry_http.",
+                            "target_path": ".kiro/steering/api-standards.md",
+                            "draft_content": "- Never install tenacity; use app/http.py::retry_http.",
+                            "evidence_finding_ids": [fid],
+                        }
+                    ],
+                }),
+                model="claude-haiku-4.5",
+                credits_used=0.11,
+                billing_unit="credit",
+            )
+
+    set_llm_client(_StrictOrderFakeLLM())
+    try:
+        # Ingest 2 sessions (3 turns total) for one repo
+        p1 = _turn_payload("sess_ord_1", 1, t1_lines, {"sub_review_01": sub_lines})
+        p2 = _turn_payload("sess_ord_1", 2, t2_lines)
+        p3 = _turn_payload("sess_ord_2", 1, t1_lines, {"sub_review_01": sub_lines})
+        r1 = await client.post("/v1/ingest/turn", json=p1)
+        r2 = await client.post("/v1/ingest/turn", json=p2)
+        r3 = await client.post("/v1/ingest/turn", json=p3)
+        assert r1.status_code == 202 and r2.status_code == 202 and r3.status_code == 202
+
+        s1_id, t1_id = r1.json()["session_id"], r1.json()["turn_id"]
+        t2_id = r2.json()["turn_id"]
+        s2_id, t3_id = r3.json()["session_id"], r3.json()["turn_id"]
+        async with session_scope() as db:
+            repo_id = int((await db.get(AgentSession, s1_id)).repo_id)
+
+        # Finish ONLY Turn 1 of Session 1 -> Tier 2 MUST defer because repo still has queued Tier 1 turns!
+        assert (await dispatch("analyze_turn", {"turn_id": t1_id}))["status"] == "done"
+        early_col = await dispatch("collate_session", {"session_id": s1_id})
+        assert early_col["status"] == "deferred"
+
+        # Verify queue.defer() preserves attempts count so long Tier 1 queues never exhaust retries
+        async with session_scope() as db:
+            col_job = (
+                await db.execute(select(Job).where(Job.dedupe_key == f"collate:{s1_id}"))
+            ).scalar_one()
+            col_job_id = int(col_job.id)
+            col_job.attempts = 1
+        await job_queue.defer(col_job_id, delay_seconds=5, reason="waiting_for_tier1")
+        async with session_scope() as db:
+            refreshed_job = await db.get(Job, col_job_id)
+            assert refreshed_job is not None and refreshed_job.attempts == 0 and refreshed_job.status == "queued"
+
+        # Finish remaining Tier 1 turns across the repo
+        assert (await dispatch("analyze_turn", {"turn_id": t2_id}))["status"] == "done"
+        assert (await dispatch("analyze_turn", {"turn_id": t3_id}))["status"] == "done"
+
+        # Now run Tier 2 for Session 1 -> succeeds, but Tier 3 MUST NOT trigger yet because Session 2 is still pending!
+        col1 = await dispatch("collate_session", {"session_id": s1_id})
+        assert col1["status"] == "done"
+        assert col1["repo_synthesis_job_id"] is None
+
+        # Even if Tier 3 is attempted now, it MUST defer while Session 2 collation is still queued
+        early_syn = await dispatch("synthesize_repo", {"repo_id": repo_id, "window_sessions": 30})
+        assert early_syn["status"] == "deferred"
+
+        # Run Tier 2 for Session 2 (the final session) -> Tier 3 MUST automatically enqueue!
+        col2 = await dispatch("collate_session", {"session_id": s2_id})
+        assert col2["status"] == "done"
+        assert col2["repo_synthesis_job_id"] is not None
+
+        # Now Tier 3 runs cleanly and produces the sole must-do edit_existing RepoSuggestion
+        syn = await dispatch("synthesize_repo", {"repo_id": repo_id, "window_sessions": 30})
+        assert syn["status"] == "done"
+        assert syn["suggestions_upserted"] == 1
+
+        async with session_scope() as db:
+            sugs = (await db.execute(select(RepoSuggestion).where(RepoSuggestion.repo_id == repo_id))).scalars().all()
+            assert len(sugs) == 1
+            assert sugs[0].action == "edit_existing"
+            assert sugs[0].priority == "must_do"
+            assert float(sugs[0].total_credits or 0.0) == 0.0
+    finally:
+        set_llm_client(None)
+

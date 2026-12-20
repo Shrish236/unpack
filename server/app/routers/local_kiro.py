@@ -62,6 +62,8 @@ def _serialize_suggestion(row: RepoSuggestion) -> dict[str, Any]:
         "id": int(row.id),
         "fingerprint": row.fingerprint,
         "kind": row.kind,
+        "action": getattr(row, "action", None) or "edit_existing",
+        "priority": getattr(row, "priority", None) or "must_do",
         "title": row.title,
         "statement": row.statement,
         "target_path": row.target_path,
@@ -69,8 +71,6 @@ def _serialize_suggestion(row: RepoSuggestion) -> dict[str, Any]:
         "entity_key": row.entity_key,
         "session_count": int(row.session_count or 0),
         "occurrence_count": int(row.occurrence_count or 0),
-        "total_credits": round(float(row.total_credits or 0.0), 4),
-        "total_duration_ms": int(row.total_duration_ms or 0),
         "evidence": row.evidence if isinstance(row.evidence, list) else [],
         "status": row.status,
         "first_seen_at": _iso(row.first_seen_at),
@@ -83,6 +83,7 @@ def _summarize_workspace_snapshot(snapshot: dict[str, Any] | None) -> dict[str, 
         return None
     steering = snapshot.get("steering") or []
     skills = snapshot.get("skills") or []
+    repo_docs = snapshot.get("repo_docs") or []
     mcp_servers = snapshot.get("mcp_servers") or []
     specs = snapshot.get("specs") or []
     return {
@@ -104,6 +105,11 @@ def _summarize_workspace_snapshot(snapshot: dict[str, Any] | None) -> dict[str, 
                 "description": item.get("description", ""),
             }
             for item in skills
+            if isinstance(item, dict)
+        ],
+        "repo_docs": [
+            {"path": item.get("path", "")}
+            for item in repo_docs
             if isinstance(item, dict)
         ],
         "mcp_servers": [
@@ -276,16 +282,18 @@ async def get_kiro_repo_detail(
 
     findings_by_session: Counter[int] = Counter()
     friction_entities: dict[str, dict[str, Any]] = {}
+    friction_sessions: dict[str, set[int]] = {}
     for f in findings:
         findings_by_session[int(f.session_id)] += 1
-        if f.kind == "friction" and f.entity_key:
+        if f.kind in ("friction", "efficiency") and f.entity_key:
             bucket = friction_entities.setdefault(
                 f.entity_key,
-                {"entity_key": f.entity_key, "count": 0, "credits": 0.0, "duration_ms": 0},
+                {"entity_key": f.entity_key, "count": 0, "sessions": 0},
             )
             bucket["count"] += 1
-            bucket["credits"] = round(bucket["credits"] + float(f.cost_credits or 0.0), 4)
-            bucket["duration_ms"] += int(f.cost_ms or 0)
+            friction_sessions.setdefault(f.entity_key, set()).add(int(f.session_id))
+    for ek, sset in friction_sessions.items():
+        friction_entities[ek]["sessions"] = len(sset)
 
     tools_summary = [
         {
@@ -302,7 +310,7 @@ async def get_kiro_repo_detail(
     ]
     top_friction = sorted(
         friction_entities.values(),
-        key=lambda x: (-x["count"], -x["credits"], x["entity_key"]),
+        key=lambda x: (-x["sessions"], -x["count"], x["entity_key"]),
     )[:15]
 
     latest_snapshot = None
@@ -312,12 +320,13 @@ async def get_kiro_repo_detail(
             break
 
     status_rank = {"open": 0, "accepted": 1, "dismissed": 2}
+    priority_rank = {"must_do": 0, "recommended": 1}
     suggestions.sort(
         key=lambda row: (
             status_rank.get(row.status, 9),
+            priority_rank.get(getattr(row, "priority", "must_do"), 1),
             -int(row.session_count or 0),
             -int(row.occurrence_count or 0),
-            -float(row.total_credits or 0.0),
             int(row.id),
         )
     )
@@ -368,11 +377,32 @@ async def get_kiro_repo_detail(
     ).scalar_one_or_none()
     analysis_usage = await summarize_analysis_usage(db, repo_id=int(repo.id))
 
+    from ..pipeline.session_collation import repo_pending_collations_count, repo_pending_turns_count
+
+    pending_turns = await repo_pending_turns_count(db, int(repo.id))
+    pending_collations = await repo_pending_collations_count(db, int(repo.id))
+    synth_jobs = (
+        await db.execute(
+            select(Job.payload).where(
+                Job.type == "synthesize_repo",
+                Job.status.in_(["queued", "running"]),
+            )
+        )
+    ).scalars().all()
+    pending_synthesis = sum(
+        1 for p in synth_jobs if isinstance(p, dict) and str(p.get("repo_id")) == str(repo.id)
+    )
+
     return {
         "repo": {
             "owner": repo.owner,
             "name": repo.name,
             "full_name": f"{repo.owner}/{repo.name}",
+        },
+        "pipeline_status": {
+            "pending_turns": pending_turns,
+            "pending_collations": pending_collations,
+            "pending_synthesis": pending_synthesis,
         },
         "summary": {
             "sessions_count": len(sessions),
@@ -449,8 +479,6 @@ async def get_kiro_session_detail(
                 "entity_key": f.entity_key,
                 "rule_ref": f.rule_ref,
                 "quote": f.quote,
-                "cost_credits": round(float(f.cost_credits or 0.0), 4),
-                "cost_ms": int(f.cost_ms or 0),
                 "source": f.source,
             }
         )
@@ -482,6 +510,7 @@ async def get_kiro_session_detail(
                 "entities": tier0.get("entities") or [],
                 "context_usage_pct": tier0.get("context_usage_pct"),
                 "context_delta_pct": tier0.get("context_delta_pct"),
+                "turn_evaluation": tier0.get("turn_evaluation"),
                 "context_assessment": tier0.get("context_assessment"),
                 "rejected_llm": int(tier0.get("rejected_llm") or 0),
                 "findings": findings_by_turn.get(int(t.id), []),
@@ -804,31 +833,9 @@ async def refresh_kiro_analysis(
             run_after=base_ts + timedelta(milliseconds=idx),
         )
 
-    session_jobs_queued = 0
-    sessions_with_turns = sorted({int(t.session_id) for t in turns})
-    for s_idx, sid in enumerate(sessions_with_turns):
-        await enqueue(
-            db,
-            "collate_session",
-            {"session_id": sid},
-            dedupe_key=f"collate:{sid}",
-            run_after=base_ts + timedelta(milliseconds=len(turns) + 200 + s_idx),
-        )
-        session_jobs_queued += 1
-
-    synthesis_jobs_queued = 0
-    if body.include_synthesis:
-        window = max(1, min(int(body.window_sessions or 30), 100))
-        repos_with_turns = sorted({int(t.repo_id) for t in turns})
-        for r_idx, rid in enumerate(repos_with_turns):
-            await enqueue(
-                db,
-                "synthesize_repo",
-                {"repo_id": rid, "window_sessions": window},
-                run_after=base_ts + timedelta(milliseconds=len(turns) + 500 + len(sessions_with_turns) + r_idx),
-            )
-            synthesis_jobs_queued += 1
-
+    # Strict tier progression: only enqueue Tier 1 `analyze_turn` jobs here.
+    # Once all Tier 1 turns for a repo finish, Tier 2 `collate_session` runs automatically,
+    # and once all Tier 2 collations for that repo finish, Tier 3 `synthesize_repo` triggers automatically.
     await db.commit()
     return {
         "mode": "reparse_and_reanalyze",
@@ -836,10 +843,10 @@ async def refresh_kiro_analysis(
         "sessions_cleared": 0,
         "turns_reparsed": turns_reparsed,
         "turns_queued": len(turns),
-        "session_collations_queued": session_jobs_queued,
+        "session_collations_queued": 0,
         "suggestions_cleared": suggestions_cleared,
         "insights_cleared": insights_cleared,
-        "synthesis_jobs_queued": synthesis_jobs_queued,
+        "synthesis_jobs_queued": 0,
     }
 
 

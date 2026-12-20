@@ -257,12 +257,13 @@ def _print_repo_suggestions(detail: dict[str, Any], *, include_all: bool, show_d
 
     for idx, s in enumerate(visible, start=1):
         kind = str(s.get("kind") or "suggestion").upper()
+        action = str(s.get("action") or "edit_existing").replace("_", " ")
+        priority = str(s.get("priority") or "must_do").upper()
         status = str(s.get("status") or "open")
         target = s.get("target_path") or "-"
         print(
-            f"  {idx}. [{kind}] ({status}) {s.get('title', '')} "
-            f"[sessions={s.get('session_count', 0)}, hits={s.get('occurrence_count', 0)}, "
-            f"credits={float(s.get('total_credits') or 0.0):.2f}]"
+            f"  {idx}. [{priority} · {kind} · {action}] ({status}) {s.get('title', '')} "
+            f"[sessions={s.get('session_count', 0)}, hits={s.get('occurrence_count', 0)}]"
         )
         print(f"     {s.get('statement', '')}")
         if target != "-":
@@ -369,9 +370,11 @@ def _print_repo_insight(repo_name: str, insight: dict[str, Any] | None) -> None:
         print(f"\n  Top Pain Points ({len(pain_points)}):")
         for idx, pp in enumerate(pain_points, start=1):
             cat = str(pp.get("category") or "other").upper()
+            turns_n = int(pp.get("turns_affected") or 0)
+            turns_txt = f", turns={turns_n}" if turns_n else ""
             print(
                 f"    {idx}. [{cat}] {pp.get('title', '')} "
-                f"(sessions={pp.get('sessions_affected', 0)}, credits={float(pp.get('credits_affected') or 0.0):.2f})"
+                f"(sessions={pp.get('sessions_affected', 0)}{turns_txt})"
             )
             print(f"       {pp.get('impact_summary', '')}")
     ctx = insight.get("context_health") or {}
@@ -555,27 +558,8 @@ def _cmd_refresh(args: argparse.Namespace) -> int:
 
     report = sync_once(cfg, dry_run=False, repo_filter=args.repo)
 
-    synthesis_queued: list[str] = []
-    if not args.no_synthesize:
-        for repo_full in report.repos_synced:
-            if "/" not in repo_full:
-                continue
-            r_owner, r_name = repo_full.split("/", 1)
-            syn_path = (
-                f"/api/local/kiro/repos/{urllib.parse.quote(r_owner, safe='')}/"
-                f"{urllib.parse.quote(r_name, safe='')}/synthesize"
-            )
-            try:
-                _api_post_json(
-                    cfg.server_url,
-                    syn_path,
-                    {"window_sessions": int(args.window), "run_inline": False},
-                    token=cfg.token,
-                )
-                synthesis_queued.append(repo_full)
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-                pass
-
+    # Strict tier progression: do NOT eagerly queue Tier 3 synthesis while Tier 1 turns are queued.
+    # The worker automatically runs Tier 1 (all turns) -> Tier 2 (all sessions) -> Tier 3 (repo synthesis).
     summary_out = {
         "mode": "full_refresh",
         "server_reset": server_res,
@@ -585,7 +569,6 @@ def _cmd_refresh(args: argparse.Namespace) -> int:
         "turns_sent": report.turns_sent,
         "turns_spooled": report.turns_spooled,
         "repos_synced": report.repos_synced,
-        "synthesis_queued_for": synthesis_queued,
     }
     if args.json:
         print(json.dumps(summary_out, indent=2, ensure_ascii=False))
@@ -599,8 +582,7 @@ def _cmd_refresh(args: argparse.Namespace) -> int:
         f"  Re-synced fresh:    scanned={report.sessions_scanned} turns_sent={report.turns_sent} "
         f"spooled={report.turns_spooled}\n"
         f"  Repos synced:       {', '.join(report.repos_synced) or '(none)'}\n"
-        f"  Synthesis queued:   {', '.join(synthesis_queued) or '(none)'}\n"
-        "  Ensure `unpack server up` (worker) is running to finish Tier 1 turn analysis + Tier 2 synthesis."
+        "  Worker will strictly run: Tier 1 (all turns) -> Tier 2 (all sessions) -> Tier 3 (repo synthesis)."
     )
     return 0
 

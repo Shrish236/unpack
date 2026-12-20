@@ -49,8 +49,14 @@ async def job_slot(stop: asyncio.Event) -> None:
             await _sleep(stop, 1)
             continue
         try:
-            await dispatch(job["type"], job["payload"])
-            await queue.finish(job["id"])
+            res = await dispatch(job["type"], job["payload"])
+            if isinstance(res, dict) and res.get("status") == "deferred":
+                delay = float(res.get("retry_after") or 10.0)
+                reason = str(res.get("reason") or "waiting_for_lower_tiers")
+                log.info("deferring job %s (%s) for %.0fs: %s", job["id"], job["type"], delay, reason)
+                await queue.defer(job["id"], delay_seconds=delay, reason=reason)
+            else:
+                await queue.finish(job["id"])
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             retry_after = getattr(exc, "retry_after", None)

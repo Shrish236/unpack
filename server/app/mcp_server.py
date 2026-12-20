@@ -455,33 +455,106 @@ class ReadOnlyUnpackMCP:
         target = str(args.get("path") or "").strip().lower()
         steering = snap.get("steering") or []
         skills = snap.get("skills") or []
+        repo_docs = snap.get("repo_docs") or []
         mcps = snap.get("mcp_servers") or []
+
+        # Compute real usage stats across the scoped session or repo so analyzers validate existing files.
+        turn_stmt = select(Turn).where(Turn.repo_id == self.repo_id)
+        if self.session_id is not None:
+            turn_stmt = turn_stmt.where(Turn.session_id == self.session_id)
+        turns = list(db.execute(turn_stmt).scalars().all())
+        total_turns = len(turns)
+        session_ids_seen = {int(t.session_id) for t in turns}
+        total_sessions = len(session_ids_seen)
+        steering_turns: dict[str, int] = {}
+        steering_sessions: dict[str, set[int]] = {}
+        mcp_calls: dict[str, int] = {}
+        for t in turns:
+            for sp in (t.steering_loaded or []):
+                p = str(sp)
+                steering_turns[p] = steering_turns.get(p, 0) + 1
+                steering_sessions.setdefault(p, set()).add(int(t.session_id))
+            parsed = t.parsed if isinstance(t.parsed, dict) else {}
+            for tc in (parsed.get("tool_calls") or []):
+                if not isinstance(tc, dict):
+                    continue
+                if tc.get("is_mcp") and tc.get("mcp_server"):
+                    srv = str(tc["mcp_server"]).lower()
+                    mcp_calls[srv] = mcp_calls.get(srv, 0) + 1
 
         if target:
             for item in steering:
                 if isinstance(item, dict) and target in str(item.get("path") or "").lower():
-                    return {"kind": "steering", "path": item.get("path"), "inclusion": item.get("inclusion"), "text": str(item.get("text") or "")[:3000]}
+                    p = str(item.get("path") or "")
+                    return {
+                        "kind": "steering",
+                        "path": p,
+                        "inclusion": item.get("inclusion"),
+                        "file_match_pattern": item.get("file_match_pattern") or "",
+                        "loaded_in_turns": steering_turns.get(p, 0),
+                        "total_turns": total_turns,
+                        "loaded_in_sessions": len(steering_sessions.get(p, set())),
+                        "total_sessions": total_sessions,
+                        "text": str(item.get("text") or "")[:12000],
+                    }
             for sk in skills:
-                if isinstance(sk, dict) and (target in str(sk.get("name") or "").lower() or target in str(sk.get("path") or "").lower()):
-                    return {"kind": "skill", "name": sk.get("name"), "path": sk.get("path"), "description": sk.get("description"), "text": str(sk.get("text") or "")[:3000]}
+                if isinstance(sk, dict) and (
+                    target in str(sk.get("name") or "").lower() or target in str(sk.get("path") or "").lower()
+                ):
+                    return {
+                        "kind": "skill",
+                        "name": sk.get("name"),
+                        "path": sk.get("path"),
+                        "description": sk.get("description"),
+                        "text": str(sk.get("text") or "")[:12000],
+                    }
+            for doc in repo_docs:
+                if isinstance(doc, dict) and target in str(doc.get("path") or "").lower():
+                    return {
+                        "kind": "repo_doc",
+                        "path": doc.get("path"),
+                        "text": str(doc.get("text") or "")[:12000],
+                    }
             return {"error": f"workspace config item matching '{target}' not found"}
 
+        mcp_items = []
+        unused_mcps = []
+        for m in mcps[:20]:
+            if not isinstance(m, dict):
+                continue
+            mname = str(m.get("name") or "")
+            calls_n = mcp_calls.get(mname.lower(), 0)
+            mcp_items.append({"name": mname, "disabled": bool(m.get("disabled")), "calls_observed": calls_n})
+            if mname and not m.get("disabled") and calls_n == 0:
+                unused_mcps.append(mname)
+
         return {
+            "total_sessions": total_sessions,
+            "total_turns": total_turns,
             "steering": [
-                {"path": s.get("path"), "inclusion": s.get("inclusion"), "preview": str(s.get("text") or "")[:240]}
-                for s in steering[:20]
+                {
+                    "path": s.get("path"),
+                    "inclusion": s.get("inclusion"),
+                    "file_match_pattern": s.get("file_match_pattern") or "",
+                    "loaded_in_turns": steering_turns.get(str(s.get("path") or ""), 0),
+                    "loaded_in_sessions": len(steering_sessions.get(str(s.get("path") or ""), set())),
+                    "preview": str(s.get("text") or "")[:320],
+                }
+                for s in steering[:25]
                 if isinstance(s, dict)
             ],
             "skills": [
-                {"name": sk.get("name"), "path": sk.get("path"), "description": str(sk.get("description") or "")[:200]}
-                for sk in skills[:20]
+                {"name": sk.get("name"), "path": sk.get("path"), "description": str(sk.get("description") or "")[:240]}
+                for sk in skills[:25]
                 if isinstance(sk, dict)
             ],
-            "mcp_servers": [
-                {"name": m.get("name"), "transport": m.get("transport")}
-                for m in mcps[:20]
-                if isinstance(m, dict)
+            "repo_docs": [
+                {"path": d.get("path"), "preview": str(d.get("text") or "")[:320]}
+                for d in repo_docs[:10]
+                if isinstance(d, dict)
             ],
+            "mcp_servers": mcp_items,
+            "unused_mcp_servers": unused_mcps,
         }
 
     def _tool_get_existing_suggestions(self, db: Session, args: dict[str, Any]) -> dict[str, Any]:

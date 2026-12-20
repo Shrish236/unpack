@@ -33,7 +33,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
     return meta, text[match.end() :]
 
 
-def _read_markdown_item(path: Path, rel_path: str, scope: str) -> dict[str, Any] | None:
+def _read_markdown_item(path: Path, rel_path: str, scope: str, *, kind: str = "steering") -> dict[str, Any] | None:
     try:
         raw = path.read_bytes()[:MAX_FILE_BYTES].decode("utf-8", errors="replace")
     except OSError:
@@ -42,10 +42,11 @@ def _read_markdown_item(path: Path, rel_path: str, scope: str) -> dict[str, Any]
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
     return {
         "path": rel_path,
+        "kind": kind,
         "scope": scope,
         "content_hash": digest,
         "frontmatter": meta,
-        "inclusion": meta.get("inclusion", "always"),
+        "inclusion": meta.get("inclusion", "always" if kind == "steering" else "manual"),
         "file_match_pattern": meta.get("fileMatchPattern") or meta.get("file_match_pattern") or "",
         "description": meta.get("description", ""),
         "name": meta.get("name") or path.parent.name if path.name.upper() == "SKILL.MD" else path.stem,
@@ -86,10 +87,11 @@ def capture_workspace_snapshot(
     *,
     kiro_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Read Kiro steering docs, skills, MCP server metadata, specs, and AGENTS.md for a workspace."""
+    """Read Kiro steering docs, skills, MCP server metadata, specs, and repo guidance Markdown files."""
     user_kiro = kiro_dir or (Path.home() / ".kiro")
     steering: list[dict[str, Any]] = []
     skills: list[dict[str, Any]] = []
+    repo_docs: list[dict[str, Any]] = []
     mcp_servers: list[dict[str, Any]] = []
     specs: list[str] = []
 
@@ -99,15 +101,23 @@ def capture_workspace_snapshot(
         for md in sorted(ws_steering.rglob("*.md"))[:MAX_FILES_PER_KIND]:
             if md.is_file():
                 rel = md.relative_to(repo_root).as_posix()
-                item = _read_markdown_item(md, rel, "workspace")
+                item = _read_markdown_item(md, rel, "workspace", kind="steering")
                 if item:
                     steering.append(item)
 
     agents_md = repo_root / "AGENTS.md"
     if agents_md.is_file():
-        item = _read_markdown_item(agents_md, "AGENTS.md", "workspace")
+        item = _read_markdown_item(agents_md, "AGENTS.md", "workspace", kind="steering")
         if item:
             steering.append(item)
+
+    # Repo guidance docs (CLAUDE.md, README.md) so analyzers can propose edits to existing docs
+    for doc_name in ("CLAUDE.md", "README.md"):
+        doc_path = repo_root / doc_name
+        if doc_path.is_file():
+            item = _read_markdown_item(doc_path, doc_name, "workspace", kind="repo_doc")
+            if item:
+                repo_docs.append(item)
 
     # Global steering (~/.kiro/steering/*.md)
     global_steering = user_kiro / "steering"
@@ -115,7 +125,7 @@ def capture_workspace_snapshot(
         for md in sorted(global_steering.rglob("*.md"))[:MAX_FILES_PER_KIND]:
             if md.is_file():
                 rel = f"~/.kiro/steering/{md.relative_to(global_steering).as_posix()}"
-                item = _read_markdown_item(md, rel, "global")
+                item = _read_markdown_item(md, rel, "global", kind="steering")
                 if item:
                     steering.append(item)
 
@@ -129,7 +139,7 @@ def capture_workspace_snapshot(
         for skill_md in sorted(base_dir.rglob("SKILL.md"))[:MAX_FILES_PER_KIND]:
             if skill_md.is_file():
                 rel = f"{prefix}/{skill_md.relative_to(base_dir).as_posix()}"
-                item = _read_markdown_item(skill_md, rel, scope)
+                item = _read_markdown_item(skill_md, rel, scope, kind="skill")
                 if item:
                     skills.append(item)
 
@@ -145,6 +155,7 @@ def capture_workspace_snapshot(
     return {
         "steering": steering,
         "skills": skills,
+        "repo_docs": repo_docs,
         "mcp_servers": mcp_servers,
         "specs": specs,
     }

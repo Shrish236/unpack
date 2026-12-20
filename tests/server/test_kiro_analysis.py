@@ -245,16 +245,15 @@ async def test_turn_analysis_end_to_end_verifies_quotes_and_builds_suggestions(c
             assert "retry_http" in sess_a.running_state.get("summary", "")
 
             findings = (await db.execute(select(TurnFinding).where(TurnFinding.turn_id == t1_id))).scalars().all()
-            assert any(f.source == "tier0" and f.entity_key == "mcp:jira" for f in findings)
+            assert any(f.source == "tier0" and f.entity_key == "mcp:jira" and f.type == "retry_loop" for f in findings)
             assert any(f.source == "llm" and f.type == "correction" for f in findings)
             assert not any("Hallucinated" in f.statement for f in findings)
+            # Individual findings never stamp whole-turn credits
+            assert all(float(f.cost_credits or 0.0) == 0.0 for f in findings)
 
+            # Tier 1 is observation-only (1x): never auto-mints RepoSuggestion rows (Tier 3 owns repo_suggestions)
             sugs = (await db.execute(select(RepoSuggestion))).scalars().all()
-            kinds = {s.kind for s in sugs}
-            assert {"steering", "skill", "friction"} <= kinds
-            jira_sug = next(s for s in sugs if s.entity_key == "mcp:jira")
-            assert jira_sug.session_count == 2
-            assert jira_sug.total_credits == pytest.approx(0.84, abs=1e-3)
+            assert sugs == []
     finally:
         set_llm_client(None)
 
