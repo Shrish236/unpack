@@ -19,14 +19,14 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import session_scope
 from ..llm.agent_config import MCPScope
-from ..llm.client import LLMClient, get_llm_client, run_structured_llm
+from ..llm.client import LenientLLMModel, LLMClient, get_llm_client, run_structured_llm
 from ..llm.usage_ledger import record_llm_runs
 from ..models import (
     AgentSession,
@@ -44,7 +44,7 @@ log = logging.getLogger("unpack.repo_synthesis")
 SYNTHESIS_PROMPT_VERSION = 3
 
 
-class SynthesizedPainPoint(BaseModel):
+class SynthesizedPainPoint(LenientLLMModel):
     category: Literal[
         "goal_deviation",
         "efficiency_and_loops",
@@ -56,22 +56,22 @@ class SynthesizedPainPoint(BaseModel):
         "command_failures",
         "tool_misuse",
         "other",
-    ]
+    ] = "other"
     title: str = Field(min_length=4, max_length=140)
     impact_summary: str = Field(min_length=4, max_length=400)
     sessions_affected: int = Field(default=1, ge=0)
     evidence_finding_ids: list[int] = Field(default_factory=list)
 
 
-class SynthesizedContextHealth(BaseModel):
+class SynthesizedContextHealth(LenientLLMModel):
     summary: str = ""
     overload_sessions_count: int = Field(default=0, ge=0)
     noisy_steering_files: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
 
 
-class SynthesizedSuggestion(BaseModel):
-    kind: Literal["steering", "skill", "mcp_or_tool", "repo_doc", "workflow", "friction"]
+class SynthesizedSuggestion(LenientLLMModel):
+    kind: Literal["steering", "skill", "mcp_or_tool", "repo_doc", "workflow", "friction"] = "steering"
     action: Literal["edit_existing", "prune_or_scope", "create_new"] = "edit_existing"
     priority: Literal["must_do", "recommended"] = "must_do"
     title: str = Field(min_length=4, max_length=140)
@@ -82,8 +82,8 @@ class SynthesizedSuggestion(BaseModel):
     evidence_finding_ids: list[int] = Field(default_factory=list)
 
 
-class RepoSynthesisOutput(BaseModel):
-    executive_summary: str = Field(min_length=4, max_length=800)
+class RepoSynthesisOutput(LenientLLMModel):
+    executive_summary: str = Field(default="", max_length=800)
     pain_points: list[SynthesizedPainPoint] = Field(default_factory=list)
     context_health: SynthesizedContextHealth = Field(default_factory=SynthesizedContextHealth)
     suggestions: list[SynthesizedSuggestion] = Field(default_factory=list)

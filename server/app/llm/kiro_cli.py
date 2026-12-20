@@ -274,30 +274,59 @@ def parse_stream_json_output(stdout: str) -> tuple[str, str | None, dict[str, An
     return res.text, res.session_id, res.run_error
 
 
-_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def _scan_json_objects(text: str) -> list[str]:
+    """Return every syntactically valid top-level JSON object substring found in `text`."""
+    decoder = json.JSONDecoder()
+    found: list[str] = []
+    idx = 0
+    length = len(text)
+    while idx < length:
+        brace = text.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+        except json.JSONDecodeError:
+            idx = brace + 1
+            continue
+        if isinstance(obj, dict):
+            found.append(text[brace:end])
+        idx = max(end, brace + 1)
+    return found
 
 
 def extract_json_object(text: str) -> str:
-    """Pull a JSON object out of markdown fences or surrounding prose if Kiro added any wrapper text."""
+    """Pull a valid JSON object out of markdown fences or surrounding prose."""
     stripped = _strip_ansi(text).strip()
-    if stripped.startswith("{") and stripped.endswith("}"):
+    if not stripped:
         return stripped
-    # Prefer the last valid fenced JSON object block (handles prose narration before final ```json block).
+    # Fast path: the entire response is already one valid JSON object.
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            if isinstance(json.loads(stripped), dict):
+                return stripped
+        except json.JSONDecodeError:
+            pass
+    # Prefer the last valid JSON object inside a markdown code fence.
     fenced_blocks = _FENCED_JSON_RE.findall(stripped)
     for block in reversed(fenced_blocks):
         cand = block.strip()
         if cand.startswith("{") and cand.endswith("}"):
             try:
-                json.loads(cand)
-                return cand
+                if isinstance(json.loads(cand), dict):
+                    return cand
             except json.JSONDecodeError:
-                continue
-    if stripped.startswith("```"):
-        lines = stripped.splitlines()
-        if len(lines) >= 2 and lines[-1].strip() == "```":
-            stripped = "\n".join(lines[1:-1]).strip()
-    if stripped.startswith("{") and stripped.endswith("}"):
-        return stripped
+                pass
+        nested = _scan_json_objects(cand)
+        if nested:
+            return nested[-1]
+    # Scan the full text for valid balanced JSON objects (handles prose before/after/between).
+    scanned = _scan_json_objects(stripped)
+    if scanned:
+        return scanned[-1]
     start = stripped.find("{")
     end = stripped.rfind("}")
     if start != -1 and end > start:

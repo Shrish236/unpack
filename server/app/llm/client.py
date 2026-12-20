@@ -10,14 +10,158 @@ import logging
 import random
 import re
 import time
+import types
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, Union, get_args, get_origin
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic_core import PydanticUndefined
 
 from ..config import settings
 
 log = logging.getLogger("unpack.llm")
+
+_LITERAL_ALIASES: dict[str, str] = {
+    "behavior": "behaviour",
+    "steering": "behaviour",
+    "guidance": "behaviour",
+    "partially_aligned": "partial",
+    "mostly_aligned": "aligned",
+    "not_aligned": "deviated",
+    "off_track": "deviated",
+    "noop": "no_op",
+    "none": "no_op",
+    "loop": "looped",
+    "looping": "looped",
+    "minor": "minor_waste",
+    "moderate_waste": "minor_waste",
+    "high_waste": "wasteful",
+    "edit": "edit_existing",
+    "update": "edit_existing",
+    "update_existing": "edit_existing",
+    "modify_existing": "edit_existing",
+    "prune": "prune_or_scope",
+    "scope": "prune_or_scope",
+    "create": "create_new",
+    "new": "create_new",
+    "add_new": "create_new",
+    "high": "must_do",
+    "critical": "must_do",
+    "required": "must_do",
+    "medium": "recommended",
+    "low": "recommended",
+    "nice_to_have": "recommended",
+    "mcp": "mcp_or_tool",
+    "tool_or_mcp": "mcp_or_tool",
+    "tools": "mcp_or_tool",
+    "doc": "repo_doc",
+    "docs": "repo_doc",
+    "documentation": "repo_doc",
+    "steering_ignored": "rule_ignored",
+    "steering_missed": "rule_ignored",
+    "tool_error": "command_failure",
+    "tool_failure": "command_failure",
+    "skill_missed": "skill_unused",
+}
+
+
+def _unwrap_optional(annotation: Any) -> tuple[Any, bool]:
+    origin = get_origin(annotation)
+    if origin in (Union, types.UnionType):
+        args = [a for a in get_args(annotation) if a is not type(None)]
+        allow_none = len(args) < len(get_args(annotation))
+        if len(args) == 1:
+            return args[0], allow_none
+        return annotation, allow_none
+    return annotation, False
+
+
+def _field_max_length(finfo: Any) -> int | None:
+    for meta in getattr(finfo, "metadata", ()) or ():
+        ml = getattr(meta, "max_length", None)
+        if isinstance(ml, int) and ml > 0:
+            return ml
+    return None
+
+
+class LenientLLMModel(BaseModel):
+    """Base schema for structured LLM outputs that tolerates harmless formatting quirks."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_llm_quirks(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        out = dict(value)
+        for name, finfo in cls.model_fields.items():
+            if name not in out:
+                continue
+            raw_val = out[name]
+            inner, allow_none = _unwrap_optional(finfo.annotation)
+            origin = get_origin(inner)
+
+            if raw_val is None:
+                if allow_none:
+                    continue
+                if inner is str:
+                    out[name] = ""
+                    continue
+                if origin is list or finfo.default_factory is list:
+                    out[name] = []
+                    continue
+                if finfo.default is not PydanticUndefined:
+                    out[name] = finfo.default
+                    continue
+                if isinstance(inner, type) and issubclass(inner, BaseModel):
+                    out[name] = {}
+                    continue
+
+            if origin is list:
+                elem_args = get_args(inner)
+                elem_type = elem_args[0] if elem_args else Any
+                if isinstance(raw_val, str):
+                    raw_val = [raw_val] if raw_val.strip() else []
+                elif not isinstance(raw_val, list):
+                    raw_val = []
+                if elem_type is str:
+                    raw_val = [str(x).strip() for x in raw_val if x is not None and str(x).strip()]
+                elif elem_type is int:
+                    cleaned_ints: list[int] = []
+                    for x in raw_val:
+                        if isinstance(x, bool):
+                            continue
+                        if isinstance(x, (int, float)):
+                            cleaned_ints.append(int(x))
+                        elif isinstance(x, str) and x.strip().lstrip("-").isdigit():
+                            cleaned_ints.append(int(x.strip()))
+                    raw_val = cleaned_ints
+                out[name] = raw_val
+                continue
+
+            if origin is Literal:
+                allowed = get_args(inner)
+                if isinstance(raw_val, str) and raw_val not in allowed:
+                    norm = raw_val.strip().lower().replace("-", "_").replace(" ", "_")
+                    mapped = _LITERAL_ALIASES.get(norm, norm)
+                    if norm in allowed:
+                        out[name] = norm
+                    elif mapped in allowed:
+                        out[name] = mapped
+                    elif "other" in allowed:
+                        out[name] = "other"
+                    elif "unknown" in allowed:
+                        out[name] = "unknown"
+                    elif finfo.default is not PydanticUndefined and finfo.default in allowed:
+                        out[name] = finfo.default
+                    elif allowed:
+                        out[name] = allowed[0]
+                continue
+
+            if isinstance(raw_val, str):
+                max_len = _field_max_length(finfo)
+                if max_len is not None and len(raw_val) > max_len:
+                    out[name] = raw_val[:max_len].rstrip()
+        return out
 
 
 def _repair_system_prompt(schema: type[BaseModel]) -> str:
@@ -509,9 +653,28 @@ def _strip_code_fence(text: str) -> str:
     return stripped
 
 
+def _short_parse_error(exc: BaseException) -> str:
+    """Concise, single-line summary of a JSON parse or Pydantic validation failure."""
+    if isinstance(exc, ValidationError):
+        errs = exc.errors()
+        if errs:
+            first = errs[0]
+            loc = ".".join(str(p) for p in first.get("loc") or ()) or "root"
+            msg = str(first.get("msg") or "invalid")
+            extra = f" (+{len(errs) - 1} more)" if len(errs) > 1 else ""
+            return f"{loc}: {msg}{extra}"[:160]
+    return str(exc).replace("\n", " ")[:160]
+
+
 def _parse_json(text: str, schema: type[BaseModel]) -> Any:
     cleaned = _strip_code_fence(text)
-    obj = json.loads(cleaned)
+    try:
+        obj = json.loads(cleaned)
+    except json.JSONDecodeError:
+        from .kiro_cli import extract_json_object
+
+        extracted = extract_json_object(text)
+        obj = json.loads(extracted)
     return schema.model_validate(obj)
 
 
@@ -681,6 +844,15 @@ async def run_structured_llm(
                 parsed = _parse_json(raw.text, schema)
                 return LLMInvocationResult(output=parsed, model=raw.model, calls=calls)
             except (json.JSONDecodeError, ValidationError, ValueError) as parse_exc:
+                parse_detail = _short_parse_error(parse_exc)
+                snippet = (raw.text or "").replace("\n", " ")[:220]
+                log.warning(
+                    "%s %s JSON validation failed (%s); snippet=%r; attempting repair",
+                    purpose,
+                    model,
+                    parse_detail,
+                    snippet,
+                )
                 # Attempt one JSON repair call using LLM_MODEL_REPAIR (or the same model)
                 repair_started = time.monotonic()
                 repair_model = settings.LLM_MODEL_REPAIR or model
@@ -714,8 +886,10 @@ async def run_structured_llm(
                     return LLMInvocationResult(output=parsed, model=raw.model, calls=calls)
                 except Exception as repair_exc:
                     repair_ms = int((time.monotonic() - repair_started) * 1000)
-                    last_error = f"parse failed ({parse_exc}); repair failed ({repair_exc})"
-                    why[model] = "returned invalid JSON"
+                    repair_detail = _short_parse_error(repair_exc)
+                    log.warning("%s %s JSON repair also failed (%s)", purpose, repair_model, repair_detail)
+                    last_error = f"parse failed ({parse_detail}); repair failed ({repair_detail})"
+                    why[model] = f"returned invalid JSON ({parse_detail})"
                     calls.append(
                         LLMCallRecord(
                             purpose="json_repair",

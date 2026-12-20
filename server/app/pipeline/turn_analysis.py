@@ -14,13 +14,13 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field, field_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import session_scope
-from ..llm.client import LLMClient, get_llm_client, run_structured_llm
+from ..llm.client import LenientLLMModel, LLMClient, get_llm_client, run_structured_llm
 from ..models import AgentSession, Turn, TurnFinding
 from .kiro_transcript import KiroParsedTurn, KiroSessionMeta, parse_kiro_session, sanitize_for_pg
 
@@ -78,7 +78,7 @@ def quote_in_turn(
     return prev_turn is not None and _matches_haystack(quote, prev_turn.searchable_texts())
 
 
-class TurnEvaluation(BaseModel):
+class TurnEvaluation(LenientLLMModel):
     goal_summary: str = Field(default="", max_length=240)
     outcome_achieved: str = Field(default="", max_length=260)
     alignment: Literal["aligned", "partial", "deviated", "blocked", "no_op"] = "aligned"
@@ -93,8 +93,8 @@ class TurnEvaluation(BaseModel):
     skills_missed: list[str] = Field(default_factory=list)
 
 
-class LLMTurnFinding(BaseModel):
-    kind: Literal["behaviour", "skill", "tool", "context", "efficiency", "friction"]
+class LLMTurnFinding(LenientLLMModel):
+    kind: Literal["behaviour", "skill", "tool", "context", "efficiency", "friction"] = "behaviour"
     type: Literal[
         "output_deviated",
         "excessive_tool_calls",
@@ -118,20 +118,20 @@ class LLMTurnFinding(BaseModel):
         "stale_context",
         "missing_context",
         "other",
-    ]
+    ] = "other"
     statement: str = Field(min_length=4, max_length=300)
     entity_key: str | None = None
     rule_ref: str | None = None
     quote: str = Field(min_length=4, max_length=500)
 
 
-class ContextAssessment(BaseModel):
+class ContextAssessment(LenientLLMModel):
     useful_context: list[str] = Field(default_factory=list)
     unhelpful_or_noisy_context: list[str] = Field(default_factory=list)
     overload_cause: str = ""
 
 
-class LLMTurnAnalysisOutput(BaseModel):
+class LLMTurnAnalysisOutput(LenientLLMModel):
     turn_evaluation: TurnEvaluation = Field(default_factory=TurnEvaluation)
     findings: list[LLMTurnFinding] = Field(default_factory=list)
     session_goal: str = ""
@@ -139,6 +139,22 @@ class LLMTurnAnalysisOutput(BaseModel):
     established_decisions: list[str] = Field(default_factory=list)
     open_requests: list[str] = Field(default_factory=list)
     context_assessment: ContextAssessment = Field(default_factory=ContextAssessment)
+
+    @field_validator("findings", mode="before")
+    @classmethod
+    def _drop_empty_findings(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return []
+        kept: list[Any] = []
+        for item in value:
+            if isinstance(item, LLMTurnFinding):
+                kept.append(item)
+            elif isinstance(item, dict):
+                stmt = str(item.get("statement") or "").strip()
+                quote = str(item.get("quote") or "").strip()
+                if len(stmt) >= 4 and len(quote) >= 4:
+                    kept.append(item)
+        return kept
 
 
 _TURN_SYSTEM_PROMPT = """You are Unpack's Tier 1 single-turn evaluator for an AI coding agent turn in Kiro.
