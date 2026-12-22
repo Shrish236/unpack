@@ -1,4 +1,4 @@
-.PHONY: help install dev-server dev-worker dev-ui build-ui test lint clean
+.PHONY: help install dev-server dev-worker dev-ui build-ui cli-wheel test lint clean
 
 help:
 	@echo "Unpack Development Tasks:"
@@ -32,6 +32,11 @@ dev-ui:
 
 build-ui:
 	cd web && npm run build
+
+cli-wheel:
+	rm -rf dist/cli
+	uv build --wheel --out-dir dist/cli packaging/cli
+	cd dist/cli && sha256sum *.whl > SHA256SUMS
 
 clean:
 	find . -type d -name "__pycache__" -exec rm -rf {} +
