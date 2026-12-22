@@ -1,0 +1,345 @@
+"""Checks an uploaded session and stores it with its results."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from unpack_core.checks import check_versions, run_checks
+from unpack_core.checks.skills import mcp_use
+from unpack_core.kiro_transcript import sanitize_for_pg
+from unpack_core.schema import (
+    FINDING_FORMAT,
+    Finding,
+    SessionSummary,
+    UnsupportedFormat,
+    load_session,
+    validation_errors,
+)
+from unpack_core.secrets import SecretScanner
+from unpack_core.timeline import build_timeline
+from unpack_core.workspace import Workspace
+
+from ..config import settings
+from ..errors import ApiError
+from ..jobs.queue import enqueue
+from ..models import Device, GuidanceFile, Member, Repo, Session, SessionFinding, Team, User
+from ..security import keyed_hash, new_id
+from ..storage.blobs import blobs
+
+
+class RepoIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    owner: str = Field(min_length=1, max_length=200, pattern=r"^[\w.~-]+$")
+    name: str = Field(min_length=1, max_length=200, pattern=r"^[\w. -]+$")
+    default_branch: str = Field(default="main", max_length=250)
+    remote_url: str | None = Field(default=None, max_length=500)
+
+
+class GuidanceIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    path: str = Field(max_length=500)
+    kind: Literal["steering", "skill", "repo_doc"]
+    scope: str = Field(max_length=20)
+    content_hash: str = Field(max_length=64)
+    name: str = Field(default="", max_length=300)
+    description: str | None = Field(default="", max_length=4000)
+    inclusion: str | None = Field(default="", max_length=100)
+    file_match_pattern: str | None = Field(default="", max_length=1000)
+    text: str = Field(default="", max_length=40_000)
+    first_line: int = 1
+
+
+class CommandsIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    make: list[str] | None = Field(default=None, max_length=2000)
+    scripts: list[str] | None = Field(default=None, max_length=2000)
+
+
+class Upload(BaseModel):
+    """The body of PUT /api/v1/sessions/{id}. It names no user or team: the token does."""
+
+    model_config = ConfigDict(extra="ignore")
+    format: int
+    agent: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,30}$")
+    revision: int = Field(ge=1, lt=2**62)
+    repo: RepoIn
+    capture_mode: Literal["full", "metadata"]
+    finished: bool
+    imported: bool = False
+    ai: Literal["done", "waiting", "off"]
+    session: str
+    guidance: list[GuidanceIn] | None = Field(default=None, max_length=400)
+    commands: CommandsIn | None = None
+    findings: list[Finding] = Field(max_length=500)
+    summary: SessionSummary
+    versions: dict[str, Any] = Field(default_factory=dict)
+
+
+def group_key(repo_id: int, f: Finding) -> str:
+    """The same problem in different sessions gets the same key."""
+    return keyed_hash(str(repo_id), f.type, target_of(f))
+
+
+def target_of(f: Finding) -> str:
+    """What the problem is about, without details that differ from session to session."""
+    rule = f.data.get("rule")
+    if isinstance(rule, dict) and rule.get("text"):
+        return f"{rule.get('path', '')}: {' '.join(str(rule['text']).split())}"
+    if f.type == "false_claim":
+        return str(f.data.get("claim", ""))
+    if f.type in ("human_correction", "rewritten_later", "untested_edit", "ends_with_failing_tests", "outside_limits", "impossible_suggestion"):
+        return ""  # the habit is the problem, not the one file
+    if f.type == "repeated_read":
+        return ""
+    return " ".join(f.target.split())[:500]
+
+
+def _parse(raw: bytes) -> Upload:
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise ApiError(400, "invalid_json", "the upload is not valid JSON") from exc
+    if isinstance(data, dict) and data.get("format") != FINDING_FORMAT:
+        raise ApiError(426, "cli_too_old", "this version of Unpack is too old or too new for the server; update it")
+    try:
+        return Upload.model_validate(data)
+    except ValueError as exc:
+        first = exc.errors()[0] if hasattr(exc, "errors") else {}
+        where = ".".join(str(p) for p in first.get("loc", ()))
+        raise ApiError(422, "invalid_upload", f"{where}: {first.get('msg', 'not valid')}") from exc  # never the value itself
+
+
+def _figures(up: Upload) -> dict[str, Any]:
+    """What is read from the session itself, and the check that results point at real events."""
+    try:
+        load_session(up.session)
+    except UnsupportedFormat as exc:
+        raise ApiError(422, "unsupported_format", str(exc)) from exc
+    except Exception as exc:
+        raise ApiError(422, "invalid_session", "the session is not valid ATIF") from exc
+    if validation_errors(up.session):
+        raise ApiError(422, "invalid_session", "the session breaks the ATIF rules")
+    head: dict[str, Any] = {}
+    steps: set[int] = set()
+    main_id = None
+    last = None
+    for line in up.session.splitlines():
+        r = json.loads(line)
+        if r["type"] == "trajectory" and main_id is None:
+            main_id, head = r["trajectory_id"], r["trajectory"]
+        elif r["type"] == "step" and r["trajectory_id"] == main_id:
+            steps.add(r["step"]["step_id"])
+            last = r["step"].get("start_time") or last
+    for f in up.findings:
+        if not set(f.steps) <= steps:
+            raise ApiError(422, "unknown_event", f"a {f.type} result points at an event that is not in the session")
+    if len({f.key for f in up.findings}) != len(up.findings):
+        raise ApiError(422, "duplicate_result", "two results have the same key")
+
+    def _time(v: Any) -> datetime | None:
+        try:
+            t = datetime.fromisoformat(str(v))
+        except ValueError:
+            return None
+        return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+    try:
+        tools = tools_used(up.session)
+    except (KeyError, TypeError, AttributeError):
+        tools = None
+    started = min(_time(head.get("start_time")) or datetime.now(UTC), datetime.now(UTC) + timedelta(minutes=5))
+    return {
+        "title": head.get("title"), "model": str(((head.get("agent") or {}).get("model") or {}).get("name") or "unknown")[:200],
+        "started_at": started, "ended_at": _time(head.get("end_time")) or _time(last), "tools": tools,
+    }
+
+
+def tools_used(atif_text: str) -> dict[str, dict[str, int]]:
+    """Connected tools (MCP) the session had, and how their calls went."""
+    out: dict[str, dict[str, int]] = {}
+    for line in atif_text.splitlines()[:2]:
+        r = json.loads(line)
+        if r["type"] == "trajectory":
+            out = {str(m.get("name"))[:200]: {"calls": 0, "failed": 0} for m in (r["trajectory"].get("agent") or {}).get("mcp_servers") or []}
+    for name, row in mcp_use(build_timeline(atif_text)).items():
+        out[name[:200]] = {"calls": row["calls"], "failed": row["failed"]}
+    return out
+
+
+def guidance_used(up: Upload) -> dict[str, Any] | None:
+    """Which version of each guidance file the session had, and whether the agent loaded it."""
+    if up.guidance is None:
+        return None
+    tl = build_timeline(up.session)
+    loaded = tl.loaded_guidance()
+    skills = {e.command or e.name for e in tl.events if e.kind == "skill"}
+    out = {}
+    for g in up.guidance:
+        used = g.path in loaded or (g.kind == "skill" and (g.name in loaded or g.name in skills))
+        out[g.path] = {"hash": g.content_hash, "loaded": used, "kind": g.kind, "scope": g.scope, "name": g.name}
+    return out
+
+
+def _scrub(up: Upload) -> Upload:
+    """Second safety net. The laptop already did this with the project's own secret values."""
+    scanner = SecretScanner(None, include_process_env=False)
+    lines = [scanner.redact_json_line(x, {})[0] if x.strip() else x for x in up.session.split("\n")]
+    if None in lines:
+        raise ApiError(422, "unsupported_format", "the session is not ATIF")
+    up.session = "\n".join(lines)
+    up.findings = [Finding.model_validate(x) for x in scanner.redact_value([f.model_dump() for f in up.findings], {})[0]]
+    up.summary = SessionSummary.model_validate(scanner.redact_value(up.summary.model_dump(), {})[0])
+    if up.guidance:
+        up.guidance = [GuidanceIn.model_validate(x) for x in scanner.redact_value([g.model_dump() for g in up.guidance], {})[0]]
+    return up
+
+
+def prepare(raw: bytes) -> tuple[Upload, dict[str, Any], dict[str, Any] | None]:
+    """All the checks that need no database. Runs in a thread, because it is pure computing."""
+    up = _scrub(_parse(raw))
+    up.versions = sanitize_for_pg(up.versions)  # the database refuses some characters in plain columns
+    return up, sanitize_for_pg(_figures(up)), sanitize_for_pg(guidance_used(up))
+
+
+async def _team_for(db: AsyncSession, device: Device, user: User, repo: RepoIn) -> Team:
+    """The machine's team if the user is still a member and the team takes this repo. Otherwise the personal space."""
+    from ..deps import personal_team
+
+    if device.team_id is not None:
+        team = await db.get(Team, device.team_id)
+        if team is not None and await db.get(Member, (team.id, user.id)) is not None:
+            owners = {str(o).lower() for o in team.repo_owners or []}
+            if not owners or repo.owner.lower() in owners:
+                return team
+    return await personal_team(db, user)
+
+
+async def _repo(db: AsyncSession, team: Team, info: RepoIn) -> Repo:
+    find = select(Repo).where(Repo.team_id == team.id, func.lower(Repo.owner) == info.owner.lower(), func.lower(Repo.name) == info.name.lower())
+    repo = (await db.execute(find)).scalar_one_or_none()
+    if repo is None:
+        await db.execute(pg_insert(Repo).values(
+            public_id=new_id(), team_id=team.id, owner=info.owner, name=info.name, default_branch=info.default_branch, remote_url=info.remote_url,
+        ).on_conflict_do_nothing())
+        repo = (await db.execute(find)).scalar_one()
+    return repo
+
+
+async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, figures: dict[str, Any], used: dict[str, Any] | None) -> tuple[Session, bool]:
+    """Save the newest version of a session. Returns it, and whether this upload changed anything."""
+    if not re.fullmatch(r"[\w.-]{4,120}", external_id):
+        raise ApiError(400, "invalid_id", "the session id is not valid")
+    user = await db.get(User, device.user_id)
+    assert user is not None
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"{user.id}:{up.agent}:{external_id}"})
+    row = (await db.execute(select(Session).where(
+        Session.user_id == user.id, Session.agent == up.agent, Session.external_id == external_id))).scalar_one_or_none()
+    if row is not None and row.revision >= up.revision:
+        return row, False
+    if row is not None:
+        team = await db.get(Team, row.team_id)  # a session stays where it first went
+        assert team is not None
+        same = await db.get(Repo, row.repo_id)
+        repo = same if same and (same.owner.lower(), same.name.lower()) == (up.repo.owner.lower(), up.repo.name.lower()) else await _repo(db, team, up.repo)
+    else:
+        team = await _team_for(db, device, user, up.repo)
+        repo = await _repo(db, team, up.repo)
+    old_repo = row.repo_id if row is not None else None
+    old_blob = row.blob if row is not None else None
+    blob = blobs.write(team.id, {"session": up.session, "guidance": [g.model_dump() for g in up.guidance] if up.guidance is not None else None})
+    s = up.summary
+    values = {
+        "team_id": team.id, "repo_id": repo.id, "device_id": device.id, "revision": up.revision, "capture_mode": up.capture_mode,
+        "finished": up.finished, "imported": up.imported, "ai": up.ai, "summary": s.model_dump(), "outcome": s.outcome, "credits": s.credits,
+        "turns": s.turns, "corrections": s.human_corrections, "tool_calls": s.tool_calls, "failed_calls": s.failed_tool_calls,
+        "guidance": used, "versions": up.versions, "blob": blob, "updated_at": datetime.now(UTC), **figures,
+    }
+    if row is None:
+        row = Session(public_id=new_id(), user_id=user.id, agent=up.agent, external_id=external_id, **values)
+        db.add(row)
+    else:
+        for k, v in values.items():
+            setattr(row, k, v)
+    if up.commands is not None and not up.imported:
+        repo.commands = up.commands.model_dump()
+    await db.flush()
+    await save_findings(db, row, up.findings)
+    for g in up.guidance or []:
+        if g.scope == "workspace" and up.capture_mode == "full":  # personal files stay with their owner
+            await db.execute(pg_insert(GuidanceFile).values(
+                repo_id=repo.id, path=g.path, content_hash=g.content_hash, body=g.model_dump(),
+            ).on_conflict_do_nothing())
+    await queue_grouping(db, repo.id)
+    if old_repo is not None and old_repo != repo.id:
+        await queue_grouping(db, old_repo)
+    await db.commit()
+    blobs.delete(old_blob)
+    return row, True
+
+
+def counts(f: Finding) -> bool:
+    """A result that says something went wrong, as far as anyone can tell."""
+    return f.severity == "problem" and f.verdict not in ("justified", "not_enough_evidence")
+
+
+async def save_findings(db: AsyncSession, row: Session, findings: list[Finding]) -> None:
+    """Replace a session's results. "Marked wrong" by the user survives."""
+    wrong = set((await db.execute(select(SessionFinding.key).where(
+        SessionFinding.session_id == row.id, SessionFinding.marked_wrong.is_(True)))).scalars())
+    await db.execute(delete(SessionFinding).where(SessionFinding.session_id == row.id))
+    for f in findings:
+        db.add(SessionFinding(
+            public_id=new_id(), session_id=row.id, key=f.key, type=f.type, severity=f.severity, confidence=f.confidence, verdict=f.verdict,
+            credits=f.cost.credits, group_key=group_key(row.repo_id, f), body=f.model_dump(), marked_wrong=f.key in wrong,
+        ))
+    row.problems = sum(counts(f) and f.key not in wrong for f in findings)
+
+
+async def queue_grouping(db: AsyncSession, repo_id: int) -> None:
+    await enqueue(db, "group_repo", {"repo_id": repo_id}, dedupe_key=f"group:{repo_id}",
+                  run_after=datetime.now(UTC) + timedelta(seconds=settings.GROUP_DELAY_SECONDS))
+
+
+async def recheck(db: AsyncSession, row: Session) -> bool:
+    """Run today's code checks again on a stored session. Verdicts for unchanged results are kept."""
+    if row.blob is None or row.capture_mode != "full":
+        return False
+    data = blobs.read(row.blob)
+    # File lists and make targets stay on the laptop, so checks that need them keep their old results.
+    tl = build_timeline(data["session"])
+    ws = Workspace(guidance=data["guidance"] or [])
+    fresh, _ = run_checks(tl, ws)
+    old = {f.key: f for f in (Finding.model_validate(b) for b in (await db.execute(
+        select(SessionFinding.body).where(SessionFinding.session_id == row.id))).scalars())}
+    merged = []
+    for f in fresh:
+        o = old.get(f.key)
+        if o is not None and o.verdict != "not_reviewed":
+            f = f.model_copy(update={"verdict": o.verdict, "verdict_reason": o.verdict_reason, "cause": o.cause})
+        merged.append(f)
+    have = {f.key for f in merged}
+    merged += [f for k, f in old.items() if k not in have and (f.confidence == "ai_review" or f.type == "impossible_suggestion")]
+    await save_findings(db, row, merged)
+    row.versions = {**(row.versions or {}), "checks": check_versions()}
+    row.tools = tools_used(data["session"])
+    await queue_grouping(db, row.repo_id)
+    return True
+
+
+async def queue_rechecks(db: AsyncSession, limit: int = 300) -> int:
+    """Stored sessions that were checked by an older version of a check, or before tools were counted, are checked again."""
+    seen = Session.versions["checks"]
+    older = or_(Session.tools.is_(None), *(func.coalesce(seen[name].as_integer(), 0) < version for name, version in check_versions().items()))
+    ids = (await db.execute(select(Session.id).where(
+        Session.blob.is_not(None), Session.capture_mode == "full", Session.finished.is_(True), older).order_by(Session.id.desc()).limit(limit))).scalars().all()
+    for i in ids:
+        await enqueue(db, "recheck", {"session_id": i}, dedupe_key=f"recheck:{i}", max_attempts=2)
+    return len(ids)

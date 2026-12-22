@@ -1,3 +1,3 @@
-"""Unpack developer CLI and Git hook package."""
+"""The Unpack command-line program."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

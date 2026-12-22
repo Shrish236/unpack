@@ -50,9 +50,6 @@ services:
   worker:
     <<: *app
     command: ["python", "-m", "server.app.jobs.worker"]
-    environment:
-      INTERNAL_API_URL: http://api:8000  # the worker renders screenshots through the API
-    shm_size: 1gb  # Chromium crashes with Docker's default 64 MB /dev/shm
     depends_on:
       migrate:
         condition: service_completed_successfully

@@ -1,0 +1,297 @@
+"""A flat, ordered view of one ATIF session, which is all the checks look at.
+
+Nothing here knows which agent wrote the session. Shell commands are already read (see shell.py), so
+`cat > file` appears as an edit and `cat file` as a read.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from .schema import EXT, UNKNOWN
+from .shell import ShellFacts, read_shell, relative
+
+_OLD_KEYS = ("oldStr", "old_string", "old_str", "oldText", "old_text", "old_content")
+_NEW_KEYS = ("newStr", "new_string", "new_str", "newText", "new_text", "new_content")
+_BODY_KEYS = ("text", "content", "file_text", "fileText", "contents", "body")
+CODE_FILE = re.compile(
+    r"\.(?:py|js|jsx|ts|tsx|mjs|cjs|go|rs|java|kt|kts|rb|php|c|cc|cpp|h|hpp|cs|swift|scala|sh|sql|vue|svelte|ex|exs|lua|r|dart)$",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class Change:
+    """One file changed by one action."""
+
+    path: str
+    old: str | None  # the text replaced; None when the log doesn't say
+    new: str | None
+    whole_file: bool = False
+    deleted: bool = False
+
+
+@dataclass
+class Event:
+    step: int
+    turn: int
+    kind: str  # user | say | thinking | read | edit | shell | search | skill | tool | note
+    text: str = ""
+    name: str = ""
+    command: str = ""
+    output: str = ""
+    failed: bool = False
+    denied: bool = False
+    denied_by: str = ""  # user | policy
+    path: str = ""  # the file the action was aimed at, even when it was denied or failed
+    finished: bool = True
+    reads: list[str] = field(default_factory=list)
+    read_part: dict[str, str] = field(default_factory=dict)
+    changes: list[Change] = field(default_factory=list)
+    shell: ShellFacts | None = None
+    args: dict[str, Any] = field(default_factory=dict)
+    note: str = ""  # for kind == "note": compaction, rollback, guidance_loaded, error_shown, ...
+    ext: dict[str, Any] = field(default_factory=dict)
+    credits_so_far: float | None = None
+    time: str = ""
+
+    @property
+    def is_test(self) -> bool:
+        return bool(self.shell and self.shell.ran_tests and not self.denied)
+
+    @property
+    def edits_code(self) -> bool:
+        return any(CODE_FILE.search(c.path) for c in self.changes)
+
+
+@dataclass
+class Timeline:
+    session_id: str
+    events: list[Event]
+    turns: list[dict[str, Any]]
+    root: str = ""
+    agent: str = ""
+    model: str = ""
+    complete: bool = False
+    capture_mode: str = "full"
+    guidance: Any = UNKNOWN  # list of {path, kind, content_hash, ...} or "unknown"
+    subagents: list[dict[str, Any]] = field(default_factory=list)
+    credits: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def copied_turns(self) -> set[int]:
+        return {t["turn"] for t in self.turns if t.get("copied")}
+
+    def users(self) -> list[Event]:
+        return [e for e in self.events if e.kind == "user"]
+
+    def final_answer(self, turn: int | None = None) -> Event | None:
+        says = [e for e in self.events if e.kind == "say" and (turn is None or e.turn == turn)]
+        if not says:
+            return None
+        # Only the last thing said counts as the answer, and only when no action follows it.
+        after = [e for e in self.events if e.step > says[-1].step and e.turn == says[-1].turn
+                 and e.kind in ("edit", "shell", "read", "tool")]
+        return None if after else says[-1]
+
+    def loaded_guidance(self, before: int | None = None) -> dict[str, int]:
+        """path -> first step at which the log shows the file being given to, or read by, the agent."""
+        out: dict[str, int] = {}
+        for e in self.events:
+            if before is not None and e.step >= before:
+                break
+            if e.note == "guidance_loaded":
+                # The start-of-session record can be written late, but describes the start.
+                at = 0 if e.ext.get("mode") == "session_start" else e.step
+                for p in e.ext.get("paths", []):
+                    out.setdefault(relative(p, "", self.root), at)
+            for p in e.reads:
+                if not e.failed:
+                    out.setdefault(p, e.step)
+        if before is not None:
+            for e in self.events:
+                if e.note == "guidance_loaded" and e.ext.get("mode") == "session_start":
+                    for p in e.ext.get("paths", []):
+                        out.setdefault(relative(p, "", self.root), 0)
+        return out
+
+    def credits_at(self, step: int, *, after: bool = False) -> float | None:
+        """The running credit total when `step` was reached."""
+        best: float | None = None
+        for e in self.events:
+            if e.credits_so_far is None:
+                continue
+            if e.step < step or (e.step == step):
+                best = e.credits_so_far
+            elif after:
+                return e.credits_so_far
+            else:
+                break
+        return best
+
+    def total_credits(self) -> float | None:
+        if self.credits:
+            return round(sum(self.credits.values()), 6)
+        known = [t["credits"] for t in self.turns if t.get("credits") is not None and not t.get("copied")]
+        return round(sum(known), 6) if known else None
+
+    @property
+    def subagents_changed_unknown(self) -> bool:
+        """Work done by a subagent that the log doesn't let us see."""
+        return any(not s["log_found"] or s["edits"] for s in self.subagents)
+
+
+def _pick(args: dict[str, Any], keys: tuple[str, ...]) -> str | None:
+    for k in keys:
+        if isinstance(args.get(k), str):
+            return args[k]
+    return None
+
+
+def _changes(kind: str, body: dict[str, Any], args: dict[str, Any], cwd: str, root: str) -> list[Change]:
+    if kind == "file_write":
+        path = relative(body.get("path", ""), cwd, root)
+        nested = args.get("edits")
+        if isinstance(nested, list) and nested:
+            return [
+                Change(path, _pick(e, _OLD_KEYS), _pick(e, _NEW_KEYS)) for e in nested if isinstance(e, dict)
+            ]
+        old, new = _pick(args, _OLD_KEYS), _pick(args, _NEW_KEYS)
+        if new is not None or old is not None:
+            return [Change(path, old, new)]
+        text = _pick(args, _BODY_KEYS)
+        if body.get("operation") == "append":
+            return [Change(path, "", text)]
+        return [Change(path, None, text, whole_file=text is not None)]
+    if kind == "file_delete":
+        return [Change(relative(body.get("path", ""), cwd, root), None, None, deleted=True)]
+    if kind == "file_move":
+        return [
+            Change(relative(body.get("source", ""), cwd, root), None, None, deleted=True),
+            Change(relative(body.get("destination", ""), cwd, root), None, None),
+        ]
+    return []
+
+
+def _text(parts: list[dict[str, Any]] | None) -> str:
+    return "\n".join(p.get("text") or "" for p in parts or [] if p.get("type") == "text").strip()
+
+
+def _action_event(step: dict[str, Any], a: dict[str, Any], turn: int, root: str) -> Event:
+    ext = (a.get("extensions") or {}).get(EXT, {})
+    canon = a.get("canonical") or {}
+    kind = canon.get("type") or ""
+    body = canon.get(kind) or {}
+    args = a.get("arguments") or {}
+    e = Event(
+        step=int(step["step_id"]), turn=turn, kind="tool", name=a.get("name", ""),
+        output=_text(a.get("output")), failed=bool(a.get("errored")),
+        denied=(a.get("approval") or {}).get("decision") == "rejected",
+        denied_by=(a.get("approval") or {}).get("authority", ""),
+        finished=bool(ext.get("finished", True)), args=args, ext=ext, time=step.get("start_time", ""),
+    )
+    if body.get("path"):
+        e.path = relative(body["path"], root, root)
+    cwd = relative(body.get("cwd") or root, root, "") if kind == "shell_command" else root
+    if kind == "shell_command":
+        e.kind = "shell"
+        e.command = body.get("command", "")
+        e.shell = read_shell(e.command, e.output, body.get("exit_code"), cwd=cwd, root=root)
+        e.reads = e.shell.reads
+        e.read_part = dict(e.shell.read_parts)
+        if not e.failed and not e.denied and e.finished:
+            e.changes = [Change(p, None, e.shell.written_text.get(p), whole_file=p in e.shell.written_text)
+                         for p in e.shell.writes]
+            e.changes += [Change(p, None, None, deleted=True) for p in e.shell.deletes]
+            for src, dst in e.shell.moves:
+                e.changes += [Change(src, None, None, deleted=True), Change(dst, None, None)]
+    elif kind == "file_read":
+        e.kind = "read"
+        path = relative(body.get("path", ""), root, root)
+        e.reads = [path]
+        start, end = body.get("line_start"), body.get("line_end")
+        e.read_part = {path: "" if start is None and end is None else f"{start}-{end}"}
+    elif kind in ("file_write", "file_delete", "file_move"):
+        e.kind = "edit"
+        if not e.failed and not e.denied and e.finished:
+            e.changes = _changes(kind, body, args, root, root)
+    elif kind in ("file_search", "file_list", "search", "web_fetch"):
+        e.kind = "search"
+    elif kind == "skill_activate":
+        e.kind = "skill"
+        e.name = body.get("skill_name", "")
+    return e
+
+
+def build_timeline(atif_text: str) -> Timeline:
+    """Flatten an ATIF document (NDJSON text). The first trajectory is the session itself."""
+    heads: dict[str, dict[str, Any]] = {}
+    steps: dict[str, list[dict[str, Any]]] = {}
+    for line in atif_text.splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec["type"] == "trajectory":
+            heads[rec["trajectory_id"]] = rec["trajectory"]
+            steps.setdefault(rec["trajectory_id"], [])
+        elif rec["type"] == "step":
+            steps.setdefault(rec["trajectory_id"], []).append(rec["step"])
+    if not heads:
+        raise ValueError("the document holds no session")
+    main_id = next(iter(heads))
+    head = heads[main_id]
+    ext = (head.get("extensions") or {}).get(EXT, {})
+    envs = head.get("environments") or [{}]
+    root = envs[0].get("cwd") or ""
+    tl = Timeline(
+        session_id=main_id, events=[], turns=ext.get("turns") or [], root=root,
+        agent=head.get("agent", {}).get("name", ""),
+        model=(head.get("agent", {}).get("model") or {}).get("name", ""),
+        complete=head.get("status") == "completed",
+        capture_mode=ext.get("capture_mode", "full"),
+        guidance=ext.get("guidance_available", UNKNOWN),
+        credits=ext["credits"] if isinstance(ext.get("credits"), dict) else {},
+    )
+    for s in steps[main_id]:
+        tl.events += _step_events(s, root)
+    for tid, sub in heads.items():
+        if tid == main_id:
+            continue
+        sub_events = [e for s in steps[tid] for e in _step_events(s, root)]
+        tl.subagents.append({
+            "id": tid, "name": sub.get("agent", {}).get("name", ""),
+            "log_found": bool((sub.get("extensions") or {}).get(EXT, {}).get("log_found", True)),
+            "edits": [c.path for e in sub_events for c in e.changes],
+            "ran_tests": any(e.is_test for e in sub_events),
+        })
+    return tl
+
+
+def _step_events(s: dict[str, Any], root: str) -> list[Event]:
+    ext = (s.get("extensions") or {}).get(EXT, {})
+    turn = int(ext.get("turn") or 0)
+    base: dict[str, Any] = {
+        "step": int(s["step_id"]), "turn": turn, "time": s.get("start_time", ""), "ext": ext,
+    }
+    out: list[Event] = []
+    text = _text(s.get("content"))
+    if s["source"] == "user":
+        out.append(Event(kind="user", text=text, note=str(ext.get("kind") or ""), **base))
+    elif s["source"] == "system":
+        note = "compaction" if s.get("compaction") else str(ext.get("kind") or "")
+        if s.get("error"):
+            text = f"{s['error'].get('code') or ''}: {s['error'].get('message') or ''}"
+        out.append(Event(kind="note", text=text, note=note, **base))
+    else:
+        for p in s.get("content") or []:
+            if p.get("type") == "reasoning":
+                out.append(Event(kind="thinking", text=(p.get("reasoning") or {}).get("text") or "", **base))
+        if text:
+            out.append(Event(kind="say", text=text, **base))
+        out += [_action_event(s, a, turn, root) for a in s.get("actions") or []]
+    if out and ext.get("credits_so_far") is not None:
+        out[-1].credits_so_far = float(ext["credits_so_far"])
+    return out

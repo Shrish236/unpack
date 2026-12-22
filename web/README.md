@@ -1,9 +1,15 @@
-# Unpack Web UI
+# The website
 
-React + Vite + TypeScript dashboard for inspecting captured AI coding sessions, Tier 1 turn findings, Tier 2 session collations, Tier 3 repo synthesis, workspace `.kiro/` config, and Unpack analysis cost/usage.
+React, Vite and TypeScript. The server serves the built files.
 
 ```bash
 npm install
-npm run dev     # dev server with /api proxy
-npm run build   # production build served by FastAPI
+```
+
+```bash
+npm run dev     # forwards /api and /auth to localhost:8000
+```
+
+```bash
+npm run build
 ```

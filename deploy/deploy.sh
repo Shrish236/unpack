@@ -5,7 +5,6 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 [ -f .env ] || { echo ".env missing (copy .env.prod.example)"; exit 1; }
-[ -f secrets/app.pem ] || echo "warning: secrets/app.pem missing; GitHub App features will be off"
 mkdir -p data secrets
 
 if [ $# -ge 1 ]; then
