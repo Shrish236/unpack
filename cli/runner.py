@@ -1,0 +1,310 @@
+"""Watches session logs, checks them, and queues the results. One session at a time, at low priority."""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import logging
+import subprocess
+import tarfile
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from unpack_core.ai import PROMPT_VERSION, AIUnavailable
+from unpack_core.ai.claims import false_claims
+from unpack_core.ai.review import review_finding, worth_reviewing
+from unpack_core.ai.summary import ai_summary, code_summary
+from unpack_core.checks import check_versions, run_checks
+from unpack_core.kiro_atif import CONVERTER_VERSION, convert_kiro_session
+from unpack_core.schema import FINDING_FORMAT, Finding, SessionSummary
+from unpack_core.secrets import SecretScanner
+from unpack_core.snapshot import capture_workspace_snapshot
+from unpack_core.strip import without_text
+from unpack_core.timeline import build_timeline
+from unpack_core.workspace import Workspace, read_repo_facts
+
+from . import __version__
+from .kiro.ai import DAILY_CREDITS, KiroAI
+from .kiro.sessions import (
+    is_internal_eval_path,
+    read_session,
+    read_unpack_yml_mode,
+    resolve_repo_for_workspace,
+    session_logs,
+)
+from .store import Store
+
+log = logging.getLogger("unpack.runner")
+IDLE_SECONDS = 15 * 60
+IMPORT_DAYS = 90
+KINDS = ("steering", "skills", "repo_docs")
+
+
+def strip_text(findings: list[Finding], summary: SessionSummary) -> None:
+    """For `capture: metadata`: keep types, steps and numbers, drop everything quoted from the session."""
+    for f in findings:
+        f.detail = f.verdict_reason = ""
+        f.title = f.type.replace("_", " ").capitalize()
+        f.target = ""
+        f.data = {k: v for k, v in f.data.items() if isinstance(v, (int, float, bool))}
+    summary.goal = summary.summary = summary.main_cause = summary.outcome_reason = ""
+    summary.files_changed, summary.check_ideas = [], []
+
+
+def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
+    """Guidance as it was committed at a past time. None when git can't tell."""
+    def _git(*args: str) -> bytes | None:
+        res = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=20, check=False)
+        return res.stdout if res.returncode == 0 else None
+
+    rev = (_git("rev-list", "-1", f"--before={int(when)}", "HEAD") or b"").decode().strip()
+    if not rev:
+        return None
+    names = (_git("ls-tree", "-r", "--name-only", "-z", rev) or b"").decode(errors="replace").split("\0")
+    wanted = [n for n in names if n.startswith((".kiro/steering/", ".kiro/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")]
+    with tempfile.TemporaryDirectory() as tmp:
+        if wanted:
+            data = _git("archive", "--format=tar", rev, "--", *wanted[:300])
+            if data is None:
+                return None
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                tar.extractall(tmp, filter="data")
+        # Personal guidance files have no history, so they are left out rather than guessed.
+        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none")
+
+
+def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
+    """The guidance seen first, plus files that appeared later. Edits made during a session don't count against it."""
+    out = dict(now)
+    for kind in KINDS:
+        old = {i["path"]: i for i in first.get(kind, [])}
+        out[kind] = [*old.values(), *(i for i in now.get(kind, []) if i["path"] not in old)]
+    return out
+
+
+class Runner:
+    def __init__(self, store: Store, *, server: str, settings: dict[str, Any] | None = None, kiro_dir: Path | None = None,
+                 idle_seconds: float = IDLE_SECONDS, ask: Any = None) -> None:
+        self.store, self.server, self.kiro_dir, self.idle_seconds = store, server, kiro_dir, idle_seconds
+        self.settings = settings or {}
+        self.ask = ask
+        self.started = float(store.note("first_run") or 0)
+        if not self.started:
+            self.started = time.time()
+            store.set_note("first_run", str(self.started))
+        if store.note("version") != __version__:  # a new version may manage what the last one could not
+            with store.tx() as db:
+                db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed'")
+            store.set_note("version", __version__)
+
+    # settings: the user's own file wins over the server's
+
+    def _ai(self, imported: bool) -> Any | None:
+        if self.settings.get("ai", True) is False:
+            return None
+        limit = float(self.settings.get("daily_credits", DAILY_CREDITS))
+        # Old sessions may use half of the day's credits, so that today's work is always reviewed.
+        return self.ask or KiroAI(self.store, limit=limit / 2 if imported else limit)
+
+    def _left_out(self, repo: str) -> bool:
+        return repo.lower() in {str(r).lower() for r in self.settings.get("excluded_repos", [])}
+
+    def tick(self, budget_s: float = 20.0) -> int:
+        """Look once. New work goes first, then finished sessions that wait for AI, then old ones."""
+        end = time.monotonic() + budget_s
+        now = time.time()
+        known = {r["dir"]: r for r in self.store.rows("SELECT id, dir, size, mtime, state, imported, ai FROM sessions")}
+        live, old = [], []
+        for folder, size, mtime in session_logs(self.kiro_dir):
+            row = known.get(str(folder))
+            changed = row is None or row["size"] != size
+            finishing = row is not None and row["state"] == "open" and now - mtime >= self.idle_seconds
+            if not (changed or finishing):
+                continue
+            if row is None and now - mtime > IMPORT_DAYS * 86400:
+                continue
+            imported = bool(row["imported"]) if row else mtime < self.started - self.idle_seconds
+            (old if imported else live).append((mtime, folder, size, imported))
+        done = 0
+        for group in (live, old):
+            for mtime, folder, size, imported in sorted(group, reverse=True, key=lambda x: x[0]):
+                if time.monotonic() > end:
+                    return done
+                self._safely(folder, size, mtime, imported)
+                done += 1
+            if group is live:
+                done += self._ai_backlog(end)
+        return done
+
+    def _safely(self, folder: Path, size: int, mtime: float, imported: bool) -> None:
+        try:
+            self.process(folder, size, mtime, imported)
+        except Exception as exc:  # one broken session must not stop the others
+            log.warning("session %s could not be analysed: %s", folder.name, type(exc).__name__)
+            self.store.save_session(folder.name, dir=str(folder), size=size, mtime=mtime, state="failed", why=type(exc).__name__,
+                                    imported=int(imported))
+
+    def _ai_backlog(self, end: float) -> int:
+        """Finished sessions still waiting for AI, those with the most measured problems first."""
+        done = 0
+        for r in self.store.rows("SELECT dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' ORDER BY imported, priority DESC, mtime DESC LIMIT 20"):
+            if time.monotonic() > end:
+                break
+            folder = Path(r["dir"])
+            row = self.store.session(folder.name)
+            if row is None:
+                continue
+            self._safely(folder, row["size"], row["mtime"], bool(row["imported"]))
+            after = self.store.session(folder.name)
+            if after is not None and after["ai"] == "waiting":
+                break  # no credits or no Kiro now; the rest would fare no better
+            done += 1
+        return done
+
+    def process(self, folder: Path, size: int, mtime: float, imported: bool = False) -> str:
+        """Analyse one session as far as it has got. Returns its new state."""
+        sid = folder.name
+        row = self.store.session(sid)
+        base = {"dir": str(folder), "size": size, "mtime": mtime, "imported": int(imported)}
+
+        def _skip(why: str) -> str:
+            self.store.save_session(sid, **base, state="skipped", why=why, ai="")
+            with self.store.tx() as db:
+                db.execute("DELETE FROM uploads WHERE session_id = ?", (sid,))
+            return "skipped"
+
+        read = read_session(folder)
+        if read is None:
+            if time.time() - mtime > 3600:
+                return _skip("unreadable")
+            return "new"  # still being created
+        meta, lines, subs = read
+        places = [str(p) for p in meta.get("workspacePaths") or [] if p]
+        if any(is_internal_eval_path(p) for p in places):
+            return _skip("Unpack's own review")
+        root, ref = resolve_repo_for_workspace(places)
+        if root is None or ref is None:
+            return _skip("not in a git repository")
+        repo = f"{ref['owner']}/{ref['name']}"
+        mode = read_unpack_yml_mode(root) or "full"
+        if mode == "full" and self.settings.get("metadata_only"):
+            mode = "metadata"
+        if mode == "off" or self._left_out(repo):
+            return _skip("repository opted out")
+
+        idle = time.time() - mtime >= self.idle_seconds
+        turns = sum('"turn_end"' in x for x in lines)
+        if turns == 0:
+            if idle:
+                return _skip("no finished turn")
+            self.store.save_session(sid, **base, state="open", repo=repo)
+            return "open"
+        if row is not None and row["state"] == "open" and turns == row["turns"] and not idle:
+            self.store.save_session(sid, **base)
+            return "open"
+
+        guidance = self._guidance(row, root, imported, meta)
+        scanner = SecretScanner(root)
+        redactions: dict[str, int] = {}
+        lines, redactions = scanner.redact_value(lines, redactions)
+        subs, redactions = scanner.redact_value(subs, redactions)
+        clean_guidance = scanner.redact_value(guidance, {})[0] if guidance else None
+        meta = scanner.redact_value(meta, {})[0]
+        repo_info = {"remote_url": _public_url(ref.get("remote_url"))}
+
+        text = convert_kiro_session(session_meta=meta, lines=lines, sub_executions=subs, guidance=clean_guidance, repo=repo_info)
+        tl = build_timeline(text)
+        facts = read_repo_facts(root) if not imported else {}  # an old session saw other files
+        ws = Workspace.from_snapshot(clean_guidance, facts)
+        findings, errors = run_checks(tl, ws)
+        summary = code_summary(tl, findings)
+
+        state, ai = ("finished" if idle else "open"), ""
+        if idle:
+            findings, summary, ai = self._review(tl, ws, findings, summary, imported)
+        priority = sum(f.severity == "problem" for f in findings) + (summary.credits or 0) / 100
+
+        # Text from the AI passes the scanner too.
+        findings = [Finding.model_validate(x) for x in scanner.redact_value([f.model_dump() for f in findings], {})[0]]
+        summary = SessionSummary.model_validate(scanner.redact_value(summary.model_dump(), {})[0])
+        if mode == "metadata":
+            strip_text(findings, summary)
+            text = without_text(text)
+            clean_guidance = None
+        revision = max(int(time.time() * 1000), (row["revision"] if row else 0) + 1)
+        self.store.queue_upload(sid, self.server, {
+            "format": FINDING_FORMAT, "agent": "kiro", "revision": revision, "repo": {
+                "owner": ref["owner"], "name": ref["name"], "default_branch": ref["default_branch"], "remote_url": repo_info["remote_url"],
+            },
+            "capture_mode": mode, "finished": idle, "imported": imported, "ai": ai or "off", "session": text,
+            "guidance": _guidance_upload(clean_guidance),
+            "commands": {"make": facts.get("make_targets"), "scripts": facts.get("scripts")} if facts and mode == "full" else None,
+            "findings": [f.model_dump() for f in findings], "summary": summary.model_dump(),
+            "versions": {"cli": __version__, "converter": CONVERTER_VERSION, "prompts": PROMPT_VERSION, "checks": check_versions()},
+            "check_errors": errors, "redactions": redactions,
+        })
+        self.store.save_session(
+            sid, **base, state=state, why="", repo=repo, turns=turns, ai=ai, priority=priority, revision=revision,
+            snapshot=gzip.compress(json.dumps(guidance).encode()) if guidance is not None else None,
+        )
+        return state
+
+    def _guidance(self, row: Any, root: Path, imported: bool, meta: dict[str, Any]) -> dict[str, Any] | None:
+        kept = json.loads(gzip.decompress(row["snapshot"])) if row is not None and row["snapshot"] else None
+        if imported:
+            if kept is not None:
+                return kept
+            try:
+                began = datetime.fromisoformat(str(meta.get("createdAt"))).timestamp()
+                return snapshot_at(root, began)
+            except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError):
+                return None
+        now = capture_workspace_snapshot(root)
+        return merge_snapshots(kept, now) if kept else now
+
+    def _review(self, tl: Any, ws: Workspace, findings: list[Finding], summary: SessionSummary,
+                imported: bool) -> tuple[list[Finding], SessionSummary, str]:
+        """Tier 1 and 2 AI. Whatever was answered is kept if the credits run out half-way."""
+        ask = self._ai(imported)
+        if ask is None:
+            return findings, summary, "off"
+        try:
+            for f in worth_reviewing(findings):
+                findings[findings.index(f)] = review_finding(ask, f, tl, ws)
+            findings = findings + (false_claims(ask, tl) or [])
+            answer = ai_summary(ask, tl, findings, summary)
+            if answer is not None:
+                summary, extra = answer
+                findings = findings + extra
+        except AIUnavailable as exc:
+            log.info("AI review is waiting: %s", exc)
+            self.store.set_note("ai_problem", str(exc)[:200])
+            return findings, summary, "waiting"
+        self.store.set_note("ai_problem", "")
+        return findings, summary, "done"
+
+
+def _public_url(url: str | None) -> str | None:
+    """The remote address without any sign-in inside it. Local paths are not sent."""
+    if not url:
+        return None
+    if "://" in url:
+        scheme, rest = url.split("://", 1)
+        if scheme == "file":
+            return None
+        host, _, path = rest.partition("/")
+        return f"{scheme}://{host.rsplit('@', 1)[-1]}/{path}"
+    return url if "@" in url and ":" in url else None
+
+
+def _guidance_upload(snapshot: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    if snapshot is None:
+        return None
+    keep = ("path", "kind", "scope", "content_hash", "name", "description", "inclusion", "file_match_pattern", "text", "first_line")
+    # README files are not guidance the agent was given, and may be large.
+    return [{k: i.get(k) for k in keep} for kind in ("steering", "skills") for i in snapshot.get(kind, [])]
+

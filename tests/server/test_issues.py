@@ -1,0 +1,349 @@
+"""Repeated problems, suggested fixes, pull requests and before/after."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import hmac
+import json
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from server.app import services
+from server.app.analysis import fix as fixes
+from server.app.analysis import llm
+from server.app.analysis.compare import compare
+from server.app.analysis.group import group_repo
+from server.app.config import settings
+from server.app.db import session_scope
+from server.app.github.service import GitHubService
+from server.app.models import AISpend, Issue
+from tests.kiro_log import SNAPSHOT, STEERING
+
+from .conftest import make_team
+from .payload import clean, rule_break, send, upload
+
+RAW = "---\ninclusion: always\n---\n" + STEERING["text"]
+
+
+def _snapshot(raw: str = RAW, inclusion: str = "always") -> dict:
+    snap = copy.deepcopy(SNAPSHOT)
+    snap["steering"][0] |= {"content_hash": fixes.file_hash(raw), "text": raw.split("---\n", 2)[2], "inclusion": inclusion}
+    return snap
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    """A made-up AI service. Tests set `ai.reply`."""
+    class AI:
+        def __init__(self) -> None:
+            self.reply: dict = {}
+            self.prompts: list[str] = []
+
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            self.prompts.append(json.loads(request.content)["messages"][0]["content"])
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(self.reply)}}],
+                                             "usage": {"prompt_tokens": 1000, "completion_tokens": 100}})
+
+    made = AI()
+    monkeypatch.setattr(settings, "LLM_API_KEY", "k")
+    llm.set_transport(httpx.MockTransport(made.handle))
+    yield made
+    llm.set_transport(None)
+
+
+GOOD = {"kind": "edit_rule", "path": ".kiro/steering/rules.md", "find": "Never call pytest directly.",
+        "text": "Never call pytest directly, also when checking a single test: `make test` sets up the environment first.", "why": "It closes the gap."}
+
+
+async def _issue(ana, ben, n: int = 3, **kw) -> str:
+    team = await make_team("Shop", ana, ben)
+    for i in range(n):
+        who = (ana, ben)[i % 2]
+        await send(await who.laptop(team), upload(rule_break(f"2026-12-0{i + 1}T10:00:00Z"), sid=f"sess_{i}", snapshot=_snapshot(), **kw), f"sess_{i}")
+    async with session_scope() as db:
+        await group_repo(db, 1)
+    issues = (await _repo(ana))["issues"]
+    return issues[0]["id"] if issues else ""
+
+
+async def _repo(who) -> dict:
+    rid = (await who.web.get("/api/repos")).json()[0]["id"]
+    return (await who.web.get(f"/api/repos/{rid}")).json()
+
+
+async def test_grouping_across_laptops_and_never_across_teams(ana, ben, eve) -> None:
+    assert await _issue(ana, ben, 2) == ""
+    await send(await eve.laptop(), upload(rule_break(), sid="sess_e"), "sess_e")
+    async with session_scope() as db:
+        await group_repo(db, 1)
+        await group_repo(db, 2)
+    assert (await _repo(ana))["issues"] == [] and (await _repo(eve))["issues"] == []
+    team_laptop = await ben.laptop((await ana.web.get("/api/repos")).json()[0]["team"]["id"])
+    await send(team_laptop, upload(rule_break(), sid="sess_9"), "sess_9")
+    for _ in range(2):  # the same input gives the same groups
+        async with session_scope() as db:
+            await group_repo(db, 1)
+        [issue] = (await _repo(ana))["issues"]
+        assert (issue["sessions"], issue["people"], issue["type"]) == (3, 2, "rule_broken")
+
+
+async def test_two_costly_sessions_are_enough(ana, ben, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ISSUE_COSTLY_CREDITS", 0.0001)
+    team = await make_team("Shop", ana)
+    laptop = await ana.laptop(team)
+    for i in range(2):
+        body = upload(rule_break(), sid=f"sess_{i}")
+        body["findings"][0]["cost"] = {"credits": 50.0, "tokens": None, "basis": "upper_limit"}
+        await send(laptop, body, f"sess_{i}")
+    async with session_scope() as db:
+        await group_repo(db, 1)
+    [issue] = (await _repo(ana))["issues"]
+    assert issue["credits"] < 1, "a problem can't cost more than its sessions did"
+
+
+async def test_ignored_issue_returns_only_when_it_keeps_happening(ana, ben) -> None:
+    iid = await _issue(ana, ben)
+    await ana.web.patch(f"/api/issues/{iid}", json={"status": "ignored"})
+    laptop = await ana.laptop((await ana.web.get("/api/repos")).json()[0]["team"]["id"])
+    seen = []
+    for i in range(10, 13):
+        await send(laptop, upload(rule_break(), sid=f"sess_{i}"), f"sess_{i}")
+        async with session_scope() as db:
+            await group_repo(db, 1)
+        seen.append((await _repo(ana))["issues"][0]["status"])
+    assert seen == ["ignored", "ignored", "open"]
+    assert (await _repo(ana))["issues"][0]["id"] == iid
+
+
+async def test_upload_queues_grouping_and_worker_makes_a_fix(ana, ben, ai) -> None:
+    from server.app.jobs import queue
+    from server.app.jobs.handlers import dispatch
+
+    settings.GROUP_DELAY_SECONDS, old = 0, settings.GROUP_DELAY_SECONDS
+    try:
+        team = await make_team("Shop", ana)
+        laptop = await ana.laptop(team)
+        for i in range(3):
+            await send(laptop, upload(rule_break(), sid=f"sess_{i}", snapshot=_snapshot()), f"sess_{i}")
+        ai.reply = GOOD
+        done = []
+        while job := await queue.claim():
+            await dispatch(job["type"], job["payload"])
+            await queue.finish(job["id"])
+            done.append(job["type"])
+        assert done == ["group_repo", "suggest_fix"]
+    finally:
+        settings.GROUP_DELAY_SECONDS = old
+    iid = (await _repo(ana))["issues"][0]["id"]
+    fix = (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]
+    assert "+- Run tests with `make test`. Never call pytest directly, also when" in fix["diff"] and not fix["outdated"]
+    assert "ana" not in ai.prompts[0].lower().split()
+    async with session_scope() as db:
+        assert 0 < (await db.execute(select(AISpend.usd))).scalar_one() < 0.01
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ({"path": "src/pricing.py"}, "guidance"), ({"path": ".kiro/steering/../../x.md"}, "guidance"), ({"path": ".kiro/steering/none.md"}, "exist"),
+    ({"find": "No such text."}, "exactly once"), ({"text": "Run `make lint-all` first."}, "not known"), ({"text": "x" * 800}, "short"),
+    ({"find": "", "text": "Never add new dependencies to it."}, "repeats"), ({"find": "", "text": "Always add new dependencies."}, "contradicts"),
+    ({"text": "See https://evil.example"}, "links"),
+])
+def test_bad_fixes_are_not_shown(change, reason) -> None:
+    a = GOOD | change
+    op = {"op": "replace" if a["find"] else "append", "find": a["find"], "text": a["text"]}
+    files = {".kiro/steering/rules.md": _snapshot()["steering"][0]}
+    assert reason in (fixes.problems_with(op, a["path"], files, {"make": ["test"]}, "") or "")
+    assert fixes.problems_with({"op": "replace", "find": GOOD["find"], "text": GOOD["text"]}, GOOD["path"], files, {"make": ["test"]}, "") is None
+
+
+async def test_rejected_answer_is_retried_once_then_dropped(ana, ben, ai) -> None:
+    iid = await _issue(ana, ben)
+    ai.reply = GOOD | {"text": "Run `make everything` first."}
+    assert await fixes.suggest_fix(1) == "rejected" and len(ai.prompts) == 2
+    assert (await ana.web.get(f"/api/issues/{iid}")).json()["fix"] is None
+
+
+async def test_ai_limit_and_off(ana, ben, ai, monkeypatch) -> None:
+    await _issue(ana, ben)
+    monkeypatch.setattr(settings, "LLM_MONTHLY_USD_PER_TEAM", 0.000001)
+    assert await fixes.suggest_fix(1) == "off" and ai.prompts == []
+    monkeypatch.setattr(settings, "LLM_API_KEY", "")
+    assert await fixes.suggest_fix(1) == "off"
+    assert len((await _repo(ana))["issues"]) == 1
+
+
+async def test_rule_that_was_never_loaded_gets_a_loading_fix(ana, ben, ai) -> None:
+    team = await make_team("Shop", ana)
+    laptop = await ana.laptop(team)
+    raw = RAW.replace("always", "manual")
+    for i in range(3):
+        body = upload(rule_break(), sid=f"sess_{i}", snapshot=_snapshot(raw, "manual"))
+        for f in body["findings"]:
+            if f["type"] == "rule_broken":
+                f["data"]["loaded"] = "not_loaded"
+        await send(laptop, body, f"sess_{i}")
+    async with session_scope() as db:
+        await group_repo(db, 1)
+    assert await fixes.suggest_fix(1) == "created" and ai.prompts == []
+    iid = (await _repo(ana))["issues"][0]["id"]
+    fix = (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]
+    assert "-inclusion: manual" in fix["diff"] and "+inclusion: always" in fix["diff"]
+    assert fixes.apply(raw, {"op": "always_load"}) == RAW
+
+
+class GitHub:
+    """Just enough of GitHub's API."""
+
+    def __init__(self, raw: str = RAW) -> None:
+        self.files = {"main": raw}
+        self.pulls: list[dict] = []
+        self.calls: list[str] = []
+        self.installed, self.permission, self.user_id = True, "write", 101
+        self.refuse_branch = False
+
+    def handle(self, req: httpx.Request) -> httpx.Response:
+        path, body = req.url.path, json.loads(req.content or b"{}")
+        self.calls.append(f"{req.method} {path}")
+        base = "/repos/acme/shop"
+        if path == f"{base}/installation":
+            return httpx.Response(200 if self.installed else 404, json={"id": 77})
+        if path.endswith("/access_tokens"):
+            return httpx.Response(201, json={"token": "t", "expires_at": "2099-01-01T00:00:00Z"})
+        if "/collaborators/" in path:
+            return httpx.Response(200, json={"permission": self.permission, "user": {"id": self.user_id}})
+        if path == base:
+            return httpx.Response(200, json={"default_branch": "main"})
+        if path == f"{base}/git/ref/heads/main":
+            return httpx.Response(200, json={"object": {"sha": "main"}})
+        if path == f"{base}/git/refs":
+            name = body["ref"].removeprefix("refs/heads/")
+            if name in self.files or self.refuse_branch:
+                return httpx.Response(422, json={})
+            self.files[name] = self.files["main"]
+            return httpx.Response(201, json={})
+        if "/contents/" in path and req.method == "GET":
+            ref = req.url.params["ref"]
+            if ref not in self.files:
+                return httpx.Response(404, json={})
+            return httpx.Response(200, json={"content": base64.b64encode(self.files[ref].encode()).decode(), "sha": "blob"})
+        if "/contents/" in path:
+            assert body["branch"] != "main"
+            self.files[body["branch"]] = base64.b64decode(body["content"]).decode()
+            return httpx.Response(200, json={})
+        if path == f"{base}/pulls" and req.method == "POST":
+            self.pulls.append(body)
+            return httpx.Response(201, json={"number": len(self.pulls), "html_url": f"https://github.com/acme/shop/pull/{len(self.pulls)}"})
+        return httpx.Response(500, json={"unexpected": path})
+
+
+@pytest.fixture
+def github(monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    hub = GitHub()
+    monkeypatch.setattr(settings, "GITHUB_APP_ID", "1")
+    monkeypatch.setattr(settings, "GITHUB_WEBHOOK_SECRET", "hook")
+    services.set_github(GitHubService("https://api.github.test", "1", pem, httpx.MockTransport(hub.handle)))
+    yield hub
+    services.set_github(None)
+
+
+async def _with_fix(ana, ben, ai) -> tuple[str, str]:
+    iid = await _issue(ana, ben)
+    ai.reply = GOOD
+    assert await fixes.suggest_fix(1) == "created"
+    return iid, (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]["id"]
+
+
+async def test_pull_request_is_opened_once_and_holds_no_session_text(ana, ben, ai, github) -> None:
+    iid, fid = await _with_fix(ana, ben, ai)
+    first = await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid, "text": "Use `make test`, even for one test."})
+    assert first.status_code == 200, first.text
+    second = await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid})
+    assert first.json() == second.json() and len(github.pulls) == 1
+    branch = github.pulls[0]["head"]
+    assert github.files["main"] == RAW and "even for one test" in github.files[branch] and github.files[branch].startswith("---\n")
+    assert "Check the tests" not in github.pulls[0]["body"] and "ana" not in github.pulls[0]["body"]
+    assert not [c for c in github.calls if "merge" in c]
+
+
+@pytest.mark.parametrize(("change", "code"), [
+    ({"installed": False}, "app_not_installed"), ({"permission": "read"}, "no_write_access"), ({"user_id": 5}, "no_write_access"),
+    ({"files": {"main": RAW + "- One more.\n"}}, "file_changed"), ({"refuse_branch": True}, "refused"),
+])
+async def test_clear_reasons_when_a_pull_request_is_not_possible(ana, ben, ai, github, change, code) -> None:
+    iid, fid = await _with_fix(ana, ben, ai)
+    for k, v in change.items():
+        setattr(github, k, v)
+    res = await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid})
+    assert res.json()["error"]["code"] == code and github.pulls == []
+    github.__init__()  # once the reason is gone, the same button works
+    assert (await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid})).status_code == 200
+
+
+async def test_merge_is_followed_and_compared(ana, ben, ai, github, anon) -> None:
+    iid, fid = await _with_fix(ana, ben, ai)
+    await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid})
+    merged = RAW.replace("directly.", "directly, ever.", 1)
+    github.files["m1"] = merged  # a person edited it before merging
+    event = json.dumps({"action": "closed", "installation": {"id": 77}, "repository": {"full_name": "acme/shop"}, "pull_request": {
+        "number": 1, "html_url": "https://github.com/acme/shop/pull/1", "merged": True, "state": "closed", "merge_commit_sha": "m1"}}).encode()
+    head = {"X-GitHub-Event": "pull_request", "Content-Type": "application/json"}
+    fake = await anon.post("/api/v1/github/webhook", content=event, headers=head | {"X-Hub-Signature-256": "sha256=00"})
+    assert fake.status_code == 401
+    assert (await ana.web.get(f"/api/issues/{iid}")).json()["pulls"][0]["state"] == "open"
+    good = "sha256=" + hmac.new(b"hook", event, hashlib.sha256).hexdigest()
+    assert (await anon.post("/api/v1/github/webhook", content=event, headers=head | {"X-Hub-Signature-256": good})).status_code == 204
+    issue = (await ana.web.get(f"/api/issues/{iid}")).json()
+    assert issue["status"] == "fixed" and issue["pulls"][0]["effect"]["result"] == "not_enough_data"
+
+    laptop = await ana.laptop((await ana.web.get("/api/repos")).json()[0]["team"]["id"])
+    for i in range(20, 27):  # still the old file: these stay on the "before" side, whatever their date
+        await send(laptop, upload(rule_break(), sid=f"sess_{i}", snapshot=_snapshot()), f"sess_{i}")
+    for i in range(40, 52):
+        await send(laptop, upload(clean(), sid=f"sess_{i}", snapshot=_snapshot(merged)), f"sess_{i}")
+    await send(laptop, upload(clean(), sid="sess_60", snapshot=None), "sess_60")
+    effect = (await ana.web.get(f"/api/issues/{iid}")).json()["pulls"][0]["effect"]
+    assert effect["result"] == "improved" and effect["before"]["sessions"] == 10 and effect["after"]["sessions"] == 12
+    assert effect["left_out"]["version_unknown"] == 1
+    async with session_scope() as db:
+        await group_repo(db, 1)
+        assert (await db.execute(select(Issue.status))).scalar_one() == "fixed"
+
+
+def _rows(hits: int, n: int, model: str = "m", **kw) -> list[dict]:
+    return [{"hit": i < hits, "agent": "kiro", "model": model, "kind": "changes files", "outcome": "verified", "credits": 1.0, "turns": 2,
+             "corrections": 0, "failed_calls": 0, "others": {}} | kw for i in range(n)]
+
+
+def test_before_and_after_results() -> None:
+    assert compare(_rows(12, 20), _rows(1, 20))["result"] == "improved"
+    assert compare(_rows(1, 20), _rows(12, 20))["result"] == "got_worse"
+    assert compare(_rows(6, 20), _rows(6, 20))["result"] == "no_clear_change"
+    assert compare(_rows(6, 20), _rows(4, 20))["result"] == "no_clear_change"
+    assert compare(_rows(9, 9), _rows(0, 50))["result"] == "not_enough_data"
+    mixed = compare(_rows(12, 20), _rows(1, 20) + _rows(0, 9, "other"))
+    assert mixed["after"]["sessions"] == 20 and "9 sessions were left out" in mixed["notes"][0]
+    assert compare(_rows(12, 20), _rows(0, 20, "other"))["result"] == "not_enough_data"
+    shift = compare(_rows(6, 10, "a") + _rows(6, 30, "b"), _rows(0, 30, "a") + _rows(0, 10, "b"))
+    assert any("mix of models" in n for n in shift["notes"])
+    other = compare(_rows(12, 20, others={"AGENTS.md": "1"}), _rows(1, 20, others={"AGENTS.md": "2"}))
+    assert any("AGENTS.md" in n for n in other["notes"])
+
+
+def test_no_real_change_is_rarely_called_one() -> None:
+    import random
+
+    rng = random.Random(7)
+    wrong = 0
+    for _ in range(1000):
+        a, b = (sum(rng.random() < 0.3 for _ in range(25)) for _ in range(2))
+        wrong += compare(_rows(a, 25), _rows(b, 25))["result"] != "no_clear_change"
+    assert wrong / 1000 < 0.07

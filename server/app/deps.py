@@ -1,107 +1,184 @@
-"""Authentication dependencies: ingest token, admin token, viewer session and repo access (server design §5.4, §11)."""
+"""Access rules. Every route uses one of the guards in GUARDS, or is listed in PUBLIC_ROUTES.
+
+What you may not see answers "not found", exactly like something that does not exist.
+"""
 
 from __future__ import annotations
 
-import hmac
+import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from fastapi import Depends, Request
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import settings
-from .db import get_db
+from .db import get_db, session_scope
 from .errors import ApiError
-from .github import prs as gh_prs
-from .github.service import GitHubError
-from .models import AccessCache, Repo, User, WebSession
-from .security import decrypt_secret, hash_token
-from .services import get_github
+from .models import AuditLog, Device, Issue, Member, Repo, Session, Team, User, WebSession
+from .security import hash_token, new_id
 
 SESSION_COOKIE = "unpack_session"
+DEV_GITHUB_ID = -1  # never a real GitHub id
 
 
-def bearer(request: Request) -> str | None:
-    header = request.headers.get("authorization", "")
-    if header.lower().startswith("bearer "):
-        return header[7:].strip() or None
-    return None
+def now() -> datetime:
+    return datetime.now(UTC)
 
 
-async def ingest_repo(request: Request, db: AsyncSession = Depends(get_db)) -> Repo:
-    token = bearer(request)
-    if not token:
-        raise ApiError(401, "invalid_token", "missing ingest token")
-    repo = (await db.execute(select(Repo).where(Repo.ingest_token_hash == hash_token(token)))).scalar_one_or_none()
-    if repo is None:
-        raise ApiError(401, "invalid_token", "unknown ingest token")
-    request.state.repo_id = repo.id
-    return repo
+def not_found() -> ApiError:
+    return ApiError(404, "not_found", "this doesn't exist, or you can't see it")
 
 
-def require_admin(request: Request) -> None:
-    token = bearer(request)
-    if not token or not hmac.compare_digest(token, settings.ADMIN_TOKEN):
-        raise ApiError(401, "unauthorized", "admin token required")
+def audit(db: AsyncSession, action: str, *, user: User | None = None, team_id: int | None = None, target: str = "") -> None:
+    db.add(AuditLog(action=action, user_id=user.id if user else None, team_id=team_id, target=target))
 
 
-async def viewer(request: Request, db: AsyncSession = Depends(get_db)) -> tuple[User, str]:
-    """The logged-in user and their GitHub token. 401 not_logged_in otherwise."""
-    session_id = request.cookies.get(SESSION_COOKIE)
-    if not session_id and settings.DEV_VIEWER_LOGIN:
-        return await _dev_viewer(db), ""
-    if not session_id:
-        raise ApiError(401, "not_logged_in", "log in with GitHub")
-    row = await db.get(WebSession, session_id)
-    if row is None or row.expires_at <= datetime.now(UTC):
-        if row is not None:
-            await db.delete(row)
-        raise ApiError(401, "not_logged_in", "log in with GitHub")
-    user = await db.get(User, row.user_id)
-    return user, decrypt_secret(row.oauth_token_encrypted)
+async def rate_limit(key: str, limit: int, seconds: int) -> None:
+    """At most `limit` calls per `seconds`. Counts even if the request fails later."""
+    window = (int(time.time()) // seconds + 1) * seconds  # when it ends
+    async with session_scope() as db:
+        count = (await db.execute(text(
+            "INSERT INTO rate_limits (key, \"window\", count) VALUES (:k, :w, 1) "
+            "ON CONFLICT (key, \"window\") DO UPDATE SET count = rate_limits.count + 1 RETURNING count"
+        ), {"k": key[:200], "w": window})).scalar_one()
+    if count > limit:
+        raise ApiError(429, "too_many_requests", "too many tries; wait a moment", headers={"Retry-After": str(seconds)})
 
 
-DEV_VIEWER_GITHUB_ID = -1  # never a real GitHub id
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
-async def _dev_viewer(db: AsyncSession) -> User:
-    """The stand-in user for local development (config.DEV_VIEWER_LOGIN). Created on first use."""
-    user = (await db.execute(select(User).where(User.github_id == DEV_VIEWER_GITHUB_ID))).scalar_one_or_none()
+async def personal_team(db: AsyncSession, user: User) -> Team:
+    team = (await db.execute(select(Team).where(Team.personal_user_id == user.id))).scalar_one_or_none()
+    if team is None:
+        team = Team(public_id=new_id(), name=user.login, personal_user_id=user.id)
+        db.add(team)
+        await db.flush()
+        db.add(Member(team_id=team.id, user_id=user.id, role="admin"))
+        await db.flush()
+    return team
+
+
+async def _dev_user(db: AsyncSession) -> User:
+    user = (await db.execute(select(User).where(User.github_id == DEV_GITHUB_ID))).scalar_one_or_none()
     if user is None:
-        user = User(github_id=DEV_VIEWER_GITHUB_ID, login=settings.DEV_VIEWER_LOGIN)
+        await db.execute(text("SELECT pg_advisory_xact_lock(7001)"))  # two first requests may arrive together
+        user = (await db.execute(select(User).where(User.github_id == DEV_GITHUB_ID))).scalar_one_or_none()
+    if user is None:
+        user = User(github_id=DEV_GITHUB_ID, login=settings.DEV_VIEWER_LOGIN)
         db.add(user)
+        await db.flush()
+        await personal_team(db, user)
         await db.commit()
     return user
 
 
-async def require_repo_access(db: AsyncSession, user: User, token: str, repo: Repo) -> None:
-    """Design §5.5: cached for 10 minutes, otherwise checked against GitHub with the viewer's token."""
-    if settings.DEV_VIEWER_LOGIN and user.github_id == DEV_VIEWER_GITHUB_ID:
-        return
-    cached = await db.get(AccessCache, (user.id, repo.id))
-    fresh = cached is not None and cached.checked_at is not None and (
-        datetime.now(UTC) - cached.checked_at.astimezone(UTC)
-    ) < timedelta(seconds=settings.ACCESS_CACHE_SECONDS)
-    if fresh:
-        if cached.allowed:
-            return
-        raise ApiError(403, "no_repo_access", "you don't have access to this repository")
-    try:
-        status = await gh_prs.get_viewer_repo(get_github(), token, repo.owner, repo.name)
-    except GitHubError as exc:
-        raise ApiError(503, "unavailable", f"GitHub is unavailable: {exc.status}") from exc
-    if status == 401:
-        session = await db.execute(select(WebSession).where(WebSession.user_id == user.id))
-        for row in session.scalars().all():
-            await db.delete(row)
-        await db.commit()  # keep the revocation even though the request fails
-        raise ApiError(401, "not_logged_in", "GitHub login has expired")
-    allowed = status == 200
-    if cached is None:
-        db.add(AccessCache(user_id=user.id, repo_id=repo.id, allowed=allowed, checked_at=datetime.now(UTC)))
-    else:
-        cached.allowed = allowed
-        cached.checked_at = datetime.now(UTC)
-    await db.commit()  # keep the cache entry even though the request may fail
-    if not allowed:
-        raise ApiError(403, "no_repo_access", "you don't have access to this repository")
+# guards
+
+
+async def signed_in(request: Request, db: AsyncSession = Depends(get_db)) -> User:
+    if request.method not in ("GET", "HEAD") and request.headers.get("x-unpack") != "1":
+        # Other websites can't send this header, so they can't act with the visitor's cookie.
+        raise ApiError(403, "missing_header", "the X-Unpack header is required")
+    cookie = request.cookies.get(SESSION_COOKIE)
+    if cookie:
+        row = await db.get(WebSession, hash_token(cookie))
+        if row is not None and row.expires_at > now():
+            user = await db.get(User, row.user_id)
+            if user is not None:
+                return user
+    if settings.DEV_VIEWER_LOGIN:
+        return await _dev_user(db)
+    raise ApiError(401, "not_signed_in", "sign in with GitHub")
+
+
+async def device_auth(request: Request, db: AsyncSession = Depends(get_db)) -> Device:
+    header = request.headers.get("authorization", "")
+    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    hashed = hash_token(token)
+    device = None
+    if token:
+        device = (await db.execute(select(Device).where(
+            ((Device.access_hash == hashed) & (Device.access_expires_at > now()))
+            | ((Device.previous_access_hash == hashed) & (Device.previous_access_expires_at > now()))
+        ))).scalar_one_or_none()
+    if device is None or device.revoked_at is not None:
+        raise ApiError(401, "invalid_token", "this machine is not signed in")
+    if device.last_seen is None or now() - device.last_seen > timedelta(minutes=1):
+        device.last_seen = now()
+        agent = request.headers.get("user-agent", "")
+        if agent.startswith("unpack-cli/"):
+            device.cli_version = agent.removeprefix("unpack-cli/")[:20]
+    return device
+
+
+@dataclass
+class TeamAccess:
+    user: User
+    team: Team
+    role: str
+
+
+async def team_member(team_id: str, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> TeamAccess:
+    row = (await db.execute(
+        select(Team, Member.role).join(Member, Member.team_id == Team.id).where(Team.public_id == team_id, Member.user_id == user.id)
+    )).first()
+    if row is None:
+        raise not_found()
+    return TeamAccess(user, row[0], row[1])
+
+
+async def team_admin(access: TeamAccess = Depends(team_member)) -> TeamAccess:
+    if access.role != "admin":
+        raise ApiError(403, "admin_only", "only a team admin can do this")
+    return access
+
+
+async def own_session(session_id: str, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> Session:
+    row = (await db.execute(select(Session).where(Session.public_id == session_id, Session.user_id == user.id))).scalar_one_or_none()
+    if row is None:
+        raise not_found()
+    return row
+
+
+@dataclass
+class RepoAccess:
+    user: User
+    repo: Repo
+    role: str
+
+
+async def repo_member(repo_id: str, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> RepoAccess:
+    row = (await db.execute(
+        select(Repo, Member.role).join(Member, Member.team_id == Repo.team_id).where(Repo.public_id == repo_id, Member.user_id == user.id)
+    )).first()
+    if row is None:
+        raise not_found()
+    return RepoAccess(user, row[0], row[1])
+
+
+@dataclass
+class IssueAccess(RepoAccess):
+    issue: Issue
+
+
+async def issue_member(issue_id: str, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> IssueAccess:
+    row = (await db.execute(
+        select(Issue, Repo, Member.role).join(Repo, Repo.id == Issue.repo_id).join(Member, Member.team_id == Repo.team_id)
+        .where(Issue.public_id == issue_id, Member.user_id == user.id)
+    )).first()
+    if row is None:
+        raise not_found()
+    return IssueAccess(user, row[1], row[2], row[0])
+
+
+GUARDS = (signed_in, device_auth, team_member, team_admin, own_session, repo_member, issue_member)
+PUBLIC_ROUTES = {
+    "/healthz", "/readyz", "/auth/login", "/auth/callback", "/auth/logout",
+    "/api/v1/device/code", "/api/v1/device/token", "/api/v1/token/refresh",  # each checks its own secret
+    "/api/v1/github/webhook",  # checks GitHub's signature
+    "/install.sh", "/cli/{name}", "/", "/{path:path}",
+}

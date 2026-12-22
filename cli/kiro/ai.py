@@ -1,0 +1,119 @@
+"""Asks questions through the user's own Kiro sign-in, inside a daily credit limit."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from cli import paths
+from cli.store import Store
+from unpack_core.ai import PROMPT_VERSION, AIUnavailable
+
+log = logging.getLogger("unpack.ai")
+MODEL = "claude-haiku-4.5"  # the best score for its price on our labelled sessions
+DAILY_CREDITS = 1.0
+ESTIMATE = 0.03  # credits reserved for one call; the real figure replaces it
+AGENT = {
+    "name": "unpack-review",
+    "description": "Answers one question about recorded data",
+    "prompt": "You answer one question about recorded data. Reply with one JSON object and nothing else.",
+    "tools": [], "allowedTools": [], "resources": [], "includeMcpJson": False,
+}
+
+
+def kiro_binary() -> str | None:
+    for cand in (os.environ.get("UNPACK_KIRO_BIN"), shutil.which("kiro-cli"), str(Path.home() / ".local" / "bin" / "kiro-cli")):
+        if cand and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def stage_dir() -> Path:
+    """An otherwise empty folder. The runner skips every session started inside our state folder."""
+    stage = paths.state_dir() / "eval-stage"
+    agent = stage / ".kiro" / "agents" / "unpack-review.json"
+    try:
+        same = json.loads(agent.read_text(encoding="utf-8")).items() >= AGENT.items()  # Kiro adds its own keys
+    except (OSError, ValueError):
+        same = False
+    if not same:
+        paths.write_private(agent, json.dumps(AGENT, indent=2))
+    return stage
+
+
+def read_events(stdout: str) -> tuple[str, float, str, str]:
+    """(final text, credits, session id, error) from Kiro's stream-json output."""
+    text = session = error = ""
+    credits = 0.0
+    for line in stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        session = str(data.get("sessionId") or ev.get("sessionId") or session)
+        for m in data.get("meteringUsage") or []:
+            if isinstance(m, dict) and isinstance(m.get("value"), (int, float)):
+                credits += m["value"]
+        if ev.get("type") == "runFinished":
+            text = str(data.get("finalText") or "")
+        elif ev.get("type") == "runError":
+            error = str(data.get("message") or data)[:300]
+    return text, credits, session, error
+
+
+class KiroAI:
+    """`ask(prompt)` for unpack_core.ai. Raises AIUnavailable when no call may or can be made."""
+
+    def __init__(self, store: Store, *, limit: float = DAILY_CREDITS, model: str = MODEL, timeout: float = 90) -> None:
+        self.store, self.limit, self.model, self.timeout = store, limit, model, timeout
+        self.failures = 0
+
+    def __call__(self, prompt: str) -> str:
+        key = hashlib.sha256(f"{PROMPT_VERSION}|{self.model}|{prompt}".encode(errors="replace")).hexdigest()
+        if (known := self.store.answer(key)) is not None:
+            return known
+        binary = kiro_binary()
+        if binary is None:
+            raise AIUnavailable("kiro-cli was not found")
+        reservation = self.store.reserve(self.limit, ESTIMATE)
+        if reservation is None:
+            raise AIUnavailable("today's credit limit is reached")
+        stage = stage_dir()
+        cmd = [binary, "chat", "--v3", "--no-interactive", "--trust-workspace", "--output-format", "stream-json",
+               "--agent", AGENT["name"], "--trust-tools=", "--effort", "low", "--model", self.model]
+        try:
+            res = subprocess.run(cmd, input=prompt.encode(errors="replace").decode(), cwd=stage, capture_output=True, text=True, timeout=self.timeout, check=False)
+            out, err = res.stdout, res.stderr
+        except subprocess.TimeoutExpired as exc:
+            out, err = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout or "", "timed out"
+        except OSError as exc:
+            self.store.settle(reservation, 0)
+            raise AIUnavailable(f"kiro-cli could not start: {exc}") from exc
+        text, credits, session, error = read_events(out)
+        # A failed call may still have cost something, so without a figure the estimate stays.
+        started = bool(session)
+        self.store.settle(reservation, credits if credits else (ESTIMATE if started else 0))
+        if re.fullmatch(r"[\w-]{8,80}", session):
+            self._delete(binary, session, stage)
+        if text and not error:
+            self.failures = 0
+            self.store.keep_answer(key, text)
+            return text
+        self.failures += 1
+        raise AIUnavailable(error or re.sub(r"\x1b\[[0-9;]*m", "", err).strip()[-200:] or "Kiro gave no answer")
+
+    @staticmethod
+    def _delete(binary: str, session: str, stage: Path) -> None:
+        try:
+            subprocess.run([binary, "chat", "--v3", "--delete-session", session], cwd=stage, capture_output=True, timeout=15, check=False)
+        except (OSError, subprocess.SubprocessError):
+            log.warning("a temporary review session could not be deleted")

@@ -10,6 +10,7 @@ description = "Unpack: finds what goes wrong in AI coding sessions, on your own 
 requires-python = ">=3.12"
 dependencies = [
     "atif[pydantic]==2.0.0",
+    "cryptography>=43.0.0",
     "keyring>=25.0.0",
 ]
 

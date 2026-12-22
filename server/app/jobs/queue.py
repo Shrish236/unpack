@@ -33,7 +33,8 @@ async def enqueue(
         values["run_after"] = run_after
     stmt = pg_insert(Job).values(**values)
     if dedupe_key is not None:
-        # A job with the same key already queued or running absorbs this one.
+        # A job with the same key that still waits absorbs this one. Starting a job clears its key, so work
+        # that arrives while it runs gets a job of its own.
         stmt = stmt.on_conflict_do_nothing(index_elements=[Job.dedupe_key])
     result = await session.execute(stmt.returning(Job.id))
     row = result.scalar_one_or_none()
@@ -47,17 +48,11 @@ async def enqueue_standalone(job_type: str, payload: dict[str, Any], **kwargs: A
 
 CLAIM_SQL = text(
     """
-    UPDATE jobs SET status = 'running', locked_at = now(), attempts = attempts + 1
+    UPDATE jobs SET status = 'running', locked_at = now(), attempts = attempts + 1, dedupe_key = NULL
     WHERE id = (
         SELECT id FROM jobs
         WHERE status = 'queued' AND run_after <= now()
         ORDER BY
-            CASE type
-                WHEN 'analyze_turn' THEN 1
-                WHEN 'collate_session' THEN 2
-                WHEN 'synthesize_repo' THEN 3
-                ELSE 4
-            END,
             run_after
         FOR UPDATE SKIP LOCKED
         LIMIT 1
@@ -78,21 +73,6 @@ async def finish(job_id: int) -> None:
         await session.execute(
             text("UPDATE jobs SET status = 'done', dedupe_key = NULL, locked_at = NULL WHERE id = :id"),
             {"id": job_id},
-        )
-
-
-async def defer(job_id: int, delay_seconds: float = 10.0, reason: str | None = None) -> None:
-    """Return a waiting higher-tier job to the queue without counting the wait as a failed attempt."""
-    run_after = datetime.now(UTC) + timedelta(seconds=max(1.0, float(delay_seconds)))
-    async with session_scope() as session:
-        await session.execute(
-            text(
-                "UPDATE jobs "
-                "SET status = 'queued', run_after = :run_after, locked_at = NULL, "
-                "    attempts = GREATEST(0, attempts - 1), last_error = :reason "
-                "WHERE id = :id"
-            ),
-            {"id": job_id, "run_after": run_after, "reason": (reason or "")[:500] or None},
         )
 
 
@@ -121,12 +101,21 @@ async def fail(job_id: int, error: str) -> None:
 
 
 async def reset_stuck(stuck_seconds: int) -> int:
+    """Put back jobs whose worker died. One that keeps killing its worker is given up."""
     async with session_scope() as session:
         result = await session.execute(
             text(
-                "UPDATE jobs SET status = 'queued', locked_at = NULL "
+                "UPDATE jobs SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END, "
+                "locked_at = NULL, last_error = 'the worker stopped while running it' "
                 "WHERE status = 'running' AND locked_at < now() - make_interval(secs => :secs)"
             ),
             {"secs": stuck_seconds},
         )
         return result.rowcount or 0
+
+
+async def drop_old(days: int = 7) -> None:
+    async with session_scope() as session:
+        await session.execute(
+            text("DELETE FROM jobs WHERE status IN ('done', 'failed') AND created_at < now() - make_interval(days => :d)"), {"d": days}
+        )

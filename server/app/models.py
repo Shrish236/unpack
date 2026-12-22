@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for Unpack session observability, 3-tier analysis, and auth."""
+"""Database tables. Columns of type `Private` hold text from sessions and are encrypted."""
 
 from __future__ import annotations
 
@@ -19,29 +19,33 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 
 from .db import Base
+from .security import Private
 
 
-class Repo(Base):
-    __tablename__ = "repos"
+def _id() -> Column:
+    return Column(BigInteger, primary_key=True, autoincrement=True)
 
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    owner = Column(Text, nullable=False)
-    name = Column(Text, nullable=False)
-    remote_url = Column(Text, nullable=True)
-    default_branch = Column(Text, nullable=False, default="main")
-    installation_id = Column(BigInteger, nullable=True)
-    ingest_token_hash = Column(String(64), nullable=True, unique=True)
-    status = Column(Text, nullable=False, default="active")  # active | disabled
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
-    __table_args__ = (UniqueConstraint("owner", "name", name="uq_repo_owner_name"),)
+def _public() -> Column:
+    return Column(String(40), nullable=False, unique=True)
+
+
+def _now(**kw: object) -> Column:
+    return Column(DateTime(timezone=True), nullable=False, server_default=func.now(), **kw)
+
+
+def _fk(target: str, *, nullable: bool = False, ondelete: str = "CASCADE", **kw: object) -> Column:
+    return Column(BigInteger, ForeignKey(target, ondelete=ondelete), nullable=nullable, **kw)
+
+
+# jobs
 
 
 class Job(Base):
     __tablename__ = "jobs"
 
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    type = Column(Text, nullable=False)  # analyze_turn | collate_session | synthesize_repo
+    id = _id()
+    type = Column(Text, nullable=False)
     payload = Column(JSONB, nullable=False, default=dict)
     status = Column(Text, nullable=False, default="queued")  # queued | running | done | failed
     attempts = Column(Integer, nullable=False, default=0)
@@ -49,47 +53,10 @@ class Job(Base):
     run_after = Column(DateTime(timezone=True), server_default=func.now())
     locked_at = Column(DateTime(timezone=True), nullable=True)
     last_error = Column(Text, nullable=True)
-    dedupe_key = Column(Text, unique=True, nullable=True)  # cleared when the job finishes
+    dedupe_key = Column(Text, unique=True, nullable=True)  # cleared when the job starts
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
-    __table_args__ = (Index("ix_jobs_claim", "status", "run_after"),)  # queue claim
-
-
-class OAuthState(Base):
-    """Login states issued by /auth/login. Each state is accepted once."""
-
-    __tablename__ = "oauth_states"
-
-    nonce = Column(String(64), primary_key=True)
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-
-
-class User(Base):
-    __tablename__ = "users"
-
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    github_id = Column(BigInteger, unique=True, nullable=False)
-    login = Column(Text, nullable=False)
-    avatar_url = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-
-
-class WebSession(Base):
-    __tablename__ = "web_sessions"
-
-    id = Column(String(64), primary_key=True)
-    user_id = Column(BigInteger, ForeignKey("users.id"), nullable=False)
-    oauth_token_encrypted = Column(Text, nullable=False)
-    expires_at = Column(DateTime(timezone=True), nullable=False)
-
-
-class AccessCache(Base):
-    __tablename__ = "access_cache"
-
-    user_id = Column(BigInteger, ForeignKey("users.id"), primary_key=True)
-    repo_id = Column(BigInteger, ForeignKey("repos.id"), primary_key=True)
-    allowed = Column(Boolean, nullable=False)
-    checked_at = Column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (Index("ix_jobs_claim", "status", "run_after"),)
 
 
 class WorkerHeartbeat(Base):
@@ -99,220 +66,313 @@ class WorkerHeartbeat(Base):
     beat_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
-class AgentSession(Base):
-    """One agent conversation session captured turn-by-turn (Kiro V3 first)."""
+class RateLimit(Base):
+    """Counts of calls per key and time window."""
 
-    __tablename__ = "agent_sessions"
+    __tablename__ = "rate_limits"
 
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
-    external_session_id = Column(Text, nullable=False)
-    agent = Column(Text, nullable=False, default="kiro-v3")
-    title = Column(Text, nullable=False, default="")
-    model_id = Column(Text, nullable=False, default="")
-    agent_mode = Column(Text, nullable=False, default="")
-    capture_mode = Column(Text, nullable=False, default="full")  # full | metadata
-    workspace_paths = Column(JSONB, nullable=False, default=list, server_default="[]")
-    workspace_snapshot = Column(JSONB, nullable=True)
-    running_state = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    state = Column(Text, nullable=False, default="provisional")  # provisional | final
-    started_at = Column(DateTime(timezone=True), nullable=True)
-    last_activity_at = Column(DateTime(timezone=True), server_default=func.now())
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-
-    __table_args__ = (
-        UniqueConstraint("repo_id", "external_session_id", name="uq_agent_session_repo_ext"),
-        Index("ix_agent_sessions_repo_activity", "repo_id", "last_activity_at"),
-    )
+    key = Column(String(200), primary_key=True)
+    window = Column(BigInteger, primary_key=True)
+    count = Column(Integer, nullable=False, default=0)
 
 
-class Turn(Base):
-    """One completed prompt-to-response turn inside an AgentSession."""
+# people and teams
 
-    __tablename__ = "turns"
 
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    session_id = Column(BigInteger, ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False)
-    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
-    turn_index = Column(Integer, nullable=False)
-    execution_id = Column(Text, nullable=False, default="")
-    prompt = Column(Text, nullable=False, default="")
-    stop_reason = Column(Text, nullable=False, default="")
-    credits = Column(Float, nullable=True)
-    duration_ms = Column(Integer, nullable=True)
-    tool_calls_count = Column(Integer, nullable=False, default=0)
-    failed_tool_calls = Column(Integer, nullable=False, default=0)
-    steering_loaded = Column(JSONB, nullable=False, default=list, server_default="[]")
-    parsed = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    tier0_signals = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    transcript_uri = Column(Text, nullable=True)
-    status = Column(Text, nullable=False, default="queued")  # queued | running | done | failed
-    analysis_error = Column(Text, nullable=True)
-    analysis_model = Column(Text, nullable=True)
-    started_at = Column(DateTime(timezone=True), nullable=True)
+class User(Base):
+    __tablename__ = "users"
+
+    id = _id()
+    github_id = Column(BigInteger, unique=True, nullable=False)
+    login = Column(Text, nullable=False)
+    avatar_url = Column(Text, nullable=True)
+    ai_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    daily_credits = Column(Float, nullable=False, default=1.0, server_default="1")
+    metadata_only = Column(Boolean, nullable=False, default=False, server_default="false")
+    excluded_repos = Column(JSONB, nullable=False, default=list, server_default="[]")
+    created_at = _now()
+
+
+class OAuthState(Base):
+    __tablename__ = "oauth_states"
+
+    nonce = Column(String(64), primary_key=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class WebSession(Base):
+    __tablename__ = "web_sessions"
+
+    id = Column(String(64), primary_key=True)  # a hash; the cookie holds the real value
+    user_id = _fk("users.id")
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class Team(Base):
+    """A space that owns repos and results. Every user has a personal one."""
+
+    __tablename__ = "teams"
+
+    id = _id()
+    public_id = _public()
+    name = Column(Text, nullable=False)
+    personal_user_id = _fk("users.id", nullable=True, unique=True)
+    session_days = Column(Integer, nullable=False, default=90, server_default="90")
+    result_days = Column(Integer, nullable=False, default=365, server_default="365")
+    repo_owners = Column(JSONB, nullable=False, default=list, server_default="[]")  # empty: every repo
+    auto_update = Column(Boolean, nullable=False, default=True, server_default="true")
+    created_at = _now()
+
+
+class Member(Base):
+    __tablename__ = "members"
+
+    team_id = _fk("teams.id", primary_key=True)
+    user_id = _fk("users.id", primary_key=True)
+    role = Column(Text, nullable=False, default="member")  # admin | member
+    created_at = _now()
+
+
+class Invite(Base):
+    __tablename__ = "invites"
+
+    id = _id()
+    public_id = _public()
+    team_id = _fk("teams.id")
+    code_hash = Column(String(64), nullable=False, unique=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    cancelled = Column(Boolean, nullable=False, default=False)
+    uses = Column(Integer, nullable=False, default=0)
+    created_at = _now()
+
+
+# laptops
+
+
+class DeviceCode(Base):
+    """A sign-in that waits for approval in the browser."""
+
+    __tablename__ = "device_codes"
+
+    device_code_hash = Column(String(64), primary_key=True)
+    user_code = Column(String(12), nullable=False, unique=True)
+    device_name = Column(Text, nullable=False)
+    os = Column(Text, nullable=False, default="")
+    invite_hash = Column(String(64), nullable=True)
+    status = Column(Text, nullable=False, default="pending")  # pending | approved | denied
+    user_id = _fk("users.id", nullable=True)
+    team_id = _fk("teams.id", nullable=True)
+    last_poll = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class Device(Base):
+    __tablename__ = "devices"
+
+    id = _id()
+    public_id = _public()
+    user_id = _fk("users.id", index=True)
+    team_id = _fk("teams.id", nullable=True, ondelete="SET NULL")  # where its results go; none: the personal space
+    name = Column(Text, nullable=False)
+    os = Column(Text, nullable=False, default="")
+    cli_version = Column(Text, nullable=False, default="")
+    access_hash = Column(String(64), nullable=True, unique=True)
+    access_expires_at = Column(DateTime(timezone=True), nullable=True)
+    previous_access_hash = Column(String(64), nullable=True, index=True)  # still accepted until it would have expired
+    previous_access_expires_at = Column(DateTime(timezone=True), nullable=True)
+    last_seen = Column(DateTime(timezone=True), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_why = Column(Text, nullable=False, default="")
+    created_at = _now()
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    token_hash = Column(String(64), primary_key=True)
+    device_id = _fk("devices.id", index=True)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
+# sessions and results
+
+
+class Repo(Base):
+    """One repository inside one team. Two teams with the same repository stay apart."""
+
+    __tablename__ = "repos"
+
+    id = _id()
+    public_id = _public()
+    team_id = _fk("teams.id")
+    owner = Column(Text, nullable=False)
+    name = Column(Text, nullable=False)
+    remote_url = Column(Text, nullable=True)
+    default_branch = Column(Text, nullable=False, default="main")
+    installation_id = Column(BigInteger, nullable=True)
+    commands = Column(JSONB, nullable=True)  # make targets and package scripts; none: unknown
+    created_at = _now()
+
+    __table_args__ = (Index("uq_repo_team_name", "team_id", func.lower(owner), func.lower(name), unique=True),)
+
+
+class Session(Base):
+    """Figures and results of one session. The full text is a separate encrypted file (`blob`)."""
+
+    __tablename__ = "sessions"
+
+    id = _id()
+    public_id = _public()
+    user_id = _fk("users.id")
+    team_id = _fk("teams.id")
+    repo_id = _fk("repos.id")
+    device_id = _fk("devices.id", nullable=True, ondelete="SET NULL")
+    external_id = Column(Text, nullable=False)
+    agent = Column(Text, nullable=False)
+    revision = Column(BigInteger, nullable=False)
+    capture_mode = Column(Text, nullable=False, default="full")
+    finished = Column(Boolean, nullable=False, default=False)
+    imported = Column(Boolean, nullable=False, default=False)
+    ai = Column(Text, nullable=False, default="off")  # done | waiting | off
+    model = Column(Text, nullable=False, default="unknown")
+    started_at = Column(DateTime(timezone=True), nullable=False)
     ended_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    title = Column(Private, nullable=True)
+    summary = Column(Private, nullable=False)
+    outcome = Column(Text, nullable=False)
+    credits = Column(Float, nullable=True)  # none: unknown
+    turns = Column(Integer, nullable=False, default=0)
+    corrections = Column(Integer, nullable=False, default=0)
+    tool_calls = Column(Integer, nullable=False, default=0)
+    failed_calls = Column(Integer, nullable=False, default=0)
+    problems = Column(Integer, nullable=False, default=0)
+    guidance = Column(JSONB, nullable=True)  # path -> {hash, loaded}; none: unknown
+    versions = Column(JSONB, nullable=False, default=dict)
+    blob = Column(Text, nullable=True)  # none once the text has expired
+    created_at = _now()
+    updated_at = _now()  # the last upload; retention counts from here
 
     __table_args__ = (
-        UniqueConstraint("session_id", "turn_index", name="uq_turn_session_index"),
-        Index("ix_turns_repo_created", "repo_id", "created_at"),
+        UniqueConstraint("user_id", "agent", "external_id", name="uq_session_owner"),
+        Index("ix_sessions_user_started", "user_id", "started_at"),
+        Index("ix_sessions_repo_started", "repo_id", "started_at"),
     )
 
 
-class TurnFinding(Base):
-    """One behaviour, skill, tool, context, or friction finding extracted from a single turn."""
+class SessionFinding(Base):
+    __tablename__ = "findings"
 
-    __tablename__ = "turn_findings"
-
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
-    session_id = Column(BigInteger, ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False)
-    turn_id = Column(BigInteger, ForeignKey("turns.id", ondelete="CASCADE"), nullable=False)
-    kind = Column(Text, nullable=False)  # behaviour | skill | tool | context | friction
+    id = _id()
+    public_id = _public()
+    session_id = _fk("sessions.id", index=True)
+    key = Column(String(16), nullable=False)
     type = Column(Text, nullable=False)
-    statement = Column(Text, nullable=False, default="")
-    entity_key = Column(Text, nullable=True)
-    rule_ref = Column(Text, nullable=True)
-    quote = Column(Text, nullable=False, default="")
-    evidence = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    cost_credits = Column(Float, nullable=False, default=0.0)
-    cost_ms = Column(Integer, nullable=False, default=0)
-    source = Column(Text, nullable=False, default="tier0")  # tier0 | llm
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    severity = Column(Text, nullable=False)
+    confidence = Column(Text, nullable=False)
+    verdict = Column(Text, nullable=False)
+    credits = Column(Float, nullable=True)
+    group_key = Column(String(32), nullable=False)
+    body = Column(Private, nullable=False)  # the whole Finding
+    marked_wrong = Column(Boolean, nullable=False, default=False, server_default="false")
 
-    __table_args__ = (
-        Index("ix_turn_findings_repo_kind", "repo_id", "kind"),
-        Index("ix_turn_findings_turn", "turn_id"),
-    )
+    __table_args__ = (UniqueConstraint("session_id", "key", name="uq_finding_key"), Index("ix_findings_group", "group_key"))
 
 
-class RepoSuggestion(Base):
-    """Actionable Tier 3 repo improvement derived from cross-session synthesis."""
+class GuidanceFile(Base):
+    """Every version of a steering or skill file that was seen in a repo."""
 
-    __tablename__ = "repo_suggestions"
+    __tablename__ = "guidance_files"
 
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
-    fingerprint = Column(Text, nullable=False)
-    kind = Column(Text, nullable=False)  # steering | skill | mcp_or_tool | repo_doc | workflow | friction
-    action = Column(Text, nullable=False, default="edit_existing", server_default="edit_existing")  # edit_existing | prune_or_scope | create_new
-    priority = Column(Text, nullable=False, default="must_do", server_default="must_do")  # must_do | recommended
-    title = Column(Text, nullable=False)
-    statement = Column(Text, nullable=False)
-    target_path = Column(Text, nullable=True)
-    draft_content = Column(Text, nullable=False, default="")
-    entity_key = Column(Text, nullable=True)
-    session_count = Column(Integer, nullable=False, default=1)
-    occurrence_count = Column(Integer, nullable=False, default=1)
-    total_credits = Column(Float, nullable=False, default=0.0)
-    total_duration_ms = Column(Integer, nullable=False, default=0)
-    evidence = Column(JSONB, nullable=False, default=list, server_default="[]")
-    status = Column(Text, nullable=False, default="open")  # open | accepted | dismissed
-    first_seen_at = Column(DateTime(timezone=True), server_default=func.now())
-    last_seen_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    id = _id()
+    repo_id = _fk("repos.id")
+    path = Column(Text, nullable=False)
+    content_hash = Column(String(64), nullable=False)
+    body = Column(Private, nullable=False)
+    seen_at = _now()
 
-    __table_args__ = (
-        UniqueConstraint("repo_id", "fingerprint", name="uq_repo_suggestion_fp"),
-        Index("ix_repo_suggestions_repo_status", "repo_id", "status"),
-    )
+    __table_args__ = (UniqueConstraint("repo_id", "path", "content_hash", name="uq_guidance_version"),)
 
 
-class RepoInsight(Base):
-    """Tier 3 cross-session repository synthesis report produced by a single headless LLM pass."""
-
-    __tablename__ = "repo_insights"
-
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
-    window_sessions = Column(Integer, nullable=False, default=30)
-    analyzed_sessions_count = Column(Integer, nullable=False, default=0)
-    analyzed_turns_count = Column(Integer, nullable=False, default=0)
-    total_credits = Column(Float, nullable=False, default=0.0)
-    model_id = Column(Text, nullable=True)
-    executive_summary = Column(Text, nullable=False, default="")
-    pain_points = Column(JSONB, nullable=False, default=list, server_default="[]")
-    context_health = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    status = Column(Text, nullable=False, default="done")  # done | failed
-    error = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-
-    __table_args__ = (
-        Index("ix_repo_insights_repo_created", "repo_id", "created_at"),
-    )
+# repeated problems, fixes and their effect
 
 
-class SessionInsight(Base):
-    """Tier 2 holistic single-session audit across all turns of one AgentSession."""
+class Issue(Base):
+    __tablename__ = "issues"
 
-    __tablename__ = "session_insights"
+    id = _id()
+    public_id = _public()
+    repo_id = _fk("repos.id")
+    group_key = Column(String(32), nullable=False)
+    type = Column(Text, nullable=False)
+    title = Column(Private, nullable=False)
+    target = Column(Private, nullable=False)
+    status = Column(Text, nullable=False, default="open")  # open | ignored | wrong | fixed | gone
+    ignored_until_sessions = Column(Integer, nullable=True)  # an ignored issue comes back above this count
+    sessions = Column(Integer, nullable=False, default=0)
+    people = Column(Integer, nullable=False, default=0)
+    credits = Column(Float, nullable=True)
+    first_seen = Column(DateTime(timezone=True), nullable=False)
+    last_seen = Column(DateTime(timezone=True), nullable=False)
+    created_at = _now()
+    updated_at = _now(onupdate=func.now())
 
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=False)
-    session_id = Column(BigInteger, ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False, unique=True)
-    turns_analyzed = Column(Integer, nullable=False, default=0)
-    human_interventions = Column(Integer, nullable=False, default=0)
-    total_credits = Column(Float, nullable=False, default=0.0)
-    peak_context_pct = Column(Float, nullable=True)
-    outcome = Column(Text, nullable=False, default="unknown")  # smooth | course_corrected | struggled | looped | diverted | unknown
-    initial_goal = Column(Text, nullable=False, default="", server_default="")
-    final_outcome_achieved = Column(Text, nullable=False, default="", server_default="")
-    goal_deviation_summary = Column(Text, nullable=False, default="", server_default="")
-    session_summary = Column(Text, nullable=False, default="")
-    path_assessment = Column(Text, nullable=False, default="")
-    confusion_and_loops = Column(JSONB, nullable=False, default=list, server_default="[]")
-    human_guidance_summary = Column(Text, nullable=False, default="")
-    efficiency_audit = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    skills_assessment = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    steering_assessment = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    context_verdict = Column(JSONB, nullable=False, default=dict, server_default="{}")
-    collated_findings = Column(JSONB, nullable=False, default=list, server_default="[]")
-    session_recommendations = Column(JSONB, nullable=False, default=list, server_default="[]")
-    model_id = Column(Text, nullable=True)
-    status = Column(Text, nullable=False, default="done")  # done | failed
-    error = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_session_insights_repo_updated", "repo_id", "updated_at"),
-    )
+    __table_args__ = (UniqueConstraint("repo_id", "group_key", name="uq_issue_group"),)
 
 
-class AnalysisLLMRun(Base):
-    """Universal harness- and model-agnostic cost/usage ledger for Unpack's own analysis calls."""
+class Fix(Base):
+    """One suggested change to one guidance file."""
 
-    __tablename__ = "analysis_llm_runs"
+    __tablename__ = "fixes"
 
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    scope = Column(Text, nullable=False)  # turn | session | repo
-    purpose = Column(Text, nullable=False)  # kiro_turn | session_collate | repo_synthesis | json_repair
-    repo_id = Column(BigInteger, ForeignKey("repos.id"), nullable=True)
-    session_id = Column(BigInteger, ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True)
-    turn_id = Column(BigInteger, ForeignKey("turns.id", ondelete="SET NULL"), nullable=True)
-    backend = Column(Text, nullable=False, default="kiro")  # kiro | claude_code | gemini | anthropic | openai | ...
-    execution_mode = Column(Text, nullable=False, default="harness_cli")  # harness_cli | api
-    model = Column(Text, nullable=False, default="")
-    effort = Column(Text, nullable=True)
-    prompt_version = Column(Integer, nullable=False, default=1)
-    attempt = Column(Integer, nullable=False, default=1)
-    billing_unit = Column(Text, nullable=False, default="credit")  # credit | usd | tokens
-    credits_used = Column(Float, nullable=True)
-    input_tokens = Column(Integer, nullable=True)
-    output_tokens = Column(Integer, nullable=True)
-    thinking_tokens = Column(Integer, nullable=True)
-    cached_tokens = Column(Integer, nullable=True)
-    estimated_cost_usd = Column(Float, nullable=True)
-    mcp_tool_calls = Column(Integer, nullable=False, default=0)
-    latency_ms = Column(Integer, nullable=False, default=0)
-    status = Column(Text, nullable=False, default="ok")  # ok | error | quota | timeout
-    error = Column(Text, nullable=True)
-    external_run_id = Column(Text, nullable=True)
-    request_hash = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    id = _id()
+    public_id = _public()
+    issue_id = _fk("issues.id", index=True)
+    kind = Column(Text, nullable=False)  # edit_rule | edit_skill | make_it_load | none
+    path = Column(Text, nullable=False, default="")
+    base_hash = Column(String(64), nullable=False, default="")  # version of the file it was written for; "": a new file
+    body = Column(Private, nullable=False)  # {before, after, why}
+    created_at = _now()
 
-    __table_args__ = (
-        Index("ix_analysis_llm_runs_repo_created", "repo_id", "created_at"),
-        Index("ix_analysis_llm_runs_scope_created", "scope", "created_at"),
-        Index("ix_analysis_llm_runs_session", "session_id"),
-    )
+
+class PullRequest(Base):
+    __tablename__ = "pull_requests"
+
+    id = _id()
+    public_id = _public()
+    issue_id = _fk("issues.id")
+    fix_id = _fk("fixes.id", unique=True)  # one fix, one pull request
+    opened_by = _fk("users.id", nullable=True, ondelete="SET NULL")
+    number = Column(Integer, nullable=True)
+    url = Column(Text, nullable=False, default="")
+    branch = Column(Text, nullable=False)
+    path = Column(Text, nullable=False)
+    new_hash = Column(String(64), nullable=False)  # the file version that sessions "after" have
+    state = Column(Text, nullable=False, default="opening")  # opening | open | merged | closed
+    merged_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = _now()
+
+
+class AISpend(Base):
+    """What the server's own AI cost, per team and month."""
+
+    __tablename__ = "ai_spend"
+
+    team_id = _fk("teams.id", primary_key=True)
+    month = Column(String(7), primary_key=True)
+    usd = Column(Float, nullable=False, default=0.0)
+
+
+class AuditLog(Base):
+    """Who looked at or deleted what. Kept when the thing itself is gone, and holds no session text."""
+
+    __tablename__ = "audit_log"
+
+    id = _id()
+    at = _now()
+    user_id = Column(BigInteger, nullable=True)
+    team_id = Column(BigInteger, nullable=True)
+    action = Column(Text, nullable=False)
+    target = Column(Text, nullable=False, default="")
+
+    __table_args__ = (Index("ix_audit_team_at", "team_id", "at"),)

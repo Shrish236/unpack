@@ -1,4 +1,4 @@
-"""Background job dispatcher for Unpack's 3-tier session analysis pipeline."""
+"""Which function runs which kind of job."""
 
 from __future__ import annotations
 
@@ -6,14 +6,12 @@ from typing import Any
 
 
 async def dispatch(job_type: str, payload: dict[str, Any]) -> Any:
-    from ..pipeline.repo_synthesis import synthesize_repo_job
-    from ..pipeline.session_collation import collate_session_job
-    from ..pipeline.turn_analysis import analyze_turn_job
+    from ..analysis.fix import suggest_fix_job
+    from ..analysis.group import group_repo_job
+    from ..analysis.retention import retention_job
+    from ..routers.ingest import recheck_job
 
-    if job_type == "analyze_turn":
-        return await analyze_turn_job(payload)
-    if job_type == "collate_session":
-        return await collate_session_job(payload)
-    if job_type == "synthesize_repo":
-        return await synthesize_repo_job(payload)
-    raise ValueError(f"unknown job type {job_type}")
+    jobs = {"group_repo": group_repo_job, "suggest_fix": suggest_fix_job, "retention": retention_job, "recheck": recheck_job}
+    if job_type not in jobs:
+        raise ValueError(f"unknown job type {job_type}")
+    return await jobs[job_type](payload)

@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_ONLY = {
     "server", "fastapi", "sqlalchemy", "asyncpg", "psycopg2", "alembic", "uvicorn",
-    "google", "httpx", "cryptography", "jwt",
+    "google", "httpx", "jwt",
 }
 
 
@@ -24,12 +24,11 @@ def _imports(path: Path) -> set[str]:
 
 
 def test_cli_and_core_import_no_server_code() -> None:
-    allowed_local_server_tools = {ROOT / "cli" / "server_setup.py"}
     bad = {
         str(p.relative_to(ROOT)): sorted(_imports(p) & SERVER_ONLY)
         for folder in ("cli", "unpack_core")
         for p in (ROOT / folder).rglob("*.py")
-        if p not in allowed_local_server_tools and _imports(p) & SERVER_ONLY
+        if _imports(p) & SERVER_ONLY
     }
     assert not bad
     core = {str(p) for p in (ROOT / "unpack_core").rglob("*.py") if "cli" in _imports(p)}

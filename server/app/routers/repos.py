@@ -1,0 +1,206 @@
+"""Repo pages: what keeps going wrong, what to do about it, and whether it helped."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import timedelta
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from unpack_core.schema import Finding
+
+from ..analysis import fix as fixes
+from ..analysis.compare import DONE, effect
+from ..analysis.ingest import counts
+from ..config import settings
+from ..db import get_db
+from ..deps import IssueAccess, RepoAccess, audit, issue_member, now, repo_member, signed_in
+from ..errors import ApiError
+from ..github import pulls
+from ..jobs.queue import enqueue
+from ..models import Fix, Issue, Member, PullRequest, Repo, Session, SessionFinding, Team, User
+
+router = APIRouter()
+MIN_FOR_FIGURES = 5
+
+
+@router.get("/api/repos")
+async def repos(user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
+    since = now() - timedelta(days=30)
+    count = select(Session.repo_id, func.count().label("n"), func.max(Session.started_at).label("last")).where(
+        Session.started_at > since).group_by(Session.repo_id).subquery()
+    issues = select(Issue.repo_id, func.count().label("n")).where(Issue.status == "open").group_by(Issue.repo_id).subquery()
+    rows = (await db.execute(
+        select(Repo, Team, count.c.n, count.c.last, issues.c.n).join(Team, Team.id == Repo.team_id)
+        .join(Member, (Member.team_id == Repo.team_id) & (Member.user_id == user.id))
+        .outerjoin(count, count.c.repo_id == Repo.id).outerjoin(issues, issues.c.repo_id == Repo.id)
+        .order_by(count.c.last.desc().nulls_last(), Repo.name)
+    )).all()
+    return [{
+        "id": r.public_id, "name": f"{r.owner}/{r.name}", "team": {"id": t.public_id, "name": t.name, "personal": t.personal_user_id is not None},
+        "sessions_30d": n or 0, "last_session": last, "issues": i or 0,
+    } for r, t, n, last, i in rows]
+
+
+def _figures(rows: list[Session]) -> dict[str, Any]:
+    """Cost per completed task: everything that was spent, divided by the tasks that got done."""
+    rated = [s for s in rows if s.outcome != "unknown"]
+    done = [s for s in rated if s.outcome in DONE]
+    paid = [s for s in rated if s.credits is not None]
+    enough = len(rated) >= MIN_FOR_FIGURES and bool(done) and len(paid) == len(rated)
+    return {
+        "sessions": len(rows), "completed": len(done), "verified": sum(s.outcome == "verified" for s in done),
+        "not_done": sum(s.outcome == "not_done" for s in rated), "outcome_unknown": len(rows) - len(rated),
+        "credits": round(sum(s.credits or 0 for s in rows), 3) if any(s.credits is not None for s in rows) else None,
+        "credits_unknown": sum(s.credits is None for s in rows),
+        "credits_per_completed": round(sum(s.credits for s in paid) / len(done), 3) if enough else None,
+    }
+
+
+@router.get("/api/repos/{repo_id}")
+async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    repo = access.repo
+    team = await db.get(Team, repo.team_id)
+    assert team is not None
+    rows = (await db.execute(select(Session).where(
+        Session.repo_id == repo.id, Session.finished.is_(True), Session.started_at > now() - timedelta(days=84)))).scalars().all()
+    weeks: dict[Any, list[Session]] = defaultdict(list)
+    for s in rows:
+        day = s.started_at.date()
+        weeks[day - timedelta(days=day.weekday())].append(s)
+    issues = (await db.execute(select(Issue).where(Issue.repo_id == repo.id, Issue.sessions > 0))).scalars().all()
+    recent = dict((await db.execute(
+        select(SessionFinding.group_key, func.count(func.distinct(Session.id))).join(Session, Session.id == SessionFinding.session_id)
+        .where(Session.repo_id == repo.id, Session.started_at > now() - timedelta(days=14), SessionFinding.marked_wrong.is_(False))
+        .group_by(SessionFinding.group_key))).all())
+    has_fix = set((await db.execute(select(Fix.issue_id).join(Issue, Issue.id == Fix.issue_id).where(Issue.repo_id == repo.id))).scalars())
+    prs = {p.issue_id: p for p in (await db.execute(
+        select(PullRequest).join(Issue, Issue.id == PullRequest.issue_id).where(Issue.repo_id == repo.id).order_by(PullRequest.id))).scalars()}
+    order = {"open": 0, "fixed": 1, "ignored": 2, "wrong": 3, "gone": 4}
+    issues = sorted(issues, key=lambda i: (order[i.status], -(i.credits or 0), -i.sessions, i.id))
+    return {
+        "id": repo.public_id, "name": f"{repo.owner}/{repo.name}", "team": {"id": team.public_id, "name": team.name},
+        "role": access.role, "last_30_days": _figures([s for s in rows if s.started_at > now() - timedelta(days=30)]),
+        "weeks": [{"week": w.isoformat(), **_figures(weeks[w])} for w in sorted(weeks)],
+        "enough": len(rows) >= settings.ISSUE_MIN_SESSIONS, "needed": settings.ISSUE_MIN_SESSIONS, "figures_need": MIN_FOR_FIGURES,
+        "issues": [{**_issue(i), "recent": recent.get(i.group_key, 0), "has_fix": i.id in has_fix,
+                    "pull": _pull(prs[i.id]) if i.id in prs else None} for i in issues],
+        "guidance": await _guidance_health(db, rows),
+    }
+
+
+async def _guidance_health(db: AsyncSession, rows: list[Session]) -> dict[str, Any]:
+    known = [s for s in rows if s.guidance is not None]
+    files: dict[str, dict[str, Any]] = {}
+    for s in known:
+        for path, g in s.guidance.items():
+            if g.get("scope") != "workspace":
+                continue
+            f = files.setdefault(path, {"path": path, "kind": g["kind"], "available": 0, "loaded": 0, "broken": 0})
+            f["available"] += 1
+            f["loaded"] += bool(g["loaded"])
+    broken = (await db.execute(select(SessionFinding.body, SessionFinding.marked_wrong).where(
+        SessionFinding.session_id.in_([s.id for s in rows]), SessionFinding.type == "rule_broken"))).all()
+    for body, wrong in broken:
+        f = Finding.model_validate(body)
+        path = (f.data.get("rule") or {}).get("path")
+        if not wrong and counts(f) and path in files:
+            files[path]["broken"] += 1
+    return {"sessions": len(known), "unknown": len(rows) - len(known), "files": sorted(files.values(), key=lambda f: (-f["broken"], f["path"]))}
+
+
+def _issue(i: Issue) -> dict[str, Any]:
+    return {"id": i.public_id, "type": i.type, "title": i.title, "target": i.target, "status": i.status, "sessions": i.sessions,
+            "people": i.people, "credits": i.credits, "first_seen": i.first_seen, "last_seen": i.last_seen}
+
+
+def _pull(p: PullRequest) -> dict[str, Any]:
+    return {"id": p.public_id, "url": p.url, "number": p.number, "state": p.state, "merged_at": p.merged_at, "path": p.path}
+
+
+@router.get("/api/issues/{issue_id}")
+async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    i = access.issue
+    rows = (await db.execute(
+        select(SessionFinding, Session).join(Session, Session.id == SessionFinding.session_id)
+        .where(Session.repo_id == i.repo_id, SessionFinding.group_key == i.group_key, SessionFinding.marked_wrong.is_(False))
+        .order_by(Session.started_at.desc(), SessionFinding.id)
+    )).all()
+    causes: dict[str, set[int]] = defaultdict(set)
+    seen: dict[int, dict[str, Any]] = {}
+    for f, s in rows:
+        found = Finding.model_validate(f.body)
+        if not counts(found):
+            continue
+        causes[found.cause or ("none" if found.verdict == "real_problem" else "not_reviewed")].add(s.id)
+        mine = s.user_id == access.user.id
+        # Short evidence for the team. Only the owner gets a link to the session, and nobody gets a name.
+        seen.setdefault(s.id, {
+            "at": s.started_at, "title": found.title, "detail": found.detail[:500], "review": found.verdict_reason, "confidence": found.confidence,
+            "session": s.public_id if mine else None, "yours": mine, "credits": found.cost.credits, "basis": found.cost.basis, "model": s.model,
+        })
+    fix = (await db.execute(select(Fix).where(Fix.issue_id == i.id).order_by(Fix.id.desc()).limit(1))).scalar_one_or_none()
+    pulls_ = (await db.execute(select(PullRequest).where(PullRequest.issue_id == i.id).order_by(PullRequest.id.desc()))).scalars().all()
+    files = await fixes.latest_guidance(db, i.repo_id)
+    return {
+        **_issue(i), "repo": {"id": access.repo.public_id, "name": f"{access.repo.owner}/{access.repo.name}"}, "evidence": list(seen.values())[:50],
+        "causes": sorted(({"cause": c, "sessions": len(v)} for c, v in causes.items()), key=lambda x: -x["sessions"]),
+        "fix": _fix(fix, files) if fix else None, "ai": bool(settings.LLM_API_KEY), "github_app": bool(settings.GITHUB_APP_ID),
+        "pulls": [{**_pull(p), "effect": await effect(db, p) if p.state == "merged" else None} for p in pulls_],
+    }
+
+
+def _fix(fix: Fix, files: dict[str, Any]) -> dict[str, Any]:
+    current = files.get(fix.path)
+    out = {"id": fix.public_id, "kind": fix.kind, "path": fix.path, "why": fix.body["why"], "text": fix.body["text"],
+           "editable": fix.body["op"] != "always_load", "find": fix.body["find"], "diff": None,
+           "outdated": current is None or current["content_hash"] != fix.base_hash}
+    if current is not None and not out["outdated"]:
+        try:
+            before = current["text"] if fix.body["op"] != "always_load" else f"---\ninclusion: {current.get('inclusion') or 'manual'}\n---\n"
+            out["diff"] = fixes.diff(fix.path, before, fixes.apply(before, fix.body))
+        except ValueError:
+            out["outdated"] = True
+    return out
+
+
+class Status(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["open", "ignored", "wrong"]
+
+
+@router.patch("/api/issues/{issue_id}")
+async def set_status(body: Status, access: IssueAccess = Depends(issue_member), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+    i = access.issue
+    i.status = body.status
+    # An ignored issue comes back when it is seen in as many new sessions as it takes to become an issue.
+    i.ignored_until_sessions = i.sessions + settings.ISSUE_MIN_SESSIONS if body.status == "ignored" else None
+    audit(db, f"issue_{body.status}", user=access.user, team_id=access.repo.team_id, target=i.public_id)
+    return {"ok": True}
+
+
+@router.post("/api/issues/{issue_id}/fix")
+async def new_fix(access: IssueAccess = Depends(issue_member), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+    """Ask for a suggestion, or for a fresh one when the file has changed."""
+    if not settings.LLM_API_KEY:
+        raise ApiError(409, "ai_off", "this server has no AI for writing fixes")
+    await enqueue(db, "suggest_fix", {"issue_id": access.issue.id}, dedupe_key=f"fix:{access.issue.id}", max_attempts=2)
+    return {"ok": True}
+
+
+class OpenPull(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fix: str = Field(max_length=40)
+    text: str | None = Field(default=None, max_length=2000)  # the user's own wording
+
+
+@router.post("/api/issues/{issue_id}/pull")
+async def open_pull(body: OpenPull, access: IssueAccess = Depends(issue_member), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    fix = (await db.execute(select(Fix).where(Fix.public_id == body.fix, Fix.issue_id == access.issue.id))).scalar_one_or_none()
+    if fix is None:
+        raise ApiError(404, "not_found", "this suggestion doesn't exist any more")
+    return _pull(await pulls.open_pull(db, access, fix, body.text))

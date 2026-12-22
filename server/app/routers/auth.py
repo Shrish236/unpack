@@ -1,4 +1,4 @@
-"""GitHub OAuth login for viewers (server design §5.4)."""
+"""Sign-in with GitHub. Only the public profile is asked for, and GitHub's token is not kept."""
 
 from __future__ import annotations
 
@@ -14,11 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_db, session_scope
-from ..deps import SESSION_COOKIE, viewer
+from ..deps import SESSION_COOKIE, client_ip, personal_team, rate_limit
 from ..errors import ApiError
-from ..github import prs as gh_prs
 from ..models import OAuthState, User, WebSession
-from ..security import encrypt_secret, new_session_id
+from ..security import hash_token, new_token
 from ..services import get_github, get_oauth_http
 
 router = APIRouter()
@@ -42,8 +41,9 @@ def _callback_url() -> str:
 
 
 @router.get("/auth/login")
-async def login(next: str | None = None) -> Response:
+async def login(request: Request, next: str | None = None) -> Response:
     target = _safe_next(next)
+    await rate_limit(f"login:{client_ip(request)}", 30, 60)
     nonce = secrets.token_urlsafe(16)
     async with session_scope() as session:
         session.add(OAuthState(nonce=nonce, expires_at=datetime.now(UTC) + timedelta(minutes=10)))
@@ -56,7 +56,6 @@ async def login(next: str | None = None) -> Response:
         "client_id": settings.GITHUB_CLIENT_ID or "",
         "redirect_uri": _callback_url(),
         "state": state,
-        "scope": "read:user repo",
     })
     response = RedirectResponse(f"{settings.GITHUB_OAUTH_URL}/authorize?{query}", status_code=302)
     response.set_cookie(STATE_COOKIE, nonce, max_age=600, httponly=True, secure=True,
@@ -97,7 +96,7 @@ async def callback(request: Request, code: str | None = None, state: str | None 
     if not access_token:
         return _login_failed()
     try:
-        profile = await gh_prs.get_viewer_user(get_github(), access_token)
+        profile = await _profile(access_token)
     except Exception:
         return _login_failed()
 
@@ -106,15 +105,16 @@ async def callback(request: Request, code: str | None = None, state: str | None 
         user = User(github_id=profile["id"], login=profile["login"], avatar_url=profile.get("avatar_url"))
         db.add(user)
         await db.flush()
+        await personal_team(db, user)
     else:
         user.login = profile["login"]
         user.avatar_url = profile.get("avatar_url")
 
-    session_id = new_session_id()
-    db.add(WebSession(id=session_id, user_id=user.id,
-                      oauth_token_encrypted=encrypt_secret(access_token),
-                      expires_at=datetime.now(UTC) + timedelta(days=SESSION_DAYS)))
-    await db.flush()
+    session_id = new_token("web_")
+    db.add(WebSession(id=hash_token(session_id), user_id=user.id, expires_at=datetime.now(UTC) + timedelta(days=SESSION_DAYS)))
+    await db.execute(delete(WebSession).where(WebSession.expires_at < datetime.now(UTC)))
+    await db.execute(delete(OAuthState).where(OAuthState.expires_at < datetime.now(UTC)))
+    await db.commit()
 
     response = RedirectResponse(target, status_code=302)
     response.set_cookie(SESSION_COOKIE, session_id, max_age=SESSION_DAYS * 86400, httponly=True,
@@ -123,19 +123,17 @@ async def callback(request: Request, code: str | None = None, state: str | None 
     return response
 
 
+async def _profile(token: str) -> dict:
+    data, _ = await get_github().request_json("GET", "/user", token=token)
+    return data
+
+
 @router.post("/auth/logout", status_code=204)
 async def logout(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
-    session_id = request.cookies.get(SESSION_COOKIE)
-    if session_id:
-        row = await db.get(WebSession, session_id)
-        if row is not None:
-            await db.delete(row)
+    if request.headers.get("x-unpack") != "1":
+        raise ApiError(403, "missing_header", "the X-Unpack header is required")
+    if cookie := request.cookies.get(SESSION_COOKIE):
+        await db.execute(delete(WebSession).where(WebSession.id == hash_token(cookie)))
     response = Response(status_code=204)
     response.delete_cookie(SESSION_COOKIE, path="/")
     return response
-
-
-@router.get("/api/me")
-async def me(auth: tuple[User, str] = Depends(viewer)) -> dict[str, str | None]:
-    user, _ = auth
-    return {"login": user.login, "avatar_url": user.avatar_url}

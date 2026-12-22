@@ -16,7 +16,7 @@ from sqlalchemy import text
 from .config import require_valid_settings
 from .db import get_engine, session_scope
 from .errors import ApiError, api_error_handler, error_body
-from .routers import auth, local_kiro, turns_ingest
+from .routers import auth, devices, ingest, public, repos, sessions, teams
 
 CSP = (
     "default-src 'self'; "
@@ -25,7 +25,7 @@ CSP = (
     "worker-src 'self' blob:; "
     "font-src 'self' data:; "
     "connect-src 'self'; "
-    "frame-ancestors 'none'"
+    "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 
 
@@ -39,16 +39,19 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Unpack API",
-    version="0.3.0",
+    version="0.4.0",
     description="Session observability and continuous improvement for AI coding agents",
     lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 app.add_exception_handler(ApiError, api_error_handler)
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-    first = exc.errors()[0]
+    first = exc.errors()[0]  # the message names the field, never its value
     where = ".".join(str(p) for p in first.get("loc", ()) if p not in ("query", "body", "path"))
     return JSONResponse(status_code=400, content=error_body("invalid_payload", f"{where}: {first.get('msg')}"))
 
@@ -60,12 +63,14 @@ async def headers(request: Request, call_next):
     response.headers["X-Request-Id"] = request_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = CSP
+    response.headers["Referrer-Policy"] = "same-origin"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 
-app.include_router(turns_ingest.router)
-app.include_router(local_kiro.router)
-app.include_router(auth.router)
+for module in (auth, devices, ingest, sessions, teams, repos, public):
+    app.include_router(module.router)
 
 
 @app.get("/healthz")
@@ -105,9 +110,12 @@ if STATIC_DIR.is_dir():
 
 
 @app.get("/")
-@app.get("/kiro")
-async def spa_index():
-    index_path = DIST_DIR / "index.html"
-    if index_path.is_file():
-        return FileResponse(index_path)
-    return JSONResponse({"ok": True, "message": "Unpack API is running. Build web/dist to serve the UI."})
+@app.get("/{path:path}")
+async def website(path: str = ""):
+    """Every page of the website is the same file; the browser picks the page."""
+    if path.startswith(("api/", "auth/", "assets/", "cli/")):
+        raise ApiError(404, "not_found", "no such address")
+    index = DIST_DIR / "index.html"
+    if index.is_file():
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    return JSONResponse({"ok": True, "message": "Unpack API is running. Build web/dist to serve the website."})

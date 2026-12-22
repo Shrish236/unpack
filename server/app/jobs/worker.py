@@ -7,7 +7,6 @@ import logging
 import os
 import signal
 import socket
-import traceback
 
 from sqlalchemy import text
 
@@ -49,19 +48,12 @@ async def job_slot(stop: asyncio.Event) -> None:
             await _sleep(stop, 1)
             continue
         try:
-            res = await dispatch(job["type"], job["payload"])
-            if isinstance(res, dict) and res.get("status") == "deferred":
-                delay = float(res.get("retry_after") or 10.0)
-                reason = str(res.get("reason") or "waiting_for_lower_tiers")
-                log.info("deferring job %s (%s) for %.0fs: %s", job["id"], job["type"], delay, reason)
-                await queue.defer(job["id"], delay_seconds=delay, reason=reason)
-            else:
-                await queue.finish(job["id"])
+            await asyncio.wait_for(dispatch(job["type"], job["payload"]), timeout=settings.JOB_STUCK_SECONDS * 0.8)
+            await queue.finish(job["id"])
         except Exception as exc:
-            message = f"{type(exc).__name__}: {exc}"
+            message = type(exc).__name__  # the text of an error could hold private data
             retry_after = getattr(exc, "retry_after", None)
             log.warning("job %s (%s) failed: %s", job["id"], job["type"], message[:300])
-            log.debug("%s", traceback.format_exc())
             if job["attempts"] >= job["max_attempts"]:
                 await queue.fail(job["id"], message)
             else:
@@ -77,6 +69,17 @@ async def recovery_loop(stop: asyncio.Event) -> None:
         except Exception as exc:
             log.warning("stuck-job recovery tick failed: %s", type(exc).__name__)
         await _sleep(stop, max(10, int(settings.RECONCILE_INTERVAL_SECONDS or 10)))
+
+
+async def daily_loop(stop: asyncio.Event) -> None:
+    """Retention and tidying, once an hour. Safe to run on several workers."""
+    while not stop.is_set():
+        try:
+            await queue.enqueue_standalone("retention", {}, dedupe_key="retention")
+            await queue.drop_old()
+        except Exception as exc:
+            log.warning("could not queue the daily work: %s", type(exc).__name__)
+        await _sleep(stop, 3600)
 
 
 async def _sleep(stop: asyncio.Event, seconds: float) -> None:
@@ -96,7 +99,7 @@ async def run_worker() -> None:
             loop.add_signal_handler(sig, stop.set)
         except NotImplementedError:
             pass
-    tasks = [asyncio.create_task(heartbeat(stop)), asyncio.create_task(recovery_loop(stop))]
+    tasks = [asyncio.create_task(heartbeat(stop)), asyncio.create_task(recovery_loop(stop)), asyncio.create_task(daily_loop(stop))]
     tasks += [asyncio.create_task(job_slot(stop)) for _ in range(settings.WORKER_CONCURRENCY)]
     await stop.wait()
     log.info("worker shutting down")

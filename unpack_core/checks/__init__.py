@@ -51,4 +51,4 @@ def check_versions() -> dict[str, int]:
     return {name: version for name, (version, _fn) in CHECKS.items()}
 
 
-from . import failures, limits, rework, rules, skills  # noqa: F401  (registers the checks)
+from . import failures, limits, rework, rules, skills, suggestions  # noqa: F401  (registers the checks)

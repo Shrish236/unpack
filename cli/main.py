@@ -1,161 +1,324 @@
-"""Command-line interface for Unpack (session observability watcher, server setup, and read-only MCP)."""
+"""The `unpack` command."""
 
 from __future__ import annotations
 
 import argparse
+import fcntl
+import logging
+import logging.handlers
+import os
+import platform
+import shutil
+import signal
 import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
 
-from . import __version__
-from .config import DEFAULT_SERVER_URL
-from .kiro.commands import _cmd_status as _cmd_kiro_status
-from .kiro.commands import dispatch_kiro_command, register_kiro_subparser
-from .kiro.install import install_watcher_service, uninstall_watcher_service
-from .kiro.watcher import DEFAULT_POLL_SECONDS
-from .server_setup import SUPPORTED_HARNESSES, dispatch_server_command, register_server_subparser
+from . import __version__, api, auth, paths, service, updater, uploader
+from .kiro.ai import DAILY_CREDITS, kiro_binary
+from .runner import Runner
+from .store import Store
 
-
-def _resolve_install_harness(explicit: str | None) -> str:
-    if explicit:
-        return explicit.strip().lower()
-    if sys.stdin.isatty():
-        choices = "/".join(SUPPORTED_HARNESSES)
-        while True:
-            raw = input(f"Which coding agent harness are you using? [{choices}] (default: kiro): ").strip().lower()
-            if not raw:
-                return "kiro"
-            if raw in SUPPORTED_HARNESSES:
-                return raw
-            print(f"Please choose one of: {', '.join(SUPPORTED_HARNESSES)}")
-    return "kiro"
+log = logging.getLogger("unpack")
+POLL_SECONDS = 5.0
+SETTINGS_SECONDS = 1800.0
 
 
-def _cmd_install(args: argparse.Namespace) -> int:
-    harness = _resolve_install_harness(args.harness)
-    if harness != "kiro":
-        print(
-            f"Background watcher support for harness '{harness}' is coming soon; "
-            "currently Kiro (`--harness kiro`) is supported.",
-            file=sys.stderr,
-        )
+def merged_settings(store: Store, server: str) -> dict[str, Any]:
+    """What the server says, narrowed by this machine's own choices. Falls back to the last known answer."""
+    import json
+
+    try:
+        fresh = auth.authed(server, "GET", "/api/v1/cli/config")
+        store.set_note("settings", json.dumps(fresh))
+    except (auth.SignedOut, api.ApiError, api.Unreachable):
+        pass
+    known = json.loads(store.note("settings", "{}"))
+    own = paths.load_config()
+    limits = [float(x) for x in (known.get("daily_credits"), own.get("daily_credits")) if x is not None]
+    return known | {
+        "ai": known.get("ai", True) and own.get("ai", True),
+        "daily_credits": min(limits) if limits else DAILY_CREDITS,
+        "excluded_repos": [*known.get("excluded_repos", []), *own.get("excluded_repos", [])],
+        "auto_update": known.get("auto_update", True) and own.get("auto_update", True),
+    }
+
+
+def _log_to_file() -> None:
+    folder = paths.state_dir() / "logs"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    handler = logging.handlers.RotatingFileHandler(folder / "unpack.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """The background loop."""
+    paths.state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = (paths.state_dir() / "watch.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("Unpack is already running.")
+        return 0
+    _log_to_file()
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+    stop = False
+
+    def _stop(*_: Any) -> None:
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    store = Store()
+    if updater.started(store):
+        return 1  # the service manager starts the older version
+    server = paths.server_url()
+    settings: dict[str, Any] = {}
+    settings_at = -SETTINGS_SECONDS
+    quiet_until = 0.0
+    log.info("Unpack %s started", __version__)
+    while not stop:
+        now = time.monotonic()
+        if now - settings_at >= SETTINGS_SECONDS:
+            settings, settings_at = merged_settings(store, server), now
+            store.prune()
+            if settings["auto_update"] and updater.wanted(settings.get("release"), store) and updater.update(server, settings["release"], store):
+                log.info("updated to %s; restarting", settings["release"]["version"])
+                return 0
+        runner = Runner(store, server=server, settings=settings)
+        try:
+            runner.tick()
+        except Exception:
+            log.exception("this round failed")
+        if now >= quiet_until:
+            sent, problem = uploader.send_waiting(store, server)
+            _note_problem(store, problem)
+            quiet_until = now + {"": 0, "unreachable": 30, "cli_too_old": 600}.get(problem, 60)
+            if sent:
+                store.set_note("last_sent", str(time.time()))
+        updater.healthy(store)
+        for _ in range(int(POLL_SECONDS)):
+            if stop:
+                break
+            time.sleep(1)
+    log.info("Unpack stopped")
+    return 0
+
+
+def _note_problem(store: Store, problem: str) -> None:
+    before = store.note("upload_problem")
+    if before == problem:
+        return
+    store.set_note("upload_problem", problem)
+    if problem == "signed_out" and store.note("signed_in") == "yes":
+        store.set_note("signed_in", "")
+        auth.notify("Unpack is signed out", "Your results are kept on this machine. Run `unpack login` to send them.")
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    """One round in the foreground."""
+    store, server = Store(), paths.server_url()
+    settings = merged_settings(store, server)
+    runner = Runner(store, server=server, settings=settings, idle_seconds=0 if args.finish else 900)
+    total = 0
+    while n := runner.tick(budget_s=3600):
+        total += n
+        if args.finish:
+            break
+    sent, problem = uploader.send_waiting(store, server, limit=10_000)
+    print(f"Looked at {total} sessions, sent {sent}." + (f" Problem: {problem.replace('_', ' ')}." if problem else ""))
+    return 1 if problem else 0
+
+
+def cmd_login(args: argparse.Namespace) -> int:
+    server = (args.server or paths.server_url()).rstrip("/")
+    api.check_url(server)
+    try:
+        where = auth.login(server, args.invite, open_browser=not args.no_browser)
+    except (auth.SignedOut, api.ApiError, api.Unreachable) as exc:
+        print(f"Sign-in failed: {exc}", file=sys.stderr)
         return 1
-
-    res = install_watcher_service(
-        server_url=args.server,
-        token=args.token,
-        poll_seconds=args.poll_seconds,
-        start_service=not args.no_start,
-    )
-    print(f"Configured Kiro watcher at {res['config_path']} (server={args.server})")
-    if res["service_path"]:
-        print(f"Installed background watcher service at {res['service_path']} (started={res['started']})")
-    if res["note"]:
-        print(f"Note: {res['note']}")
-    print("Client watcher is ready. (To run a local Unpack server, use `unpack server setup` + `unpack server up`.)")
+    paths.save_config(server=server)
+    store = Store()
+    store.set_note("signed_in", "yes")
+    store.set_note("upload_problem", "")
+    with store.tx() as db:
+        db.execute("UPDATE uploads SET next_try = 0, server = ? WHERE dead = 0", (server,))
+    print("Signed in." + (" The sign-in is kept in a private file, because this system has no key store." if where == "file" else ""))
     return 0
 
 
-def _cmd_uninstall(args: argparse.Namespace) -> int:
-    res = uninstall_watcher_service(remove_config=args.remove_config)
-    if res["removed_service"]:
-        print(f"Removed background watcher service at {res['service_path']}.")
+def cmd_logout(args: argparse.Namespace) -> int:
+    ended = auth.logout(paths.server_url())
+    Store().set_note("signed_in", "")
+    print("Signed out." if ended else "Signed out here. The server could not be told; you can remove this machine under My devices.")
+    return 0
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """Used by the install script: sign in, then start the background service."""
+    if kiro_binary() is None and not (Path.home() / ".kiro").is_dir():
+        print("Note: Kiro was not found on this machine. Unpack will wait for its first session.")
+    code = cmd_login(args)
+    if code:
+        return code
+    ok, note = service.install()
+    print("Unpack is running in the background. Nothing else to do." if ok else note)
+    return 0
+
+
+def _ago(stamp: float) -> str:
+    return datetime.fromtimestamp(stamp).strftime("%d %b %H:%M")
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    server = paths.server_url()
+    store = Store()
+    signed_in = auth.TokenStore(server).load() is not None
+    states = {r["state"]: r["n"] for r in store.rows("SELECT state, count(*) AS n FROM sessions GROUP BY state")}
+    waiting = store.rows("SELECT count(*) AS n FROM uploads WHERE dead = 0")[0]["n"]
+    dead = store.rows("SELECT session_id, error FROM uploads WHERE dead = 1")
+    own = paths.load_config()
+    last = store.note("last_sent")
+    print(f"Unpack {__version__}")
+    print(f"  Server       {server}")
+    print(f"  Signed in    {'yes' if signed_in else 'no: run `unpack login`'}")
+    print(f"  Background   {'running' if service.running() or _locked() else 'not running: run `unpack start`'}")
+    print(f"  Sessions     {states.get('finished', 0)} finished, {states.get('open', 0)} in progress, {states.get('skipped', 0)} skipped, "
+          f"{states.get('failed', 0)} failed")
+    print(f"  To send      {waiting}" + (f" (last sent {_ago(float(last))})" if last else ""))
+    if own.get("ai", True):
+        limit = float(own.get("daily_credits", DAILY_CREDITS))
+        print(f"  AI review    on, {store.spent_today():.2f} of {limit:g} Kiro credits used today")
+        backlog = store.rows("SELECT count(*) AS n FROM sessions WHERE ai = 'waiting' AND state = 'finished'")[0]["n"]
+        if backlog:
+            print(f"               {backlog} sessions wait for AI ({store.note('ai_problem') or 'soon'})")
     else:
-        print("No background watcher service found.")
-    if res["removed_config"]:
-        print("Removed local Kiro watcher config.")
+        print("  AI review    off")
+    for d in dead[:5]:
+        print(f"  Not accepted {d['session_id'][:20]}: {d['error'][:100]}")
     return 0
 
 
-def _cmd_status(args: argparse.Namespace) -> int:
-    if not hasattr(args, "sessions_dir"):
-        args.sessions_dir = None
-    return _cmd_kiro_status(args)
+def _locked() -> bool:
+    path = paths.state_dir() / "watch.lock"
+    if not path.exists():
+        return False
+    with path.open("a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    ok, note = service.install()
+    print("Unpack is running in the background." if ok else note)
+    return 0 if ok else 1
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    print("Stopped." if service.remove() else "It was not running as a service.")
+    return 0
+
+
+def cmd_uninstall(args: argparse.Namespace) -> int:
+    service.remove()
+    auth.logout(paths.server_url())
+    if not args.keep_data:
+        for folder in (paths.state_dir(), paths.config_path().parent):
+            if folder.name == "unpack":
+                shutil.rmtree(folder, ignore_errors=True)
+    link = Path.home() / ".local" / "bin" / "unpack"
+    if link.is_symlink() and str(updater.home()) in os.readlink(link):
+        link.unlink()
+    if updater.link_path().exists():
+        shutil.rmtree(updater.home(), ignore_errors=True)
+    print("Unpack was removed from this machine. What was already sent can be deleted on the website under Settings.")
+    return 0
+
+
+def cmd_ai(args: argparse.Namespace) -> int:
+    if args.value in ("on", "off"):
+        paths.save_config(ai=args.value == "on")
+        print(f"AI review is {args.value}.")
+        return 0
+    try:
+        limit = float(args.value)
+    except ValueError:
+        limit = -1
+    if not 0 <= limit <= 1000:
+        print("Give `on`, `off`, or a number of Kiro credits per day.", file=sys.stderr)
+        return 2
+    paths.save_config(ai=True, daily_credits=limit)
+    print(f"AI review may use up to {limit:g} Kiro credits a day.")
+    return 0
+
+
+def cmd_ignore(args: argparse.Namespace) -> int:
+    repos = set(paths.load_config().get("excluded_repos", []))
+    repos = repos - {args.repo} if args.undo else repos | {args.repo}
+    paths.save_config(excluded_repos=sorted(repos))
+    with Store().tx() as db:
+        if args.undo:
+            db.execute("UPDATE sessions SET size = -1 WHERE state = 'skipped' AND why = 'repository opted out'")
+        else:  # nothing waiting from it may leave this machine any more
+            db.execute("DELETE FROM uploads WHERE session_id IN (SELECT id FROM sessions WHERE lower(repo) = lower(?))", (args.repo,))
+    print(f"{args.repo} is {'watched again' if args.undo else 'ignored'}. This takes effect within 30 minutes, or at once after `unpack start`.")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="unpack", description="Unpack AI coding session observability CLI")
-    parser.add_argument("--version", action="version", version=f"unpack {__version__}")
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    p = argparse.ArgumentParser(prog="unpack", description="Finds what goes wrong in your AI coding sessions.")
+    p.add_argument("--version", action="version", version=f"unpack {__version__}")
+    sub = p.add_subparsers(dest="command", required=True)
 
-    install_p = subparsers.add_parser(
-        "install", help="Install client-side Unpack background watcher for your coding harness"
-    )
-    install_p.add_argument(
-        "--harness",
-        choices=list(SUPPORTED_HARNESSES),
-        default=None,
-        help="Coding agent harness (default: kiro; prompts interactively if omitted)",
-    )
-    install_p.add_argument(
-        "--server",
-        default=DEFAULT_SERVER_URL,
-        help=f"Unpack server URL (default: {DEFAULT_SERVER_URL})",
-    )
-    install_p.add_argument("--token", default=None, help="Ingest bearer token (for remote servers)")
-    install_p.add_argument(
-        "--poll-seconds",
-        type=float,
-        default=DEFAULT_POLL_SECONDS,
-        help=f"Background watcher poll interval in seconds (default: {DEFAULT_POLL_SECONDS})",
-    )
-    install_p.add_argument(
-        "--no-start",
-        action="store_true",
-        help="Install watcher config/service without starting it immediately",
-    )
+    def _add(name: str, fn: Any, text: str) -> argparse.ArgumentParser:
+        s = sub.add_parser(name, help=text, description=text)
+        s.set_defaults(fn=fn)
+        return s
 
-    uninstall_p = subparsers.add_parser("uninstall", help="Uninstall the background session watcher service")
-    uninstall_p.add_argument(
-        "--remove-config",
-        action="store_true",
-        help="Also delete the local watcher config file",
-    )
-
-    subparsers.add_parser("status", help="Show local Unpack watcher status")
-
-    register_kiro_subparser(subparsers)
-    register_server_subparser(subparsers)
-
-    mcp_p = subparsers.add_parser("mcp", help="Run the read-only Unpack stdio MCP server for analyzer agents")
-    mcp_p.add_argument(
-        "--readonly",
-        action="store_true",
-        default=True,
-        help="Enforce strictly read-only Postgres queries (always enabled)",
-    )
-    mcp_p.add_argument("--repo-id", type=int, default=None, help="Scoped repository ID")
-    mcp_p.add_argument("--session-id", type=int, default=None, help="Optional scoped session ID")
-    mcp_p.add_argument("--max-calls", type=int, default=6, help="Hard MCP tool call budget per run")
-
-    return parser
+    _add("status", cmd_status, "Show what Unpack is doing")
+    for name, fn, text in (("login", cmd_login, "Sign in"), ("setup", cmd_setup, "Sign in and start the background service")):
+        s = _add(name, fn, text)
+        s.add_argument("--server", help="address of the Unpack server")
+        s.add_argument("--invite", help="invite code of a team")
+        s.add_argument("--no-browser", action="store_true", help="only print the link")
+    _add("logout", cmd_logout, "Sign out on this machine")
+    _add("start", cmd_start, "Start the background service")
+    _add("stop", cmd_stop, "Stop and remove the background service")
+    _add("ai", cmd_ai, "Turn AI review on or off, or set its daily limit").add_argument("value", help="on, off, or credits per day")
+    s = _add("ignore", cmd_ignore, "Never analyse or send sessions of a repository")
+    s.add_argument("repo", help="owner/name")
+    s.add_argument("--undo", action="store_true")
+    _add("sync", cmd_sync, "Analyse and send now").add_argument("--finish", action="store_true", help="treat open sessions as finished")
+    _add("run", cmd_run, "The background loop; normally started by the service")
+    s = _add("uninstall", cmd_uninstall, "Remove Unpack from this machine")
+    s.add_argument("--keep-data", action="store_true", help="keep local results and settings")
+    return p
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    if args.command == "install":
-        return _cmd_install(args)
-    if args.command == "uninstall":
-        return _cmd_uninstall(args)
-    if args.command == "status":
-        return _cmd_status(args)
-    if args.command == "kiro":
-        return dispatch_kiro_command(args)
-    if args.command == "server":
-        return dispatch_server_command(args)
-    if args.command == "mcp":
-        from server.app.mcp_server import main as mcp_main
-
-        mcp_argv: list[str] = ["--readonly", "--max-calls", str(args.max_calls)]
-        if args.repo_id is not None:
-            mcp_argv += ["--repo-id", str(args.repo_id)]
-        if args.session_id is not None:
-            mcp_argv += ["--session-id", str(args.session_id)]
-        return mcp_main(mcp_argv)
-
-    parser.print_help()
-    return 1
+    if platform.system() == "Windows":
+        print("Unpack works on macOS and Linux for now.", file=sys.stderr)
+        return 1
+    args = build_parser().parse_args(argv)
+    try:
+        return int(args.fn(args) or 0)
+    except KeyboardInterrupt:
+        return 130
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
