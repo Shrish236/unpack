@@ -30,7 +30,7 @@ os.environ["DATABASE_URL"] = f"postgresql://unpack:unpackpass@localhost:5432/{_T
 os.environ.setdefault("SESSION_SECRET", "test_session_secret_value_that_is_long_enough_32")
 os.environ.setdefault("TOKEN_ENCRYPTION_KEY", "Yx4bq7Pn1hjVQ1xq0mD3xV0aXlYl7vHk1m3Pz0cQe6U=")
 os.environ["DATA_DIR"] = f"/tmp/unpack-test-data-{_WORKER}"
-os.environ["LLM_API_KEY"] = ""
+os.environ |= {"LLM_API_KEY": "", "LLM_BASE_URL": "https://ai.test/v1", "LLM_PROVIDER": "Test", "LLM_MODEL": "m"}
 os.environ["DEV_VIEWER_LOGIN"] = ""
 os.environ["GITHUB_APP_ID"] = ""
 

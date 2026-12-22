@@ -14,7 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import settings
-from .db import get_db, session_scope
+from .db import get_db, side_engine
 from .errors import ApiError
 from .models import AuditLog, Device, Issue, Member, Repo, Session, Team, User, WebSession
 from .security import hash_token, new_id
@@ -38,7 +38,7 @@ def audit(db: AsyncSession, action: str, *, user: User | None = None, team_id: i
 async def rate_limit(key: str, limit: int, seconds: int) -> None:
     """At most `limit` calls per `seconds`. Counts even if the request fails later."""
     window = (int(time.time()) // seconds + 1) * seconds  # when it ends
-    async with session_scope() as db:
+    async with side_engine().begin() as db:
         count = (await db.execute(text(
             "INSERT INTO rate_limits (key, \"window\", count) VALUES (:k, :w, 1) "
             "ON CONFLICT (key, \"window\") DO UPDATE SET count = rate_limits.count + 1 RETURNING count"

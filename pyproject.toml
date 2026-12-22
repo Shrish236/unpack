@@ -21,11 +21,9 @@ dependencies = [
     "asyncpg>=0.29.0",
     "psycopg2-binary>=2.9.9",
     "alembic>=1.13.0",
-    "google-genai>=1.0.0",
     "cryptography>=43.0.0",
     "httpx>=0.27.0",
     "pyjwt[crypto]>=2.9.0",
-    "python-multipart>=0.0.9",
 
     # CLI and shared core dependencies (keep in step with packaging/cli/pyproject.toml)
     "atif[pydantic]==2.0.0",
@@ -56,8 +54,6 @@ asyncio_mode = "auto"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-# fixtures are analysis input (deliberately unusual code), not project code
-exclude = ["tests/fixtures"]
 
 [tool.ruff.lint]
 # B008: FastAPI's Depends() belongs in argument defaults. BLE001: outer loops must survive any error.

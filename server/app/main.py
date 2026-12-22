@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from .config import require_valid_settings
-from .db import get_engine, session_scope
+from .db import get_engine, session_scope, side_engine
 from .errors import ApiError, api_error_handler, error_body
 from .routers import auth, devices, ingest, public, repos, sessions, teams
 
@@ -35,6 +35,7 @@ async def lifespan(app: FastAPI):
     get_engine()
     yield
     await get_engine().dispose()
+    await side_engine().dispose()
 
 
 app = FastAPI(

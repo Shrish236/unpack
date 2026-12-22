@@ -186,3 +186,12 @@ async def test_marked_wrong_survives_and_stops_counting(ana) -> None:
     await send(laptop, body | {"revision": body["revision"] + 5})
     detail = (await ana.web.get(f"/api/sessions/{sid}")).json()
     assert detail["findings"][0]["marked_wrong"] and detail["problems"] == 0
+
+
+async def test_more_uploads_at_once_than_database_connections(ana) -> None:
+    import asyncio
+
+    laptop = await ana.laptop()
+    body = upload(clean())
+    res = await asyncio.wait_for(asyncio.gather(*(send(laptop, body, f"sess_{i}") for i in range(40))), 25)
+    assert {r.status_code for r in res} == {200}

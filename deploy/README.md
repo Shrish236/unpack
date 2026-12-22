@@ -29,14 +29,25 @@ gcloud builds submit                  # from the repository root: builds and pus
 
 `./deploy.sh` with no argument redeploys the image named in `.env`.
 
+The first start of version 0.4 deletes the tables of the old analysis. Back up first if you still need them.
+
 ## Backups
 
-[`backup.sh`](backup.sh) dumps the Postgres database. Run it from cron on the VM and copy the output off the machine.
+[`backup.sh`](backup.sh) saves the database and the encrypted session files. Run it from cron and copy the output off the machine.
+Keep `TOKEN_ENCRYPTION_KEY` somewhere else: a backup is unreadable without it, which also means a stolen backup is.
 
-## Public demo mode
+To restore, unpack the files into `data/` and load the dump into an empty database:
 
-Setting `PUBLIC_VIEWER=true` and `DEV_VIEWER_LOGIN=<name>` lets anyone with the URL view every analysis without GitHub login. Use it only when nothing in the database is sensitive.
+```bash
+tar xzf backups/unpack-DATE.files.tgz
+```
 
-## Static site
+```bash
+gunzip -c backups/unpack-DATE.sql.gz | docker compose -f docker-compose.prod.yml exec -T postgres psql -U unpack -d unpack
+```
 
-The read-only demo on GitHub Pages needs none of this. See [web/README.md](../web/README.md#static-demo-github-pages).
+Sessions that were deleted stay in older backups for up to 7 days.
+
+## Releases for laptops
+
+Laptops install only what was signed with your release key. Make the key once with `python packaging/release.py keygen KEYFILE`, keep it off the server, and put the public half into `cli/updater.py`. For each release run `make cli-wheel`, then `python packaging/release.py sign KEYFILE dist/cli/<wheel> --percent 10 > release.json`, and point `CLI_RELEASE_FILE` at that file. Raise the percentage when it goes well; `release.py stop release.json` ends a rollout.

@@ -22,6 +22,7 @@ class Base(DeclarativeBase):
 
 _engine: AsyncEngine | None = None
 _maker: async_sessionmaker[AsyncSession] | None = None
+_side: AsyncEngine | None = None
 
 
 def _normalise_url(url: str) -> str:
@@ -41,10 +42,22 @@ def get_engine() -> AsyncEngine:
     return _engine
 
 
+def side_engine() -> AsyncEngine:
+    """A few connections of their own, for a write that must count even if the request fails.
+
+    A request already holds one connection. If it took a second from the same pool, many requests
+    at once would each hold one and wait for ever for the other.
+    """
+    global _side
+    if _side is None:
+        _side = create_async_engine(_normalise_url(settings.DATABASE_URL), pool_pre_ping=True, pool_size=3, max_overflow=2)
+    return _side
+
+
 def reset_engine(url: str | None = None) -> None:
     """Drop the cached engine (tests point at a different database)."""
-    global _engine, _maker
-    _engine = None
+    global _engine, _maker, _side
+    _engine = _side = None
     _maker = None
     if url is not None:
         settings.DATABASE_URL = url

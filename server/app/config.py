@@ -29,12 +29,12 @@ class Settings(BaseSettings):
     # The server's own AI writes suggested fixes. Everything else works without it.
     # Any provider with an OpenAI-style "chat/completions" address works. Choose one that doesn't train on our data.
     LLM_API_KEY: str = ""
-    LLM_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
-    LLM_PROVIDER: str = "Google Gemini"  # shown to people before they approve a sign-in
-    LLM_MODEL: str = "gemini-3.5-flash-lite"
+    LLM_BASE_URL: str = ""  # such as https://api.example.com/v1
+    LLM_PROVIDER: str = ""  # its name, shown to people before they approve a sign-in
+    LLM_MODEL: str = ""
     LLM_EXTRA: dict = {}  # more fields for the request, as JSON
-    LLM_USD_PER_M_INPUT: float = 0.30
-    LLM_USD_PER_M_OUTPUT: float = 2.50
+    LLM_USD_PER_M_INPUT: float = 1.0  # set the real prices, so that the monthly limit is right
+    LLM_USD_PER_M_OUTPUT: float = 5.0
     LLM_MONTHLY_USD_PER_TEAM: float = 2.0
     LLM_TIMEOUT_S: int = 60
 
@@ -74,6 +74,8 @@ class Settings(BaseSettings):
             problems.append("UNPACK_BASE_URL is not set")
         if not self.DATABASE_URL:
             problems.append("DATABASE_URL is not set")
+        if self.LLM_API_KEY and not (self.LLM_BASE_URL and self.LLM_PROVIDER and self.LLM_MODEL):
+            problems.append("LLM_API_KEY also needs LLM_BASE_URL, LLM_PROVIDER and LLM_MODEL")
         for name in ("SESSION_SECRET",):
             value = getattr(self, name)
             if not value:
