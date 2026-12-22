@@ -75,15 +75,16 @@ async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depe
     issues = (await db.execute(select(Issue).where(Issue.repo_id == repo.id, Issue.sessions > 0))).scalars().all()
     recent = dict((await db.execute(
         select(SessionFinding.group_key, func.count(func.distinct(Session.id))).join(Session, Session.id == SessionFinding.session_id)
-        .where(Session.repo_id == repo.id, Session.started_at > now() - timedelta(days=14), SessionFinding.marked_wrong.is_(False))
+        .where(Session.repo_id == repo.id, Session.started_at > now() - timedelta(days=14), SessionFinding.marked_wrong.is_(False),
+               SessionFinding.severity == "problem", SessionFinding.verdict.not_in(("justified", "not_enough_evidence")))
         .group_by(SessionFinding.group_key))).all())
-    has_fix = set((await db.execute(select(Fix.issue_id).join(Issue, Issue.id == Fix.issue_id).where(Issue.repo_id == repo.id))).scalars())
+    has_fix = set((await db.execute(select(Fix.issue_id).join(Issue, Issue.id == Fix.issue_id).where(Issue.repo_id == repo.id, Fix.kind != "none"))).scalars())
     prs = {p.issue_id: p for p in (await db.execute(
         select(PullRequest).join(Issue, Issue.id == PullRequest.issue_id).where(Issue.repo_id == repo.id).order_by(PullRequest.id))).scalars()}
     order = {"open": 0, "fixed": 1, "ignored": 2, "wrong": 3, "gone": 4}
     issues = sorted(issues, key=lambda i: (order[i.status], -(i.credits or 0), -i.sessions, i.id))
     return {
-        "id": repo.public_id, "name": f"{repo.owner}/{repo.name}", "team": {"id": team.public_id, "name": team.name},
+        "id": repo.public_id, "name": f"{repo.owner}/{repo.name}", "team": {"id": team.public_id, "name": team.name, "personal": team.personal_user_id is not None},
         "role": access.role, "last_30_days": _figures([s for s in rows if s.started_at > now() - timedelta(days=30)]),
         "weeks": [{"week": w.isoformat(), **_figures(weeks[w])} for w in sorted(weeks)],
         "enough": len(rows) >= settings.ISSUE_MIN_SESSIONS, "needed": settings.ISSUE_MIN_SESSIONS, "figures_need": MIN_FOR_FIGURES,
@@ -159,7 +160,9 @@ def _fix(fix: Fix, files: dict[str, Any]) -> dict[str, Any]:
     out = {"id": fix.public_id, "kind": fix.kind, "path": fix.path, "why": fix.body["why"], "text": fix.body["text"],
            "editable": fix.body["op"] != "always_load", "find": fix.body["find"], "diff": None,
            "outdated": current is None or current["content_hash"] != fix.base_hash}
-    if current is not None and not out["outdated"]:
+    if fix.kind == "none":
+        out["outdated"] = False
+    elif current is not None and not out["outdated"]:
         try:
             before = current["text"] if fix.body["op"] != "always_load" else f"---\ninclusion: {current.get('inclusion') or 'manual'}\n---\n"
             out["diff"] = fixes.diff(fix.path, before, fixes.apply(before, fix.body))
@@ -188,7 +191,7 @@ async def new_fix(access: IssueAccess = Depends(issue_member), db: AsyncSession 
     """Ask for a suggestion, or for a fresh one when the file has changed."""
     if not settings.LLM_API_KEY:
         raise ApiError(409, "ai_off", "this server has no AI for writing fixes")
-    await enqueue(db, "suggest_fix", {"issue_id": access.issue.id}, dedupe_key=f"fix:{access.issue.id}", max_attempts=2)
+    await enqueue(db, "suggest_fix", {"issue_id": access.issue.id, "force": True}, dedupe_key=f"fix:{access.issue.id}", max_attempts=2)
     return {"ok": True}
 
 
@@ -201,6 +204,6 @@ class OpenPull(BaseModel):
 @router.post("/api/issues/{issue_id}/pull")
 async def open_pull(body: OpenPull, access: IssueAccess = Depends(issue_member), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     fix = (await db.execute(select(Fix).where(Fix.public_id == body.fix, Fix.issue_id == access.issue.id))).scalar_one_or_none()
-    if fix is None:
+    if fix is None or fix.kind == "none":
         raise ApiError(404, "not_found", "this suggestion doesn't exist any more")
     return _pull(await pulls.open_pull(db, access, fix, body.text))

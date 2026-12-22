@@ -34,7 +34,7 @@ def code_summary(tl: Timeline, findings: list[Finding]) -> SessionSummary:
     )
     problems = [f.title for f in findings if f.severity == "problem"][:3]
     done = f"{len(s.files_changed)} files changed" if s.files_changed else "no files changed"
-    s.summary = f"{s.turns} turns, {done}. {reason}" + (f" Problems: {'; '.join(problems)}." if problems else "")
+    s.summary = f"{s.turns} turn{"" if s.turns == 1 else "s"}, {done}. {reason}" + (f" Problems: {'; '.join(problems)}." if problems else "")
     return s
 
 

@@ -115,6 +115,8 @@ async def website(path: str = ""):
     """Every page of the website is the same file; the browser picks the page."""
     if path.startswith(("api/", "auth/", "assets/", "cli/")):
         raise ApiError(404, "not_found", "no such address")
+    if path == "theme.js" and (DIST_DIR / path).is_file():
+        return FileResponse(DIST_DIR / path)
     index = DIST_DIR / "index.html"
     if index.is_file():
         return FileResponse(index, headers={"Cache-Control": "no-cache"})

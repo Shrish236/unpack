@@ -164,7 +164,12 @@ async def test_rejected_answer_is_retried_once_then_dropped(ana, ben, ai) -> Non
     iid = await _issue(ana, ben)
     ai.reply = GOOD | {"text": "Run `make everything` first."}
     assert await fixes.suggest_fix(1) == "rejected" and len(ai.prompts) == 2
-    assert (await ana.web.get(f"/api/issues/{iid}")).json()["fix"] is None
+    fix = (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]
+    assert fix["kind"] == "none" and "everything" not in str(fix)
+    assert await fixes.suggest_fix(1) == "none" and len(ai.prompts) == 2  # not asked again for nothing
+    assert (await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fix["id"]})).status_code == 404
+    ai.reply = GOOD
+    assert await fixes.suggest_fix(1, force=True) == "created"
 
 
 async def test_ai_limit_and_off(ana, ben, ai, monkeypatch) -> None:

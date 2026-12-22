@@ -1,17 +1,12 @@
-"""Git inspection helpers for collecting commits, diffs, and changed files."""
+"""Finds the repository a session worked in."""
 
 from __future__ import annotations
 
 import os
 import re
 import subprocess
-from datetime import datetime
 from pathlib import Path
 from typing import Any
-
-ZERO_SHA = "0" * 40
-EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-MAX_FILE_BYTES = 1_000_000
 
 
 class GitError(RuntimeError):
@@ -41,15 +36,6 @@ def get_repo_root(cwd: Path | None = None) -> Path:
     """Return canonical realpath to the git repository root."""
     raw = run_git(["rev-parse", "--show-toplevel"], cwd=cwd).strip()
     return Path(os.path.realpath(raw))
-
-
-def get_hooks_dir(repo_root: Path) -> Path:
-    """Return the resolved git hooks directory (supports worktrees and core.hooksPath)."""
-    raw = run_git(["rev-parse", "--git-path", "hooks"], cwd=repo_root).strip()
-    hooks_path = Path(raw)
-    if not hooks_path.is_absolute():
-        hooks_path = repo_root / hooks_path
-    return hooks_path
 
 
 def parse_remote_url(remote_url: str, fallback_name: str = "repo") -> tuple[str, str]:
@@ -137,25 +123,6 @@ def get_repo_ref(
     }
 
 
-def get_current_branch(repo_root: Path) -> str:
-    """Return current branch name (or 'HEAD' when detached)."""
-    proc = subprocess.run(
-        ["git", "symbolic-ref", "--short", "HEAD"],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode == 0 and proc.stdout.strip():
-        return proc.stdout.strip()
-    return "HEAD"
-
-
-def get_head_sha(repo_root: Path, rev: str = "HEAD") -> str:
-    """Resolve a revision (default HEAD) to its full 40-char commit SHA."""
-    return run_git(["rev-parse", rev], cwd=repo_root).strip()
-
-
 def _ref_exists(repo_root: Path, ref: str) -> bool:
     proc = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", ref],
@@ -165,226 +132,3 @@ def _ref_exists(repo_root: Path, ref: str) -> bool:
         check=False,
     )
     return proc.returncode == 0
-
-
-def resolve_base_sha(
-    repo_root: Path,
-    head_sha: str,
-    branch: str,
-    default_branch: str,
-    remote_sha: str | None = None,
-) -> str:
-    """Resolve base SHA using merge-base against the default branch for full PR diffs.
-
-    Falls back to remote_sha, head_sha^, or the empty tree SHA when pushing directly
-    to the default branch or when no default branch ref exists.
-    """
-    if branch != default_branch:
-        for base_ref in (f"origin/{default_branch}", default_branch):
-            if _ref_exists(repo_root, base_ref):
-                proc = subprocess.run(
-                    ["git", "merge-base", head_sha, base_ref],
-                    cwd=str(repo_root),
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                if proc.returncode == 0:
-                    mb = proc.stdout.strip()
-                    if mb and mb != head_sha:
-                        return mb
-
-    if remote_sha and remote_sha not in (ZERO_SHA, head_sha) and _ref_exists(repo_root, remote_sha):
-        return remote_sha
-
-    # Fallback: parent of head_sha (or empty tree for initial root commit)
-    proc = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{head_sha}^"],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode == 0 and proc.stdout.strip():
-        return proc.stdout.strip()
-
-    return EMPTY_TREE_SHA
-
-
-def get_commits(repo_root: Path, base_sha: str, head_sha: str) -> list[dict[str, str]]:
-    """Return chronological commits between base_sha and head_sha."""
-    rev_range = head_sha if base_sha == EMPTY_TREE_SHA else f"{base_sha}..{head_sha}"
-    output = run_git(
-        ["log", "--reverse", "--format=%H%x1f%aI%x1f%B%x1e", rev_range],
-        cwd=repo_root,
-        check=False,
-    )
-    commits: list[dict[str, str]] = []
-    for raw_entry in output.split("\x1e"):
-        entry = raw_entry.strip()
-        if not entry:
-            continue
-        parts = entry.split("\x1f", 2)
-        if len(parts) < 3:
-            continue
-        sha, author_time, message = parts
-        commits.append(
-            {
-                "sha": sha.strip(),
-                "message": message.strip(),
-                "author_time": author_time.strip(),
-            }
-        )
-    return commits
-
-
-def _parse_iso_datetime(ts: str) -> datetime | None:
-    try:
-        return datetime.fromisoformat(ts.strip())
-    except ValueError:
-        return None
-
-
-def get_oldest_commit_parent_time(
-    repo_root: Path, commits: list[dict[str, str]], base_sha: str
-) -> datetime | None:
-    """Return timestamp of the oldest pushed commit's parent (used for session cutoff)."""
-    candidates: list[str] = []
-    if commits:
-        candidates.append(f"{commits[0]['sha']}^")
-    if base_sha and base_sha != EMPTY_TREE_SHA:
-        candidates.append(base_sha)
-
-    for rev in candidates:
-        proc = subprocess.run(
-            ["git", "show", "-s", "--format=%cI", rev],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            parsed = _parse_iso_datetime(proc.stdout.strip())
-            if parsed is not None:
-                return parsed
-
-    if commits:
-        return _parse_iso_datetime(commits[0]["author_time"])
-    return None
-
-
-def get_unified_diff(repo_root: Path, base_sha: str, head_sha: str) -> str:
-    """Return unified diff (-U3) between base_sha and head_sha."""
-    return run_git(["diff", "-U3", base_sha, head_sha], cwd=repo_root)
-
-
-def _read_blob_bytes(repo_root: Path, sha: str, path: str) -> bytes | None:
-    if sha in (EMPTY_TREE_SHA, ZERO_SHA):
-        return None
-    proc = subprocess.run(
-        ["git", "show", f"{sha}:{path}"],
-        cwd=str(repo_root),
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return None
-    return proc.stdout
-
-
-def _decode_utf8_or_binary(raw: bytes | None, max_bytes: int) -> tuple[str | None, bool, bool]:
-    """Decode blob bytes. Returns (text_or_none, is_binary, truncated)."""
-    if raw is None:
-        return None, False, False
-    if b"\x00" in raw:
-        return None, True, False
-    if len(raw) > max_bytes:
-        # Check prefix for binary bytes before marking truncated text
-        if b"\x00" in raw[:8192]:
-            return None, True, False
-        try:
-            raw[:8192].decode("utf-8", errors="strict")
-        except UnicodeDecodeError:
-            # Cut boundary may split a multi-byte char; re-check without trailing 3 bytes
-            try:
-                raw[:8189].decode("utf-8", errors="strict")
-            except UnicodeDecodeError:
-                return None, True, False
-        return None, False, True
-    try:
-        return raw.decode("utf-8"), False, False
-    except UnicodeDecodeError:
-        return None, True, False
-
-
-def get_changed_files(
-    repo_root: Path,
-    base_sha: str,
-    head_sha: str,
-    max_bytes: int = MAX_FILE_BYTES,
-) -> list[dict[str, Any]]:
-    """Collect ChangedFilePayload entries for all files changed between base_sha and head_sha."""
-    raw = run_git_bytes(["diff", "--name-status", "-M", "-z", base_sha, head_sha], cwd=repo_root)
-    if not raw:
-        return []
-
-    tokens = raw.split(b"\x00")
-    changed: list[dict[str, Any]] = []
-    idx = 0
-    while idx < len(tokens):
-        status_bytes = tokens[idx]
-        idx += 1
-        if not status_bytes:
-            continue
-        status_raw = status_bytes.decode("utf-8", errors="replace")
-        code = status_raw[0]
-
-        old_path: str | None = None
-        if code in ("R", "C"):
-            if idx + 1 >= len(tokens):
-                break
-            old_path = tokens[idx].decode("utf-8", errors="replace")
-            path = tokens[idx + 1].decode("utf-8", errors="replace")
-            idx += 2
-            status = "R" if code == "R" else "A"
-            if status == "A":
-                old_path = None
-        else:
-            if idx >= len(tokens):
-                break
-            path = tokens[idx].decode("utf-8", errors="replace")
-            idx += 1
-            if code in ("A", "M", "D"):
-                status = code
-            else:
-                status = "M"
-
-        base_bytes = (
-            None
-            if status == "A"
-            else _read_blob_bytes(repo_root, base_sha, old_path or path)
-        )
-        head_bytes = None if status == "D" else _read_blob_bytes(repo_root, head_sha, path)
-
-        base_text, base_bin, base_trunc = _decode_utf8_or_binary(base_bytes, max_bytes)
-        head_text, head_bin, head_trunc = _decode_utf8_or_binary(head_bytes, max_bytes)
-
-        is_binary = base_bin or head_bin
-        truncated = (not is_binary) and (base_trunc or head_trunc)
-        if is_binary:
-            base_text = None
-            head_text = None
-
-        changed.append(
-            {
-                "path": path,
-                "old_path": old_path,
-                "status": status,
-                "is_binary": is_binary,
-                "base_content": base_text,
-                "head_content": head_text,
-                "truncated": truncated,
-            }
-        )
-
-    return changed

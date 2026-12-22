@@ -11,7 +11,7 @@ from sqlalchemy import text
 from ..config import settings
 from ..db import session_scope
 
-MAX_OUTPUT = 1500
+MAX_OUTPUT = 6000  # some models think first, and that counts too
 _transport: Any = None
 
 
@@ -62,7 +62,10 @@ async def ask(team_id: int, prompt: str) -> str:
         used = data.get("usage") or {}
         if used:
             spent = _usd(used.get("prompt_tokens") or 0, used.get("completion_tokens") or 0)
-        return str(data["choices"][0]["message"]["content"] or "")
+        answer = str(data["choices"][0]["message"]["content"] or "")
+        if not answer.strip():
+            raise NoAI("the AI service gave an empty answer")
+        return answer
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         raise NoAI(f"the AI service failed: {type(exc).__name__}") from exc
     finally:

@@ -1,0 +1,469 @@
+"""The laptop program: watching, queueing, sign-in, AI limits and updates."""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import hashlib
+import json
+import os
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from cli import api, auth, main, paths, service, updater, uploader
+from cli.kiro.ai import KiroAI
+from cli.runner import Runner
+from cli.store import Store
+from tests.kiro_log import STEERING, Log
+from unpack_core.ai import AIUnavailable
+
+SECRET = "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    for k, v in {"HOME": tmp_path, "UNPACK_STATE_DIR": tmp_path / "state", "UNPACK_CONFIG_PATH": tmp_path / "conf/unpack/config.json",
+                 "UNPACK_KIRO_DIR": tmp_path / "kiro", "UNPACK_HOME": tmp_path / "unpack-home", "UNPACK_KIRO_BIN": tmp_path / "no-kiro"}.items():
+        monkeypatch.setenv(k, str(v))
+    monkeypatch.delenv("UNPACK_SERVER", raising=False)
+    monkeypatch.setattr(auth, "_keyring", lambda: None)
+    return tmp_path
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "shop"
+    (root / ".kiro/steering").mkdir(parents=True)
+    (root / ".kiro/steering/rules.md").write_text("---\ninclusion: always\n---\n" + STEERING["text"])
+    (root / ".env").write_text(f"PAY_KEY={SECRET}\nODD_VALUE=blue-kettle-mountain-77\n")
+    (root / "Makefile").write_text("test:\n\tpytest\n")
+    for args in (["init", "-q"], ["remote", "add", "origin", "https://ana:tok@github.com/acme/shop.git"], ["add", ".kiro", "Makefile"],
+                 ["-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-qm", "x"]):
+        subprocess.run(["git", *args], cwd=root, check=True)
+    return root
+
+
+def write(tmp: Path, repo: Path, log: Log, sid: str = "sess_1", age: float = 0) -> Path:
+    folder = tmp / "kiro/sessions/k1" / sid
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "session.json").write_text(json.dumps(log.meta | {"id": sid, "workspacePaths": [str(repo)]}))
+    (folder / "messages.jsonl").write_text("\n".join(log.lines) + "\n")
+    when = time.time() - age
+    for f in (folder / "messages.jsonl", folder / "session.json"):
+        os.utime(f, (when, when))
+    return folder
+
+
+def session() -> Log:
+    return Log().user("Check the tests").steering().sh("pytest -q", "3 passed").say(f"Used {SECRET} and blue-kettle-mountain-77.").end()
+
+
+class Server:
+    """A made-up Unpack server. `answers` maps a path start to a list of (status, body); the last one repeats."""
+
+    def __init__(self) -> None:
+        self.answers: dict[str, list] = {}
+        self.seen: list[tuple[str, str, dict, object]] = []
+        self.delay = 0.0
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _do(self) -> None:
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.headers.get("Content-Encoding") == "gzip":
+                    raw = gzip.decompress(raw)
+                outer.seen.append((self.command, self.path, dict(self.headers), json.loads(raw) if raw else None))
+                time.sleep(outer.delay)
+                queue = next((v for k, v in outer.answers.items() if self.path.startswith(k)), [(200, {})])
+                status, body = queue.pop(0) if len(queue) > 1 else queue[0]
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_PUT = do_POST = _do
+
+            def log_message(self, *args) -> None:
+                pass
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.http.server_port}"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def puts(self) -> list:
+        return [s for s in self.seen if s[0] == "PUT"]
+
+
+@pytest.fixture
+def server():
+    s = Server()
+    paths.save_config(server=s.url, ai=False)
+    auth.TokenStore(s.url).save({"access_token": "a1", "refresh_token": "r1", "expires_at": time.time() + 3600})
+    yield s
+    s.http.shutdown()
+
+
+OFF = {"ai": False}
+
+
+def test_session_is_followed_checked_and_sent_without_secrets(home, repo, server) -> None:
+    store = Store()
+    folder = write(home, repo, session())
+    run = Runner(store, server=server.url, settings=OFF)
+    assert run.tick() == 1 and run.tick() == 0  # nothing new, nothing done
+    assert store.session("sess_1")["state"] == "open"
+    os.utime(folder / "messages.jsonl", (time.time() - 1000,) * 2)
+    assert run.tick() == 1 and store.session("sess_1")["state"] == "finished"
+    assert uploader.send_waiting(store, server.url) == (1, "")
+    [(_, path, head, body)] = server.puts()
+    assert path == "/api/v1/sessions/sess_1" and head["Authorization"] == "Bearer a1"
+    assert body["finished"] and [f["type"] for f in body["findings"]] == ["rule_broken"] and body["commands"]["make"] == ["test"]
+    text = json.dumps(body)
+    assert SECRET not in text and "blue-kettle" not in text and "ana:tok" not in text
+    db = b"".join(p.read_bytes() for p in (home / "state").glob("unpack.db*"))
+    assert SECRET.encode() not in db
+
+
+def test_resumed_session_is_sent_again(home, repo, server) -> None:
+    store = Store()
+    log = session()
+    write(home, repo, log, age=1000)
+    run = Runner(store, server=server.url, settings=OFF)
+    run.tick()
+    uploader.send_waiting(store, server.url)
+    write(home, repo, log.user("And now?").say("Done.").end())
+    run.tick()
+    uploader.send_waiting(store, server.url)
+    first, second = (p[3] for p in server.puts())
+    assert second["revision"] > first["revision"] and not second["finished"]
+
+
+@pytest.mark.parametrize("how", ["ignore", "yml", "server"])
+def test_a_repo_that_opted_out_sends_nothing(home, repo, server, how) -> None:
+    store = Store()
+    write(home, repo, session(), age=1000)
+    settings = dict(OFF)
+    if how == "yml":
+        (repo / ".unpack.yml").write_text("capture: off\n")
+    elif how == "server":
+        settings["excluded_repos"] = ["Acme/Shop"]
+    else:
+        Runner(store, server=server.url, settings=OFF).tick()
+        assert main.main(["ignore", "acme/shop"]) == 0
+        settings["excluded_repos"] = paths.load_config()["excluded_repos"]
+        write(home, repo, session().user("more").say("ok").end())
+    Runner(store, server=server.url, settings=settings).tick()
+    assert uploader.send_waiting(store, server.url) == (0, "") and server.puts() == []
+
+
+def test_metadata_mode_sends_no_text(home, repo, server) -> None:
+    (repo / ".unpack.yml").write_text("capture: metadata\n")
+    store = Store()
+    store.set_note("first_run", "1")
+    write(home, repo, session(), age=1000)
+    Runner(store, server=server.url, settings=OFF).tick()
+    uploader.send_waiting(store, server.url)
+    body = server.puts()[0][3]
+    text = json.dumps(body)
+    assert body["guidance"] is None and body["findings"][0]["type"] == "rule_broken"
+    for word in ("Check the tests", "pytest", "3 passed", "make test"):
+        assert word not in text
+
+
+def test_not_a_repo_and_own_reviews_are_skipped(home, repo) -> None:
+    store = Store()
+    (home / "plain").mkdir()
+    write(home, home / "plain", session(), "sess_a", 1000)
+    write(home, home / "state/eval-stage", session(), "sess_b", 1000)
+    Runner(store, server="http://localhost:1", settings=OFF).tick()
+    assert {r["state"] for r in store.rows("SELECT state FROM sessions")} == {"skipped"}
+    assert store.rows("SELECT * FROM uploads") == []
+
+
+def test_one_broken_session_does_not_stop_the_rest(home, repo, monkeypatch) -> None:
+    store = Store()
+    write(home, repo, session(), "sess_bad", 1000)
+    write(home, repo, session(), "sess_good", 1100)
+    real = Runner.process
+    monkeypatch.setattr(Runner, "process", lambda s, f, *a: 1 / 0 if f.name == "sess_bad" else real(s, f, *a))
+    Runner(store, server="x", settings=OFF).tick()
+    assert (store.session("sess_bad")["state"], store.session("sess_good")["state"]) == ("failed", "finished")
+
+
+def test_old_sessions_are_imported_with_the_rules_of_their_time(home, repo, server) -> None:
+    store = Store()
+    log = session()
+    log.meta["createdAt"] = "2020-01-01T00:00:00Z"  # before the first commit: nobody knows which rules applied
+    write(home, repo, log, "sess_old", 80 * 86400)
+    write(home, repo, session(), "sess_ancient", 100 * 86400)
+    Runner(store, server=server.url, settings=OFF).tick()
+    uploader.send_waiting(store, server.url)
+    [put] = server.puts()
+    assert put[3]["imported"] and put[3]["guidance"] is None and put[3]["findings"] == []
+
+
+def _queue(store: Store, url: str, *names: str) -> None:
+    for n in names:
+        store.queue_upload(n, url, {"imported": False, "n": n})
+        time.sleep(0.002)
+
+
+def _due(store: Store) -> None:
+    with store.tx() as db:
+        db.execute("UPDATE uploads SET next_try = 0")
+
+
+def test_upload_waits_for_the_network_and_loses_nothing(home, server) -> None:
+    store = Store()
+    dead = "http://127.0.0.1:9"
+    auth.TokenStore(dead).save({"access_token": "a", "refresh_token": "r", "expires_at": time.time() + 999})
+    _queue(store, dead, "s1")
+    assert uploader.send_waiting(store, dead) == (0, "unreachable")
+    assert uploader.send_waiting(store, dead) == (0, "")  # waits before trying again
+    row = Store().rows("SELECT * FROM uploads")[0]  # a restart finds it again
+    assert row["tries"] == 1 and row["next_try"] > time.time()
+
+
+def test_server_faults_refusals_and_order(home, server) -> None:
+    store = Store()
+    _queue(store, server.url, "good1", "faulty", "refused")
+    server.answers = {"/api/v1/sessions/refused": [(422, {"error": {"code": "invalid", "message": "no"}})],
+                      "/api/v1/sessions/faulty": [(503, {})]}
+    for _ in range(4):
+        uploader.send_waiting(store, server.url)
+        _due(store)
+    left = {r["session_id"]: r["dead"] for r in store.rows("SELECT * FROM uploads")}
+    assert left == {"faulty": 0, "refused": 1}  # refused is kept but not repeated; faulty held nobody up for ever
+    server.answers = {}
+    assert uploader.send_waiting(store, server.url) == (1, "")
+
+
+def test_too_old_and_slow_server(home, server, monkeypatch) -> None:
+    store = Store()
+    _queue(store, server.url, "s1", "s2")
+    server.answers = {"/api/v1/sessions": [(426, {"error": {"code": "cli_too_old", "message": "x"}})]}
+    assert uploader.send_waiting(store, server.url) == (0, "cli_too_old") and len(server.puts()) == 1
+    server.answers, server.delay = {}, 0.5
+    with pytest.raises(api.Unreachable):
+        api.call(server.url, "GET", "/x", timeout=0.1)
+
+
+def test_result_queued_while_sending_is_kept(home, server, monkeypatch) -> None:
+    store = Store()
+    _queue(store, server.url, "s1")
+    monkeypatch.setattr(auth, "authed", lambda *a, **k: _queue(store, server.url, "s1"))
+    assert uploader.send_waiting(store, server.url) == (1, "")
+    assert len(store.rows("SELECT * FROM uploads")) == 1
+
+
+def test_full_disk_keeps_the_queue(home, repo, server, monkeypatch) -> None:
+    import sqlite3
+
+    store = Store()
+    _queue(store, server.url, "s1")
+    write(home, repo, session(), age=1000)
+
+    def _full(*a, **k):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(store, "queue_upload", _full)
+    Runner(store, server=server.url, settings=OFF).tick()
+    assert store.session("sess_1")["state"] == "failed" and len(store.rows("SELECT * FROM uploads")) == 1
+
+
+# sign-in
+
+
+def _tokens(n: str) -> dict:
+    return {"access_token": f"a{n}", "refresh_token": f"r{n}", "expires_in": 3600}
+
+
+def test_refused_token_is_refreshed_once_by_parallel_callers(home, server) -> None:
+    server.answers = {"/api/v1/token/refresh": [(200, _tokens("2"))]}
+    out: list[str] = []
+    threads = [threading.Thread(target=lambda: out.append(auth.access_token(server.url, rejected="a1"))) for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert out == ["a2"] * 6 and len(server.seen) == 1
+    mode = (home / "state/sign-in.json").stat().st_mode & 0o777
+    assert mode == 0o600
+
+
+def test_ended_sign_in_keeps_the_results(home, server) -> None:
+    store = Store()
+    _queue(store, server.url, "s1")
+    server.answers = {"/api/v1/sessions": [(401, {})], "/api/v1/token/refresh": [(400, {"error": {"code": "invalid_grant", "message": ""}})]}
+    assert uploader.send_waiting(store, server.url) == (0, "signed_out")
+    assert auth.TokenStore(server.url).load() is None and len(store.rows("SELECT * FROM uploads")) == 1
+
+
+def test_a_refresh_that_fails_for_other_reasons_keeps_the_sign_in(home, server) -> None:
+    server.answers = {"/api/v1/token/refresh": [(503, {})]}
+    with pytest.raises(api.Unreachable):
+        auth.access_token(server.url, rejected="a1")
+    assert auth.TokenStore(server.url).load()["refresh_token"] == "r1"
+
+
+def test_login_waits_for_approval(home, server) -> None:
+    server.answers = {
+        "/api/v1/device/code": [(200, {"verification_uri_complete": "u", "user_code": "AB", "device_code": "d", "interval": 1, "expires_in": 60})],
+        "/api/v1/device/token": [(400, {"error": {"code": "authorization_pending", "message": ""}}), (400, {"error": {"code": "slow_down", "message": ""}}),
+                                 (200, _tokens("9"))]}
+    waits: list[float] = []
+    assert auth.login(server.url, say=lambda _: None, open_browser=False, sleep=waits.append) == "file"
+    assert waits == [1, 1, 6] and auth.access_token(server.url) == "a9"
+    server.answers["/api/v1/device/token"] = [(400, {"error": {"code": "access_denied", "message": ""}})]
+    with pytest.raises(auth.SignedOut):
+        auth.login(server.url, say=lambda _: None, open_browser=False, sleep=waits.append)
+
+
+def test_only_safe_addresses(home) -> None:
+    for bad in ("http://unpack.example", "http://localhost.evil.com", "ftp://x"):
+        with pytest.raises(ValueError):
+            api.check_url(bad)
+
+
+# AI limits
+
+
+def _fake_kiro(home: Path, body: str) -> None:
+    exe = home / "kiro-cli"
+    exe.write_text(f"#!/bin/sh\ncase \"$*\" in *delete-session*) echo x >> {home}/deleted; exit 0;; esac\ncat > /dev/null\necho x >> {home}/asked\n{body}\n")
+    exe.chmod(0o755)
+    os.environ["UNPACK_KIRO_BIN"] = str(exe)
+
+
+ANSWER = "\n".join("echo '" + json.dumps(e) + "'" for e in (
+    {"type": "x", "data": {"sessionId": "sess_abcdefgh", "meteringUsage": [{"unit": "credit", "value": 0.4}]}},
+    {"type": "runFinished", "data": {"finalText": "{\"ok\": true}"}}))
+
+
+def test_credit_limit_cache_and_clean_up(home) -> None:
+    _fake_kiro(home, ANSWER)
+    store = Store()
+    ask = KiroAI(store, limit=1.0)
+    assert ask("one") == ask("one") == '{"ok": true}'
+    assert (home / "asked").read_text().count("x") == 1  # the second answer came from the cache
+    ask("two")
+    ask("three")
+    with pytest.raises(AIUnavailable):
+        ask("four")
+    assert store.spent_today() == pytest.approx(1.2) and (home / "deleted").read_text().count("x") == 3
+    assert not (set(json.loads((home / "state/eval-stage/.kiro/agents/unpack-review.json").read_text())["tools"]))
+
+
+def test_ai_failure_leaves_the_checks_and_waits(home, repo, server) -> None:
+    _fake_kiro(home, "echo broken; exit 1")
+    store = Store()
+    store.set_note("first_run", "1")
+    write(home, repo, session(), age=1000)
+    Runner(store, server=server.url, settings={}).tick()
+    row = store.session("sess_1")
+    assert (row["state"], row["ai"]) == ("finished", "waiting")
+    uploader.send_waiting(store, server.url)
+    assert server.puts()[0][3]["findings"][0]["type"] == "rule_broken"
+    Runner(store, server=server.url, settings=OFF).tick()
+    assert store.session("sess_1")["ai"] == "off"
+
+
+# updates
+
+
+def _release_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("release", Path(__file__).parents[1] / "packaging/release.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def release(home, server, monkeypatch):
+    """Version 9.9.9, whose program is a small shell script."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    sign = _release_module().sign
+
+    key = Ed25519PrivateKey.generate()
+    (home / "key").write_text(base64.b64encode(key.private_bytes_raw()).decode())
+    monkeypatch.setattr(updater, "RELEASE_KEY", base64.b64encode(key.public_key().public_bytes_raw()).decode())
+    old = updater.home() / "versions/0.2.0/bin"
+    old.mkdir(parents=True)
+    (old / "unpack").write_text("old")
+    updater._switch(old.parent)
+    wheel = home / "unpack_cli-9.9.9-py3-none-any.whl"
+    wheel.write_bytes(b"wheel")
+    server.answers = {"/cli/": [(200, b"wheel")]}
+
+    def _env(target: Path, _: Path) -> None:
+        (target / "bin").mkdir(parents=True)
+        (target / "bin/unpack").write_text("#!/bin/sh\necho unpack 9.9.9\n")
+        (target / "bin/unpack").chmod(0o755)
+
+    monkeypatch.setattr(updater, "_make_env", _env)
+    return sign(home / "key", wheel, 100)
+
+
+def _current() -> str:
+    return Path(os.path.realpath(updater.home() / "current")).name
+
+
+def test_update_and_trial(server, release) -> None:
+    store = Store()
+    assert updater.wanted(release, store) and updater.update(server.url, release, store) and _current() == "9.9.9"
+    assert not updater.started(store)
+    updater.healthy(store)
+    assert store.note("on_trial") == ""
+
+
+def test_a_version_that_keeps_failing_is_undone(server, release) -> None:
+    store = Store()
+    updater.update(server.url, release, store)
+    assert [updater.started(store) for _ in range(4)] == [False, False, False, True]
+    assert _current() == "0.2.0" and not updater.wanted(release, store)
+
+
+@pytest.mark.parametrize("change", [{"sha256": hashlib.sha256(b"evil").hexdigest()}, {"version": "9.9.10"}, {"signature": "AAAA"}])
+def test_changed_release_is_never_installed(server, release, change) -> None:
+    assert not updater.update(server.url, release | change, Store()) and _current() == "0.2.0"
+
+
+def test_damaged_download_old_versions_and_rollout(server, release) -> None:
+    store = Store()
+    server.answers = {"/cli/": [(200, b"evil")]}
+    assert not updater.update(server.url, release, store) and _current() == "0.2.0"
+    assert not updater.wanted(release | {"version": "0.1.9"}, store)
+    assert not updater.wanted(release | {"stopped": True}, store)
+    assert not updater.wanted(release | {"rollout_pct": 0}, store)
+
+
+# service and commands
+
+
+def test_service_files_survive_odd_paths(home, monkeypatch) -> None:
+    import plistlib
+
+    monkeypatch.setenv("PATH", '/usr/bin:/odd "path"/100%/bin & more')
+    env = plistlib.loads(service.plist().encode())["EnvironmentVariables"]
+    assert env["PATH"] == os.environ["PATH"]
+    assert 'Environment="PATH=/usr/bin:/odd \\"path\\"/100%%/bin & more"' in service.unit()
+
+
+def test_status_and_uninstall(home, repo, server, capsys, monkeypatch) -> None:
+    monkeypatch.setattr(service, "remove", lambda: True)
+    monkeypatch.setattr(service, "running", lambda: False)
+    write(home, repo, session(), age=1000)
+    assert main.main(["sync"]) == 0
+    main.main(["status"])
+    out = capsys.readouterr().out
+    assert "1 finished" in out and "Signed in    yes" in out
+    main.main(["uninstall"])
+    assert not paths.config_path().exists()
+    assert server.seen[-1][1] == "/api/v1/device/logout"

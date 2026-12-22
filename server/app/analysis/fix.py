@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import logging
 import re
 from collections import Counter
 from typing import Any
@@ -20,6 +21,7 @@ from ..security import new_id
 from . import llm
 from .ingest import counts
 
+log = logging.getLogger("unpack.fix")
 ALLOWED = re.compile(r"(?:\.kiro/steering/(?:[\w-]+/)*[\w.-]+\.md|\.kiro/skills/[\w.-]+/SKILL\.md|AGENTS\.md|CLAUDE\.md)")
 MAX_TEXT = 700
 # These need a change of settings or code, not of guidance.
@@ -141,13 +143,15 @@ async def _load(issue_id: int) -> dict[str, Any] | None:
             return None
         repo = await db.get(Repo, issue.repo_id)
         rows = (await db.execute(
-            select(SessionFinding.body, Session.id).join(Session, Session.id == SessionFinding.session_id)
+            select(SessionFinding.body, Session.id, Session.guidance).join(Session, Session.id == SessionFinding.session_id)
             .where(Session.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
             .order_by(Session.started_at.desc())
         )).all()
+        hit = {sid: g or {} for b, sid, g in rows if counts(Finding.model_validate(b))}
         return {
+            "loaded": {p for g in hit.values() for p in g if 2 * sum(bool((o.get(p) or {}).get("loaded")) for o in hit.values()) >= len(hit)},
             "issue": issue, "repo": repo, "files": await latest_guidance(db, issue.repo_id),
-            "findings": [(f, sid) for b, sid in rows if counts(f := Finding.model_validate(b))],
+            "findings": [(f, sid) for b, sid, _ in rows if counts(f := Finding.model_validate(b))],
             "last": (await db.execute(select(Fix).where(Fix.issue_id == issue.id).order_by(Fix.id.desc()).limit(1))).scalar_one_or_none(),
         }
 
@@ -171,7 +175,7 @@ async def latest_guidance(db: Any, repo_id: int) -> dict[str, dict[str, Any]]:
     return out
 
 
-async def suggest_fix(issue_id: int) -> str:
+async def suggest_fix(issue_id: int, force: bool = False) -> str:
     """Returns what happened, for the log: created | unchanged | none | off | rejected."""
     data = await _load(issue_id)
     if data is None or not data["findings"]:
@@ -179,7 +183,10 @@ async def suggest_fix(issue_id: int) -> str:
     issue, repo, files = data["issue"], data["repo"], data["files"]
     last = data["last"]
     if last is not None and files.get(last.path, {}).get("content_hash") == last.base_hash:
-        return "unchanged"  # the suggestion still fits the current file
+        if last.kind != "none":
+            return "unchanged"  # the suggestion still fits the current file
+        if not force and issue.sessions < 2 * last.body.get("sessions", 0):
+            return "none"  # asked before, and little has changed since
     causes = Counter(f.cause or "not reviewed" for f, _ in data["findings"])
     rule_path = next((f.data["rule"]["path"] for f, _ in data["findings"] if isinstance(f.data.get("rule"), dict)), None)
 
@@ -191,6 +198,10 @@ async def suggest_fix(issue_id: int) -> str:
     if issue.type in NO_GUIDANCE_FIX or not files:
         return "none"
 
+    # A change helps only in a file the agent reads when this happens, or in the one the problem is about.
+    files = {p: f for p, f in files.items() if p in data["loaded"] or p == rule_path or (issue.target and f.get("name") == issue.target)}
+    if not files:
+        return "none"
     picked, seen_ids = [], set()
     for f, sid in data["findings"]:
         if sid not in seen_ids and len(picked) < 3:
@@ -214,15 +225,18 @@ async def suggest_fix(issue_id: int) -> str:
         commands=", ".join(names) or "not known", guidance="\n\n".join(texts),
     )
     note = ""
+    nothing = {"op": "none", "find": "", "text": "", "sessions": issue.sessions}
     for _ in range(2):
         try:
             answer = parse_json(await llm.ask(repo.team_id, prompt + note))
-        except llm.NoAI:
+        except llm.NoAI as exc:
+            log.warning("no fix was written: %s", exc)
             return "off"
         except BadAnswer:
             note = "\n\nReply with only the JSON object."
             continue
         if answer.get("kind") == "none":
+            await _save(issue, order[0], files, "none", nothing, str(answer.get("why") or "")[:500])
             return "none"
         path = str(answer.get("path") or "")
         find = str(answer.get("find") or "")
@@ -234,6 +248,7 @@ async def suggest_fix(issue_id: int) -> str:
             kind = "edit_skill" if path.endswith("SKILL.md") else "edit_rule"
             return await _save(issue, path, files, kind, op, str(answer.get("why") or "")[:500])
         note = f"\n\nYour last answer was rejected: {bad}. Try once more, or answer with kind \"none\"."
+    await _save(issue, order[0], files, "none", nothing, "The AI wrote no suggestion that passed the checks.")
     return "rejected"
 
 
@@ -246,4 +261,5 @@ async def _save(issue: Issue, path: str, files: dict[str, Any], kind: str, op: d
 
 
 async def suggest_fix_job(payload: dict[str, Any]) -> None:
-    await suggest_fix(int(payload["issue_id"]))
+    result = await suggest_fix(int(payload["issue_id"]), bool(payload.get("force")))
+    log.info("fix for issue %s: %s", payload["issue_id"], result)

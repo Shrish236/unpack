@@ -82,12 +82,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     server = paths.server_url()
     settings: dict[str, Any] = {}
     settings_at = -SETTINGS_SECONDS
+    own_at = 0.0
     quiet_until = 0.0
     log.info("Unpack %s started", __version__)
     while not stop:
         now = time.monotonic()
-        if now - settings_at >= SETTINGS_SECONDS:
-            settings, settings_at = merged_settings(store, server), now
+        changed = paths.config_path().stat().st_mtime if paths.config_path().exists() else 0.0
+        if now - settings_at >= SETTINGS_SECONDS or changed != own_at:  # `unpack ignore` and `unpack ai` count at once
+            settings, settings_at, own_at = merged_settings(store, server), now, changed
             store.prune()
             if settings["auto_update"] and updater.wanted(settings.get("release"), store) and updater.update(server, settings["release"], store):
                 log.info("updated to %s; restarting", settings["release"]["version"])
@@ -272,7 +274,7 @@ def cmd_ignore(args: argparse.Namespace) -> int:
             db.execute("UPDATE sessions SET size = -1 WHERE state = 'skipped' AND why = 'repository opted out'")
         else:  # nothing waiting from it may leave this machine any more
             db.execute("DELETE FROM uploads WHERE session_id IN (SELECT id FROM sessions WHERE lower(repo) = lower(?))", (args.repo,))
-    print(f"{args.repo} is {'watched again' if args.undo else 'ignored'}. This takes effect within 30 minutes, or at once after `unpack start`.")
+    print(f"{args.repo} is {'watched again' if args.undo else 'ignored'}.")
     return 0
 
 
