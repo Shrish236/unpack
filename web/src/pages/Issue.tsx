@@ -34,7 +34,7 @@ function EffectView({ e }: { e: Effect }) {
 }
 
 const Diff = ({ text }: { text: string }) => (
-  <pre className="diff">{text.split("\n").map((l, i) => <span key={i} className={l.startsWith("+") ? "plus" : l.startsWith("-") ? "minus" : ""}>{l + "\n"}</span>)}</pre>
+  <pre className="diff">{text.split("\n").map((l, i) => <span key={i} className={/^(---|\+\+\+) /.test(l) && i < 2 ? "quiet" : l.startsWith("+") ? "plus" : l.startsWith("-") ? "minus" : ""}>{l + "\n"}</span>)}</pre>
 );
 
 function FixView({ d, fix }: { d: IssueDetail; fix: Fix }) {
@@ -104,7 +104,7 @@ export function Issue({ id }: { id: string }) {
                   <li key={i} className="finding">
                     <div className="row"><b>{e.title}</b><span className="chip">{e.confidence === "measured" ? "Measured" : "AI review"}</span></div>
                     {e.detail && <p>{plain(e.detail)}</p>}
-                    {e.review && <p className="quiet">AI review: {plain(e.review)}</p>}
+                    {e.review && e.review !== e.detail && <p className="quiet">AI review: {plain(e.review)}</p>}
                     <div className="row small quiet">{when(e.at)} · {e.model || "unknown model"}{cost(e) && ` · ${cost(e)}`} {e.session ? <Link href={`/sessions/${e.session}`}>Open your session</Link> : "· a team member's session"}</div>
                   </li>
                 ))}

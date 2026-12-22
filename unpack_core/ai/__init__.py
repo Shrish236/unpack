@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 Ask = Callable[[str], str]
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 
 
 class AIUnavailable(Exception):

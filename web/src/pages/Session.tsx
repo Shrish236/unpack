@@ -31,7 +31,7 @@ function FindingCard({ f, sid }: { f: Finding; sid: string }) {
         {VERDICT[f.verdict] && <span className={`chip ${f.verdict === "real_problem" ? "warn" : ""}`}>{VERDICT[f.verdict]}</span>}
       </div>
       {f.detail && <p>{plain(f.detail)}</p>}
-      {f.verdict_reason && <p className="quiet">AI review: {plain(f.verdict_reason)}</p>}
+      {f.verdict_reason && f.verdict_reason !== f.detail && <p className="quiet">AI review: {plain(f.verdict_reason)}</p>}
       <div className="row small">
         {f.steps.slice(0, 8).map((s) => <a key={s} href={`#step-${s}`} onClick={() => reveal(s)}>Event {s}</a>)}
         {f.steps.length > 8 && <span className="quiet">and {f.steps.length - 8} more</span>}

@@ -48,8 +48,8 @@ export interface SessionRow {
   credits: number | null; turns: number; problems: number; finished: boolean; imported: boolean; ai: string; capture_mode: string;
 }
 export interface Finding {
-  id: string; type: string; title: string; detail: string; steps: number[]; turn: number | null; severity: "problem" | "info";
-  confidence: "measured" | "ai_judged"; verdict: string; verdict_reason: string; cause: string;
+  id: string; type: string; title: string; detail: string; steps: number[]; turn: number | null; severity: string;
+  confidence: "measured" | "ai_review"; verdict: string; verdict_reason: string; cause: string;
   cost: { credits: number | null; tokens: number | null; basis: "exact" | "estimate" | "upper_limit" | "unknown" };
   marked_wrong: boolean; experimental: boolean; counts: boolean;
 }
