@@ -9,6 +9,11 @@ export function Install({ me }: { me: Me }) {
     <Panel title="Set up your machine">
       <p>Paste this into a terminal on the machine where you use Kiro. It installs Unpack, signs you in and starts it in the background. That is all.</p>
       <Copy text={installCommand(me)} />
+      <details>
+        <summary>Only for some repositories?</summary>
+        <p>Use this instead, with the repository's name on GitHub. Unpack then looks at nothing else. You can change it later with <code>unpack only</code>.</p>
+        <Copy text={`${installCommand(me)} -s -- --only owner/name`} />
+      </details>
       <p className="quiet">Your sessions from the last 90 days appear here first, new ones about 15 minutes after they end. Secrets are removed before anything leaves your machine.</p>
     </Panel>
   );

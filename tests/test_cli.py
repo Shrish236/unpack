@@ -545,3 +545,60 @@ def test_status_and_uninstall(home, repo, server, capsys, monkeypatch) -> None:
     assert main.main(["uninstall", "--yes"]) == 0
     assert not paths.config_path().exists()
     assert server.seen[-1][1] == "/api/v1/device/logout"
+
+
+def _other(home: Path) -> Path:
+    root = home / "blog"
+    root.mkdir()
+    for args in (["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/blog.git"]):
+        subprocess.run(["git", *args], cwd=root, check=True)
+    return root
+
+
+def _states(store: Store) -> dict[str, str]:
+    return {r["id"]: r["state"] for r in store.rows("SELECT id, state FROM sessions")}
+
+
+def test_only_the_chosen_repositories_are_looked_at(home, repo, server, capsys) -> None:
+    store = Store()
+    write(home, repo, session(), "sess_shop", 1000)
+    write(home, _other(home), session(), "sess_blog", 1000)
+
+    def tick() -> None:
+        Runner(store, server=server.url, settings=main.merged_settings(store, server.url)).tick()
+
+    tick()
+    assert len(store.rows("SELECT * FROM uploads")) == 2
+    assert main.main(["only", "Acme/Shop"]) == 0  # what waits from the others is dropped at once
+    assert [r["session_id"] for r in store.rows("SELECT session_id FROM uploads")] == ["sess_shop"]
+    write(home, home / "blog", session().user("more").say("ok").end(), "sess_blog", 1000)
+    tick()
+    assert _states(store) == {"sess_shop": "finished", "sess_blog": "skipped"}
+    capsys.readouterr()
+    assert main.main(["only"]) == 0 and "Acme/Shop" in capsys.readouterr().out
+    assert main.main(["sync", "--repo", "acme/blog"]) == 1 and "not chosen" in capsys.readouterr().err
+    assert main.main(["only", "--all"]) == 0
+    tick()
+    assert _states(store)["sess_blog"] == "finished"
+
+
+def test_choosing_at_install_counts_before_anything_is_read(home, repo, server, monkeypatch) -> None:
+    seen = []
+    monkeypatch.setattr(main, "cmd_login", lambda args: seen.append(paths.load_config().get("only_repos")) or 0)
+    monkeypatch.setattr(service, "install", lambda: (True, ""))
+    monkeypatch.chdir(repo)
+    assert main.main(["setup", "--only", ".", "--only", "acme/blog"]) == 0
+    assert seen == [["acme/blog", "acme/shop"]]
+    with pytest.raises(SystemExit):
+        main.main(["only", "shop"])
+
+
+def test_sync_of_one_repository(home, repo, server, monkeypatch, capsys) -> None:
+    store = Store()
+    store.set_note("first_run", str(time.time()))
+    write(home, repo, session(), "sess_shop", 5000)
+    write(home, _other(home), session(), "sess_blog", 5000)
+    monkeypatch.setattr("cli.runner.on_battery", lambda: True)  # asked for by hand, so it doesn't wait for power
+    assert main.main(["sync", "--repo", "acme/shop"]) == 0
+    assert _states(store) == {"sess_shop": "finished"} and len(server.puts()) == 1
+    assert main.main(["sync", "--repo", "acme/typo"]) == 1 and "No Kiro sessions" in capsys.readouterr().err

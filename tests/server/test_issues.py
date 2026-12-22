@@ -369,3 +369,47 @@ def test_no_real_change_is_rarely_called_one() -> None:
         a, b = (sum(rng.random() < 0.3 for _ in range(25)) for _ in range(2))
         wrong += compare(_rows(a, 25), _rows(b, 25))["result"] != "no_clear_change"
     assert wrong / 1000 < 0.07
+
+
+async def _work() -> list[str]:
+    from server.app.jobs import queue
+    from server.app.jobs.handlers import dispatch
+
+    done = []
+    while job := await queue.claim():
+        await dispatch(job["type"], job["payload"])
+        await queue.finish(job["id"])
+        done.append(job["type"])
+    return done
+
+
+async def test_analyse_again_redoes_one_repository(ana, ben, ai, monkeypatch) -> None:
+    from server.app.analysis import reanalyse
+
+    iid = await _issue(ana, ben)
+    ai.reply = GOOD
+    await fixes.suggest_fix(1)
+    await _work()
+    monkeypatch.setattr(reanalyse, "BATCH", 2)
+    rid = (await ana.web.get("/api/repos")).json()[0]["id"]
+
+    async def again() -> list[str]:
+        for _ in range(2):  # a second press while it runs changes nothing
+            assert (await ben.web.post(f"/api/repos/{rid}/analyse")).status_code == 200
+        assert (await _repo(ana))["analysing"] is True
+        done = await _work()
+        assert (await _repo(ana))["analysing"] is False
+        return done
+
+    async def fix() -> dict:
+        return (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]
+
+    ai.reply = GOOD | {"text": "Never call pytest directly. Use `make test` for a single test as well."}
+    assert await again() == ["analyse_repo", "analyse_repo", "suggest_fix"]
+    better = await fix()
+    assert "single test as well" in better["text"]
+    ai.reply = {"kind": "none", "why": "no idea"}  # a worse answer doesn't replace a good one
+    await again()
+    assert (await fix())["id"] == better["id"]
+    async with session_scope() as db:
+        assert [i.sessions for i in (await db.execute(select(Issue))).scalars()] == [3]

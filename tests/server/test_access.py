@@ -71,7 +71,7 @@ OWNER_ONLY = [
 ]
 TEAM = [
     ("GET", "/api/teams/{team_id}", None), ("GET", "/api/repos/{repo_id}", None), ("GET", "/api/issues/{issue_id}", None),
-    ("PATCH", "/api/issues/{issue_id}", {"status": "open"}),
+    ("PATCH", "/api/issues/{issue_id}", {"status": "open"}), ("POST", "/api/repos/{repo_id}/analyse", None),
 ]
 TEAM_OTHER = [  # members reach these, and then something else stops them
     ("POST", "/api/issues/{issue_id}/fix", None), ("POST", "/api/issues/{issue_id}/pull", {"fix": "x"}),

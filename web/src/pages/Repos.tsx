@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { api } from "../api";
 import type { Figures, IssueRow, Me, RepoDetail, RepoRow } from "../api";
-import { day, Gate, Head, Kpi, Link, num, Panel, pct, plural, useApi, when } from "../ui";
+import { day, Gate, Head, Kpi, Link, num, Panel, pct, plural, useApi, useChange, when } from "../ui";
 import { Install } from "./Sessions";
 
 export function Repos({ me }: { me: Me }) {
@@ -65,7 +66,8 @@ function Trend({ weeks, need }: { weeks: (Figures & { week: string })[]; need: n
 const STATUS: Record<IssueRow["status"], string> = { open: "", fixed: "Fix merged", ignored: "Ignored", wrong: "Marked wrong", gone: "No longer seen" };
 
 export function Repo({ id }: { id: string }) {
-  const q = useApi<RepoDetail>(`/api/repos/${id}`, 60_000);
+  const q = useApi<RepoDetail>(`/api/repos/${id}`, (x) => (x.state.data?.analysing ? 3_000 : 60_000));
+  const again = useChange<void>(() => api(`/api/repos/${id}/analyse`, "POST"));
   const [all, setAll] = useState(false);
   return (
     <main className="wrap page">
@@ -75,7 +77,11 @@ export function Repo({ id }: { id: string }) {
           const shown = d.issues.filter((i) => all || i.status === "open" || i.status === "fixed");
           return (
             <>
-              <Head title={d.name} crumbs={<Link href="/repos">Repositories</Link>}>{d.team.personal ? "Only you can see this." : `Everyone in ${d.team.name} sees this: counts and short evidence, without names or full sessions.`}</Head>
+              <Head title={d.name} crumbs={<Link href="/repos">Repositories</Link>} aside={
+                <button className="btn" disabled={d.analysing || again.isPending} onClick={() => again.mutate()}
+                  title={`Runs the checks again on every stored session, then redoes the problems${d.ai ? ` and asks ${d.ai} for new fixes` : ""}.`}>{d.analysing ? "Analysing…" : "Analyse again"}</button>
+              }>{d.team.personal ? "Only you can see this." : `Everyone in ${d.team.name} sees this: counts and short evidence, without names or full sessions.`}</Head>
+              {again.error && <p className="error" role="alert">{again.error.message}</p>}
               <div className="kpis">
                 <Kpi value={f.sessions} label="Sessions, last 30 days" />
                 <Kpi value={pct(f.completed, f.completed + f.not_done)} label="Tasks completed" sub={`${f.completed} of ${f.completed + f.not_done}, ${f.verified} proven by tests. ${f.outcome_unknown} unknown, not counted.`} />

@@ -90,10 +90,12 @@ def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any
 
 class Runner:
     def __init__(self, store: Store, *, server: str, settings: dict[str, Any] | None = None, kiro_dir: Path | None = None,
-                 idle_seconds: float = IDLE_SECONDS, ask: Any = None) -> None:
+                 idle_seconds: float = IDLE_SECONDS, ask: Any = None, focus: str | None = None) -> None:
         self.store, self.server, self.kiro_dir, self.idle_seconds = store, server, kiro_dir, idle_seconds
         self.settings = settings or {}
         self.ask = ask
+        self.focus = focus.lower() if focus else None  # look at this repository alone
+        self._repo_of: dict[tuple[str, ...], str] = {}
         self.started = float(store.note("first_run") or 0)
         if not self.started:
             self.started = time.time()
@@ -112,8 +114,24 @@ class Runner:
         # Old sessions may use half of the day's credits, so that today's work is always reviewed.
         return self.ask or KiroAI(self.store, limit=limit / 2 if imported else limit)
 
-    def _left_out(self, repo: str) -> bool:
-        return repo.lower() in {str(r).lower() for r in self.settings.get("excluded_repos", [])}
+    def left_out(self, repo: str) -> str:
+        """Why a repository is not looked at; empty if it is."""
+        if repo.lower() in {str(r).lower() for r in self.settings.get("excluded_repos", [])}:
+            return "repository opted out"
+        only = {str(r).lower() for r in self.settings.get("only_repos", [])}
+        return "repository not chosen" if only and repo.lower() not in only else ""
+
+    def _in_focus(self, folder: Path) -> bool:
+        if self.focus is None:
+            return True
+        try:
+            places = tuple(str(p) for p in json.loads((folder / "session.json").read_text(encoding="utf-8", errors="replace")).get("workspacePaths") or [] if p)
+        except (OSError, ValueError, AttributeError):
+            return False
+        if places not in self._repo_of:
+            _, ref = resolve_repo_for_workspace(list(places))
+            self._repo_of[places] = f"{ref['owner']}/{ref['name']}".lower() if ref else ""
+        return self._repo_of[places] == self.focus
 
     def tick(self, budget_s: float = 20.0) -> int:
         """Look once. New work goes first, then finished sessions that wait for AI, then old ones."""
@@ -129,10 +147,12 @@ class Runner:
                 continue
             if row is None and now - mtime > IMPORT_DAYS * 86400:
                 continue
+            if not self._in_focus(folder):
+                continue
             imported = bool(row["imported"]) if row else mtime < self.started - self.idle_seconds
             (old if imported else live).append((mtime, folder, size, imported))
         done = 0
-        if old and on_battery():  # today's work is still checked; the import of old sessions can wait for power
+        if old and self.focus is None and on_battery():  # today's work is still checked; the import of old sessions can wait for power
             old = []
         if self.settings.get("ai", True) is not False and self.store.rows("SELECT 1 FROM sessions WHERE ai = 'off' AND state = 'finished' LIMIT 1"):
             with self.store.tx() as db:  # AI was turned on again: what was checked without it gets its review
@@ -158,7 +178,8 @@ class Runner:
     def _ai_backlog(self, end: float) -> int:
         """Finished sessions still waiting for AI, those with the most measured problems first."""
         done = 0
-        for r in self.store.rows("SELECT dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' ORDER BY imported, priority DESC, mtime DESC LIMIT 20"):
+        for r in self.store.rows("SELECT dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR lower(repo) = ?) "
+                                 "ORDER BY imported, priority DESC, mtime DESC LIMIT 20", self.focus, self.focus):
             if time.monotonic() > end:
                 break
             folder = Path(r["dir"])
@@ -200,8 +221,8 @@ class Runner:
         mode = read_unpack_yml_mode(root) or "full"
         if mode == "full" and self.settings.get("metadata_only"):
             mode = "metadata"
-        if mode == "off" or self._left_out(repo):
-            return _skip("repository opted out")
+        if why := "repository opted out" if mode == "off" else self.left_out(repo):
+            return _skip(why)
 
         idle = time.time() - mtime >= self.idle_seconds
         turns = sum('"turn_end"' in x for x in lines)

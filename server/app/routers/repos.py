@@ -15,7 +15,7 @@ from unpack_core.rules import split_rules
 from unpack_core.schema import Finding
 
 from ..analysis import fix as fixes
-from ..analysis import llm
+from ..analysis import llm, reanalyse
 from ..analysis.compare import DONE, effect
 from ..analysis.ingest import counts
 from ..config import settings
@@ -94,7 +94,17 @@ async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depe
         "issues": [{**_issue(i), "recent": recent.get(i.group_key, 0), "has_fix": i.id in has_fix,
                     "pull": _pull(prs[i.id]) if i.id in prs else None} for i in issues],
         "guidance": await _guidance_health(db, repo.id, rows), "tools": _tools(rows),
+        "analysing": await reanalyse.running(db, repo.id), "ai": llm.who(),
     }
+
+
+@router.post("/api/repos/{repo_id}/analyse")
+async def analyse(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+    """Check every stored session again, then redo the problems and the suggested fixes."""
+    if not await reanalyse.running(db, access.repo.id):
+        await reanalyse.start(db, access.repo.id)
+        audit(db, "repo_analysed_again", user=access.user, team_id=access.repo.team_id, target=access.repo.public_id)
+    return {"ok": True}
 
 
 def _tools(rows: list[Session]) -> list[dict[str, Any]]:

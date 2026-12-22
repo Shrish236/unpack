@@ -34,7 +34,7 @@ export function Link({ href, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> 
   );
 }
 
-export const useApi = <T,>(path: string, refetchInterval?: number) => useQuery<T, Error>({ queryKey: [path], queryFn: () => api<T>(path), refetchInterval });
+export const useApi = <T,>(path: string, refetchInterval?: number | ((q: { state: { data?: T } }) => number)) => useQuery<T, Error>({ queryKey: [path], queryFn: () => api<T>(path), refetchInterval });
 
 export function useChange<V = void>(fn: (v: V) => Promise<unknown>, done?: (r: any) => void) {
   return useMutation<unknown, Error, V>({ mutationFn: fn, onSuccess: done });

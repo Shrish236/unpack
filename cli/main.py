@@ -8,6 +8,7 @@ import logging
 import logging.handlers
 import os
 import platform
+import re
 import shutil
 import signal
 import sys
@@ -18,6 +19,7 @@ from typing import Any
 
 from . import __version__, api, auth, paths, service, updater, uploader
 from .kiro.ai import DAILY_CREDITS, kiro_binary
+from .kiro.sessions import resolve_repo_for_workspace
 from .power import on_battery
 from .runner import Runner
 from .store import Store
@@ -43,6 +45,7 @@ def merged_settings(store: Store, server: str) -> dict[str, Any]:
         "ai": known.get("ai", True) and own.get("ai", True),
         "daily_credits": min(limits) if limits else DAILY_CREDITS,
         "excluded_repos": [*known.get("excluded_repos", []), *own.get("excluded_repos", [])],
+        "only_repos": own.get("only_repos", []),
         "auto_update": known.get("auto_update", True) and own.get("auto_update", True),
     }
 
@@ -129,12 +132,18 @@ def cmd_sync(args: argparse.Namespace) -> int:
     """One round in the foreground."""
     store, server = Store(), paths.server_url()
     settings = merged_settings(store, server)
-    runner = Runner(store, server=server, settings=settings, idle_seconds=0 if args.finish else 900)
+    runner = Runner(store, server=server, settings=settings, idle_seconds=0 if args.finish else 900, focus=args.repo)
+    if args.repo and (why := runner.left_out(args.repo)):
+        print(f"{args.repo} is not watched: {why}. See `unpack only` and `unpack ignore`, or the settings on the website.", file=sys.stderr)
+        return 1
     total = 0
     while n := runner.tick(budget_s=3600):
         total += n
         if args.finish:
             break
+    if args.repo and not total and not store.rows("SELECT 1 FROM sessions WHERE lower(repo) = lower(?) LIMIT 1", args.repo):
+        print(f"No Kiro sessions of {args.repo} were found on this machine. Is the name right? Inside the repository, use `--repo .`", file=sys.stderr)
+        return 1
     sent, problem = uploader.send_waiting(store, server, limit=10_000)
     print(f"Looked at {total} sessions, sent {sent}." + (f" Problem: {problem.replace('_', ' ')}." if problem else ""))
     return 1 if problem else 0
@@ -167,6 +176,8 @@ def cmd_logout(args: argparse.Namespace) -> int:
 
 def cmd_setup(args: argparse.Namespace) -> int:
     """Used by the install script: sign in, then start the background service."""
+    if args.only:  # before anything is looked at
+        _choose(args.only)
     if kiro_binary() is None and not (Path.home() / ".kiro").is_dir():
         print("Note: Kiro was not found on this machine. Unpack will wait for its first session.")
     code = cmd_login(args)
@@ -196,6 +207,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"  Background   {'running' if service.running() or _locked() else 'not running: run `unpack start`'}")
     print(f"  Sessions     {states.get('finished', 0)} finished, {states.get('open', 0)} in progress, {states.get('skipped', 0)} skipped, "
           f"{states.get('failed', 0)} failed")
+    if only := own.get("only_repos"):
+        print(f"  Only         {', '.join(only)}")
     print(f"  To send      {waiting}" + (f" (last sent {_ago(float(last))})" if last else ""))
     if own.get("ai", True):
         limit = float(own.get("daily_credits", DAILY_CREDITS))
@@ -277,13 +290,53 @@ def cmd_ai(args: argparse.Namespace) -> int:
     return 0
 
 
+# Sessions skipped because of a choice that has just changed are looked at again.
+LOOK_AGAIN = "UPDATE sessions SET size = -1 WHERE state = 'skipped' AND why IN ('repository opted out', 'repository not chosen')"
+
+
+def _choose(repos: list[str]) -> None:
+    """Watch these repositories and no others. An empty list means all."""
+    repos = sorted(set(repos))
+    names = {r.lower() for r in repos}
+    ignored = [r for r in paths.load_config().get("excluded_repos", []) if r.lower() not in names]
+    paths.save_config(only_repos=repos or None, excluded_repos=ignored)
+    with Store().tx() as db:
+        db.execute(LOOK_AGAIN)
+        if names:  # nothing waiting from the others may leave this machine any more
+            db.execute(f"DELETE FROM uploads WHERE session_id NOT IN (SELECT id FROM sessions WHERE lower(repo) IN ({', '.join('?' * len(names))}))",
+                       sorted(names))
+
+
+def cmd_only(args: argparse.Namespace) -> int:
+    if args.all and args.repos:
+        print("Give names, or --all, but not both.", file=sys.stderr)
+        return 2
+    if args.all or args.repos:
+        _choose(args.repos)
+    only = paths.load_config().get("only_repos", [])
+    print(f"Unpack looks only at {', '.join(only)}." if only else "Unpack looks at every repository you use Kiro in.")
+    return 0
+
+
+def _repo_name(value: str) -> str:
+    """owner/name, or `.` for the repository of the current folder."""
+    if value == ".":
+        _, ref = resolve_repo_for_workspace([os.getcwd()])
+        if ref is None:
+            raise argparse.ArgumentTypeError("this folder is not in a git repository")
+        return f"{ref['owner']}/{ref['name']}"
+    if not re.fullmatch(r"[^\s/]+(/[^\s/]+)+", value):
+        raise argparse.ArgumentTypeError("give a repository as owner/name, or `.` for the current folder")
+    return value
+
+
 def cmd_ignore(args: argparse.Namespace) -> int:
     repos = set(paths.load_config().get("excluded_repos", []))
     repos = repos - {args.repo} if args.undo else repos | {args.repo}
     paths.save_config(excluded_repos=sorted(repos))
     with Store().tx() as db:
         if args.undo:
-            db.execute("UPDATE sessions SET size = -1 WHERE state = 'skipped' AND why = 'repository opted out'")
+            db.execute(LOOK_AGAIN)
         else:  # nothing waiting from it may leave this machine any more
             db.execute("DELETE FROM uploads WHERE session_id IN (SELECT id FROM sessions WHERE lower(repo) = lower(?))", (args.repo,))
     print(f"{args.repo} is {'watched again' if args.undo else 'ignored'}.")
@@ -306,14 +359,20 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--server", help="address of the Unpack server")
         s.add_argument("--invite", help="invite code of a team")
         s.add_argument("--no-browser", action="store_true", help="only print the link")
+    s.add_argument("--only", action="append", type=_repo_name, metavar="OWNER/NAME", help="watch only this repository; can be given several times")
     _add("logout", cmd_logout, "Sign out on this machine")
     _add("start", cmd_start, "Start the background service")
     _add("stop", cmd_stop, "Stop and remove the background service")
     _add("ai", cmd_ai, "Turn AI review on or off, or set its daily limit").add_argument("value", help="on, off, or credits per day")
     s = _add("ignore", cmd_ignore, "Never analyse or send sessions of a repository")
-    s.add_argument("repo", help="owner/name")
+    s.add_argument("repo", type=_repo_name, help="owner/name")
     s.add_argument("--undo", action="store_true")
-    _add("sync", cmd_sync, "Analyse and send now").add_argument("--finish", action="store_true", help="treat open sessions as finished")
+    s = _add("only", cmd_only, "Watch only the repositories you name; without a name, show the choice")
+    s.add_argument("repos", nargs="*", type=_repo_name, metavar="owner/name")
+    s.add_argument("--all", action="store_true", help="watch every repository again")
+    s = _add("sync", cmd_sync, "Analyse and send now")
+    s.add_argument("--finish", action="store_true", help="treat open sessions as finished")
+    s.add_argument("--repo", type=_repo_name, metavar="OWNER/NAME", help="only this repository")
     _add("run", cmd_run, "The background loop; normally started by the service")
     s = _add("uninstall", cmd_uninstall, "Remove Unpack from this machine")
     s.add_argument("--keep-data", action="store_true", help="keep local results and settings")

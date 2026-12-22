@@ -2,6 +2,7 @@
 # Installs Unpack for this user, signs in, and starts it in the background.
 #   curl -fsSL @SERVER@/install.sh | sh
 #   curl -fsSL @SERVER@/install.sh | sh -s -- --invite CODE
+#   curl -fsSL @SERVER@/install.sh | sh -s -- --only OWNER/NAME     (watch only this repository; can be repeated)
 # Needs no administrator rights. Remove everything again with: unpack uninstall
 set -eu
 

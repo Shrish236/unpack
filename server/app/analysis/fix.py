@@ -175,17 +175,21 @@ async def latest_guidance(db: Any, repo_id: int) -> dict[str, dict[str, Any]]:
     return out
 
 
-async def suggest_fix(issue_id: int, force: bool = False) -> str:
-    """Returns what happened, for the log: created | unchanged | none | off | rejected."""
+async def suggest_fix(issue_id: int, force: bool = False, fresh: bool = False) -> str:
+    """Returns what happened, for the log: created | unchanged | none | off | rejected.
+
+    `fresh` writes a new suggestion even if the last one still fits. A worse answer never replaces a good one."""
     data = await _load(issue_id)
     if data is None or not data["findings"]:
         return "unchanged"
     issue, repo, files = data["issue"], data["repo"], data["files"]
     last = data["last"]
-    if last is not None and files.get(last.path, {}).get("content_hash") == last.base_hash:
-        if last.kind != "none":
+    fits = last is not None and files.get(last.path, {}).get("content_hash") == last.base_hash
+    keep = fits and last.kind != "none"
+    if fits:
+        if keep and not fresh:
             return "unchanged"  # the suggestion still fits the current file
-        if not force and issue.sessions < 2 * last.body.get("sessions", 0):
+        if not keep and not force and issue.sessions < 2 * last.body.get("sessions", 0):
             return "none"  # asked before, and little has changed since
     causes = Counter(f.cause or "not reviewed" for f, _ in data["findings"])
     rule_path = next((f.data["rule"]["path"] for f, _ in data["findings"] if isinstance(f.data.get("rule"), dict)), None)
@@ -193,6 +197,8 @@ async def suggest_fix(issue_id: int, force: bool = False) -> str:
     loaded = [f.data.get("loaded") for f, _ in data["findings"]]
     if rule_path in files and loaded.count("not_loaded") * 2 > len(loaded):
         # The agent never saw the rule, so its wording is not the problem. No AI is needed for this fix.
+        if keep and last.kind == "make_it_load":
+            return "unchanged"
         return await _save(issue, rule_path, files, "make_it_load", {"op": "always_load", "find": "", "text": "inclusion: always"},
                            "In most of these sessions there is no record that this file was given to the agent. This loads it every time.")
     if issue.type in NO_GUIDANCE_FIX or not files:
@@ -235,6 +241,8 @@ async def suggest_fix(issue_id: int, force: bool = False) -> str:
         except BadAnswer:
             note = "\n\nReply with only the JSON object."
             continue
+        if answer.get("kind") == "none" and keep:
+            return "unchanged"
         if answer.get("kind") == "none":
             await _save(issue, order[0], files, "none", nothing, str(answer.get("why") or "")[:500])
             return "none"
@@ -251,6 +259,8 @@ async def suggest_fix(issue_id: int, force: bool = False) -> str:
             kind = "edit_skill" if path.endswith("SKILL.md") else "edit_rule"
             return await _save(issue, path, files, kind, op, str(answer.get("why") or "")[:500])
         note = f"\n\nYour last answer was rejected: {bad}. Try once more, or answer with kind \"none\"."
+    if keep:
+        return "unchanged"
     await _save(issue, order[0], files, "none", nothing, "The AI wrote no suggestion that passed the checks.")
     return "rejected"
 
@@ -264,5 +274,5 @@ async def _save(issue: Issue, path: str, files: dict[str, Any], kind: str, op: d
 
 
 async def suggest_fix_job(payload: dict[str, Any]) -> None:
-    result = await suggest_fix(int(payload["issue_id"]), bool(payload.get("force")))
+    result = await suggest_fix(int(payload["issue_id"]), bool(payload.get("force")), bool(payload.get("fresh")))
     log.info("fix for issue %s: %s", payload["issue_id"], result)

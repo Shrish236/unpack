@@ -7,9 +7,12 @@ your server's website.
 | --- | --- |
 | `unpack status` | What it is doing, and what waits to be sent |
 | `unpack ai off`, `unpack ai 0.5` | Turn AI review off, or set its daily limit in Kiro credits |
+| `unpack only owner/name` | Look at this repository and no other (several names are fine). `--all` ends it; no name shows the choice |
 | `unpack ignore owner/name` | Never look at a repository |
-| `unpack sync` | Check and send now |
+| `unpack sync`, `unpack sync --repo owner/name` | Check and send now, everything or one repository |
 | `unpack login`, `logout`, `start`, `stop`, `uninstall` | As they say |
+
+In all of these, `.` stands for the repository of the current folder.
 
 A repository can decide for everyone with a file `.unpack.yml`: `capture: off` sends nothing, `capture: metadata` sends numbers and
 results without any text.

@@ -79,7 +79,7 @@ export interface IssueRow {
 }
 export interface RepoDetail {
   id: string; name: string; team: Ref & { personal: boolean }; role: string; last_30_days: Figures; weeks: (Figures & { week: string })[]; enough: boolean; needed: number;
-  figures_need: number; issues: IssueRow[];
+  figures_need: number; issues: IssueRow[]; analysing: boolean; ai: string | null;
   guidance: { sessions: number; unknown: number; files: { path: string; kind: string; available: number; loaded: number; broken: number; size?: number; rules?: number; checked?: number; unchecked?: string[] }[] };
   tools: { name: string; available: number; used: number; calls: number; failed: number }[];
 }
