@@ -12,6 +12,8 @@ from pydantic import BaseModel
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from unpack_core.kiro_transcript import extract_tier0_signals, parse_kiro_session, sanitize_for_pg
+
 from ..config import settings
 from ..db import get_db
 from ..deps import bearer, viewer
@@ -27,7 +29,6 @@ from ..models import (
     Turn,
     TurnFinding,
 )
-from ..pipeline.kiro_transcript import extract_tier0_signals, parse_kiro_session, sanitize_for_pg
 from ..pipeline.repo_synthesis import serialize_repo_insight, synthesize_repo_in_session
 from ..pipeline.session_collation import collate_session_in_session, serialize_session_insight
 from ..storage.transcripts import TranscriptStore

@@ -23,6 +23,8 @@ from pydantic import Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from unpack_core.kiro_transcript import sanitize_for_pg
+
 from ..config import settings
 from ..db import session_scope
 from ..llm.agent_config import MCPScope
@@ -37,7 +39,6 @@ from ..models import (
     Turn,
     TurnFinding,
 )
-from .kiro_transcript import sanitize_for_pg
 
 log = logging.getLogger("unpack.repo_synthesis")
 

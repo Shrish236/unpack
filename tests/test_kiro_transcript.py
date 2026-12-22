@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from server.app.pipeline.kiro_transcript import (
+from unpack_core.kiro_transcript import (
     extract_tier0_signals,
     parse_kiro_session,
     record_dedupe_key,

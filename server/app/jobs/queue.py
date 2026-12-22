@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
@@ -83,7 +83,7 @@ async def finish(job_id: int) -> None:
 
 async def defer(job_id: int, delay_seconds: float = 10.0, reason: str | None = None) -> None:
     """Return a waiting higher-tier job to the queue without counting the wait as a failed attempt."""
-    run_after = datetime.now(timezone.utc) + timedelta(seconds=max(1.0, float(delay_seconds)))
+    run_after = datetime.now(UTC) + timedelta(seconds=max(1.0, float(delay_seconds)))
     async with session_scope() as session:
         await session.execute(
             text(
@@ -98,7 +98,7 @@ async def defer(job_id: int, delay_seconds: float = 10.0, reason: str | None = N
 
 async def retry_later(job_id: int, attempts: int, error: str, delay_seconds: float | None = None) -> None:
     delay = delay_seconds if delay_seconds is not None else 5 * (2 ** attempts)
-    run_after = datetime.now(timezone.utc) + timedelta(seconds=delay)
+    run_after = datetime.now(UTC) + timedelta(seconds=delay)
     async with session_scope() as session:
         await session.execute(
             text(

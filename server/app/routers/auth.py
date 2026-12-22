@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 import jwt
@@ -46,9 +46,9 @@ async def login(next: str | None = None) -> Response:
     target = _safe_next(next)
     nonce = secrets.token_urlsafe(16)
     async with session_scope() as session:
-        session.add(OAuthState(nonce=nonce, expires_at=datetime.now(timezone.utc) + timedelta(minutes=10)))
+        session.add(OAuthState(nonce=nonce, expires_at=datetime.now(UTC) + timedelta(minutes=10)))
     state = jwt.encode(
-        {"nonce": nonce, "next": target, "exp": datetime.now(timezone.utc) + timedelta(minutes=10)},
+        {"nonce": nonce, "next": target, "exp": datetime.now(UTC) + timedelta(minutes=10)},
         settings.SESSION_SECRET,
         algorithm="HS256",
     )
@@ -81,7 +81,7 @@ async def callback(request: Request, code: str | None = None, state: str | None 
         return _login_failed()
     # Single use: consuming the row fails if the state was already used or has expired.
     consumed = await db.execute(delete(OAuthState).where(
-        OAuthState.nonce == claims["nonce"], OAuthState.expires_at > datetime.now(timezone.utc)))
+        OAuthState.nonce == claims["nonce"], OAuthState.expires_at > datetime.now(UTC)))
     if consumed.rowcount != 1:
         return _login_failed()
     target = _safe_next(claims.get("next"))
@@ -113,7 +113,7 @@ async def callback(request: Request, code: str | None = None, state: str | None 
     session_id = new_session_id()
     db.add(WebSession(id=session_id, user_id=user.id,
                       oauth_token_encrypted=encrypt_secret(access_token),
-                      expires_at=datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS)))
+                      expires_at=datetime.now(UTC) + timedelta(days=SESSION_DAYS)))
     await db.flush()
 
     response = RedirectResponse(target, status_code=302)

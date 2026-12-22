@@ -44,8 +44,8 @@ def load_config_data(config_path: Path | None = None) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("repos"), dict):
             return data
-    except Exception:
-        pass
+    except (OSError, ValueError):
+        return {"repos": {}}
     return {"repos": {}}
 
 

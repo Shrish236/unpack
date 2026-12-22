@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hmac
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import Depends, Request
 from sqlalchemy import select
@@ -53,7 +53,7 @@ async def viewer(request: Request, db: AsyncSession = Depends(get_db)) -> tuple[
     if not session_id:
         raise ApiError(401, "not_logged_in", "log in with GitHub")
     row = await db.get(WebSession, session_id)
-    if row is None or row.expires_at <= datetime.now(timezone.utc):
+    if row is None or row.expires_at <= datetime.now(UTC):
         if row is not None:
             await db.delete(row)
         raise ApiError(401, "not_logged_in", "log in with GitHub")
@@ -80,7 +80,7 @@ async def require_repo_access(db: AsyncSession, user: User, token: str, repo: Re
         return
     cached = await db.get(AccessCache, (user.id, repo.id))
     fresh = cached is not None and cached.checked_at is not None and (
-        datetime.now(timezone.utc) - cached.checked_at.astimezone(timezone.utc)
+        datetime.now(UTC) - cached.checked_at.astimezone(UTC)
     ) < timedelta(seconds=settings.ACCESS_CACHE_SECONDS)
     if fresh:
         if cached.allowed:
@@ -98,10 +98,10 @@ async def require_repo_access(db: AsyncSession, user: User, token: str, repo: Re
         raise ApiError(401, "not_logged_in", "GitHub login has expired")
     allowed = status == 200
     if cached is None:
-        db.add(AccessCache(user_id=user.id, repo_id=repo.id, allowed=allowed, checked_at=datetime.now(timezone.utc)))
+        db.add(AccessCache(user_id=user.id, repo_id=repo.id, allowed=allowed, checked_at=datetime.now(UTC)))
     else:
         cached.allowed = allowed
-        cached.checked_at = datetime.now(timezone.utc)
+        cached.checked_at = datetime.now(UTC)
     await db.commit()  # keep the cache entry even though the request may fail
     if not allowed:
         raise ApiError(403, "no_repo_access", "you don't have access to this repository")

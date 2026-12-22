@@ -15,13 +15,14 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from unpack_core.kiro_transcript import extract_tier0_signals, parse_kiro_session, sanitize_for_pg
+
 from ..config import settings
 from ..db import get_db
 from ..deps import bearer
 from ..errors import ApiError
 from ..jobs.queue import enqueue
 from ..models import AgentSession, Repo, Turn
-from ..pipeline.kiro_transcript import extract_tier0_signals, parse_kiro_session, sanitize_for_pg
 from ..security import hash_token
 from ..storage.transcripts import TranscriptStore
 

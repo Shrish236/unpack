@@ -18,11 +18,17 @@ from pydantic import Field, field_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from unpack_core.kiro_transcript import (
+    KiroParsedTurn,
+    KiroSessionMeta,
+    parse_kiro_session,
+    sanitize_for_pg,
+)
+
 from ..config import settings
 from ..db import session_scope
 from ..llm.client import LenientLLMModel, LLMClient, get_llm_client, run_structured_llm
 from ..models import AgentSession, Turn, TurnFinding
-from .kiro_transcript import KiroParsedTurn, KiroSessionMeta, parse_kiro_session, sanitize_for_pg
 
 log = logging.getLogger("unpack.turn_analysis")
 
@@ -414,7 +420,7 @@ def _hydrate_parsed_turn(turn: Turn, sess: AgentSession) -> KiroParsedTurn:
     data = turn.parsed or {}
     if not data:
         return KiroParsedTurn(turn_index=turn.turn_index, execution_id=turn.execution_id, prompt=turn.prompt)
-    from .kiro_transcript import KiroDenial, KiroSubagentRun, KiroToolCall
+    from unpack_core.kiro_transcript import KiroDenial, KiroSubagentRun, KiroToolCall
 
     return KiroParsedTurn(
         turn_index=int(data.get("turn_index", turn.turn_index)),

@@ -21,9 +21,10 @@ from typing import Any
 
 from cli import __version__
 from cli.config import DEFAULT_SERVER_URL, DEFAULT_TIMEOUT_S
-from cli.secrets import SecretScanner
 from cli.transport import IngestError, is_local_url
-from server.app.pipeline.kiro_transcript import extract_tier0_signals, parse_kiro_session
+from unpack_core.kiro_transcript import extract_tier0_signals, parse_kiro_session
+from unpack_core.secrets import SecretScanner
+from unpack_core.snapshot import capture_workspace_snapshot
 
 from .sessions import (
     KiroSessionDir,
@@ -35,7 +36,6 @@ from .sessions import (
     read_unpack_yml_mode,
     resolve_repo_for_workspace,
 )
-from .snapshot import capture_workspace_snapshot
 
 DEFAULT_POLL_SECONDS = 3.0
 

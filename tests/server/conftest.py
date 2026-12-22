@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # Settings are read at import time, so the test environment is set before any server module loads.
@@ -40,18 +40,18 @@ os.environ["ANALYSIS_PROCESSES"] = "0"
 # No waiting between LLM retries in tests.
 os.environ["LLM_RETRY_BACKOFF_S"] = "0"
 
-import httpx  # noqa: E402
-import pytest  # noqa: E402
-from cryptography.hazmat.primitives import serialization  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
-from sqlalchemy import text  # noqa: E402
+import httpx
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from sqlalchemy import text
 
-from server.app.config import settings  # noqa: E402
-from server.app.db import Base, get_engine, reset_engine  # noqa: E402
-from server.app.main import app  # noqa: E402
-from server.app.github.service import GitHubService  # noqa: E402
-from server.app import services  # noqa: E402
-from server.app.security import hash_token  # noqa: E402
+from server.app import services
+from server.app.config import settings
+from server.app.db import Base, get_engine, reset_engine
+from server.app.github.service import GitHubService
+from server.app.main import app
+from server.app.security import hash_token
 
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
@@ -181,7 +181,7 @@ class FakeGitHub:
         method, path = request.method, request.url.path
         self.calls.append((method, path))
         if method == "POST" and path.endswith("/access_tokens"):
-            expires = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            expires = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
             return httpx.Response(201, json={"token": "ghs_installation_token", "expires_at": expires})
         if method == "GET" and path == "/user":
             return httpx.Response(200, json={"id": 42, "login": "octo", "avatar_url": "https://a.test/x.png"})

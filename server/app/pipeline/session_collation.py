@@ -22,6 +22,8 @@ from pydantic import Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from unpack_core.kiro_transcript import sanitize_for_pg
+
 from ..config import settings
 from ..db import session_scope
 from ..jobs.queue import enqueue
@@ -29,7 +31,6 @@ from ..llm.agent_config import MCPScope
 from ..llm.client import LenientLLMModel, LLMClient, get_llm_client, run_structured_llm
 from ..llm.usage_ledger import record_llm_runs
 from ..models import AgentSession, Job, RepoInsight, SessionInsight, Turn, TurnFinding
-from .kiro_transcript import sanitize_for_pg
 
 log = logging.getLogger("unpack.session_collation")
 

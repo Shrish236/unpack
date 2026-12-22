@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from cli.git_info import GitError, get_repo_ref, get_repo_root
-from server.app.pipeline.kiro_transcript import KiroSessionMeta, slice_completed_turns
+from unpack_core.kiro_transcript import KiroSessionMeta, slice_completed_turns
 
 _UNPACK_YML_CAPTURE_RE = re.compile(r"^\s*capture\s*:\s*(off|metadata|full)\s*$", re.IGNORECASE)
 

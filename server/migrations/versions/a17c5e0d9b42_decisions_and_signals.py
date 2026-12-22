@@ -3,16 +3,16 @@
 Revision ID: a17c5e0d9b42
 Revises: 83dfe2664e14
 """
-from typing import Sequence, Union
+from collections.abc import Sequence
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "a17c5e0d9b42"
-down_revision: Union[str, None] = "83dfe2664e14"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = "83dfe2664e14"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 SOURCE_TABLES = ("team_prs", "gov_candidates", "gov_evidence", "gov_skill_rules")
 

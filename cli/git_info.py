@@ -23,8 +23,7 @@ def run_git_bytes(args: list[str], cwd: Path | None = None, check: bool = True) 
     proc = subprocess.run(
         ["git", *args],
         cwd=str(cwd) if cwd else None,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         check=False,
     )
     if check and proc.returncode != 0:
@@ -56,8 +55,7 @@ def get_hooks_dir(repo_root: Path) -> Path:
 def parse_remote_url(remote_url: str, fallback_name: str = "repo") -> tuple[str, str]:
     """Extract (owner, name) from SSH, HTTPS, or local git remote URLs."""
     cleaned = remote_url.strip().rstrip("/")
-    if cleaned.endswith(".git"):
-        cleaned = cleaned[:-4]
+    cleaned = cleaned.removesuffix(".git")
 
     # git@github.com:owner/name
     scp_match = re.match(r"^[^@]+@[^:]+:(.+)$", cleaned)
@@ -93,8 +91,7 @@ def detect_default_branch(repo_root: Path) -> str:
     proc = subprocess.run(
         ["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
         cwd=str(repo_root),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         check=False,
     )
@@ -119,8 +116,7 @@ def get_repo_ref(
     proc = subprocess.run(
         ["git", "remote", "get-url", "origin"],
         cwd=str(repo_root),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         check=False,
     )
@@ -146,8 +142,7 @@ def get_current_branch(repo_root: Path) -> str:
     proc = subprocess.run(
         ["git", "symbolic-ref", "--short", "HEAD"],
         cwd=str(repo_root),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         check=False,
     )
@@ -190,8 +185,7 @@ def resolve_base_sha(
                 proc = subprocess.run(
                     ["git", "merge-base", head_sha, base_ref],
                     cwd=str(repo_root),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    capture_output=True,
                     text=True,
                     check=False,
                 )
@@ -200,16 +194,14 @@ def resolve_base_sha(
                     if mb and mb != head_sha:
                         return mb
 
-    if remote_sha and remote_sha != ZERO_SHA and remote_sha != head_sha:
-        if _ref_exists(repo_root, remote_sha):
-            return remote_sha
+    if remote_sha and remote_sha not in (ZERO_SHA, head_sha) and _ref_exists(repo_root, remote_sha):
+        return remote_sha
 
     # Fallback: parent of head_sha (or empty tree for initial root commit)
     proc = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", f"{head_sha}^"],
         cwd=str(repo_root),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         check=False,
     )
@@ -248,7 +240,7 @@ def get_commits(repo_root: Path, base_sha: str, head_sha: str) -> list[dict[str,
 
 def _parse_iso_datetime(ts: str) -> datetime | None:
     try:
-        return datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
+        return datetime.fromisoformat(ts.strip())
     except ValueError:
         return None
 
@@ -267,8 +259,7 @@ def get_oldest_commit_parent_time(
         proc = subprocess.run(
             ["git", "show", "-s", "--format=%cI", rev],
             cwd=str(repo_root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             check=False,
         )
@@ -293,8 +284,7 @@ def _read_blob_bytes(repo_root: Path, sha: str, path: str) -> bytes | None:
     proc = subprocess.run(
         ["git", "show", f"{sha}:{path}"],
         cwd=str(repo_root),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         check=False,
     )
     if proc.returncode != 0:

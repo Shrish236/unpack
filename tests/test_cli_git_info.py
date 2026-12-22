@@ -36,8 +36,7 @@ def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
         ["git", *args],
         cwd=str(cwd),
         env=merged_env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         check=True,
     )

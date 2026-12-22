@@ -7,7 +7,6 @@ import subprocess
 from pathlib import Path
 
 from cli.kiro.install import install_watcher_service, uninstall_watcher_service
-from cli.kiro.snapshot import capture_workspace_snapshot
 from cli.kiro.watcher import (
     KiroWatcherConfig,
     ProcessLock,
@@ -16,6 +15,7 @@ from cli.kiro.watcher import (
 )
 from cli.main import build_parser
 from cli.transport import IngestError
+from unpack_core.snapshot import capture_workspace_snapshot
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "kiro" / "sess_demo_001"
 

@@ -7,7 +7,7 @@ name = "unpack"
 version = "0.2.0"
 description = "Session observability and continuous improvement for AI coding agents"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 authors = [
     { name = "Shrish" }
 ]
@@ -27,8 +27,9 @@ dependencies = [
     "pyjwt[crypto]>=2.9.0",
     "python-multipart>=0.0.9",
 
-    # CLI dependencies
-    "click>=8.1.7",
+    # CLI and shared core dependencies (keep in step with packaging/cli/pyproject.toml)
+    "atif[pydantic]==2.0.0",
+    "keyring>=25.0.0",
 ]
 
 [project.optional-dependencies]
@@ -45,7 +46,7 @@ dev = [
 unpack = "cli.main:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["server", "cli"]
+packages = ["server", "cli", "unpack_core"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -54,6 +55,10 @@ asyncio_mode = "auto"
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 # fixtures are analysis input (deliberately unusual code), not project code
 exclude = ["tests/fixtures"]
+
+[tool.ruff.lint]
+# B008: FastAPI's Depends() belongs in argument defaults. BLE001: outer loops must survive any error.
+ignore = ["B008", "BLE001"]

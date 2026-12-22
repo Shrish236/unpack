@@ -51,6 +51,7 @@ def _read_markdown_item(path: Path, rel_path: str, scope: str, *, kind: str = "s
         "description": meta.get("description", ""),
         "name": meta.get("name") or path.parent.name if path.name.upper() == "SKILL.MD" else path.stem,
         "text": body[:MAX_FILE_BYTES],
+        "first_line": raw[: len(raw) - len(body)].count("\n") + 1,  # where `text` starts in the file
     }
 
 

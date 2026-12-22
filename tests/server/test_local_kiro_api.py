@@ -189,6 +189,7 @@ async def test_local_kiro_end_to_end_watcher_ingest_analyze_read_and_status(clie
             )
 
     from sqlalchemy import select
+
     from server.app.models import AgentSession
 
     llm = _Full3TierFake()

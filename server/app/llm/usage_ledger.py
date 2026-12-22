@@ -9,9 +9,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from unpack_core.kiro_transcript import sanitize_pg_text
+
 from ..config import settings
 from ..models import AnalysisLLMRun
-from ..pipeline.kiro_transcript import sanitize_pg_text
 from .client import LLMCallRecord
 
 # Approximate USD per 1M tokens for direct API backends (fallback when provider doesn't return USD directly).

@@ -1,14 +1,17 @@
-"""Tests for cli.secrets."""
+"""Tests for unpack_core.secrets."""
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from cli.secrets import SecretScanner
+import pytest
+
+from unpack_core.secrets import SecretScanner
 
 
 class TestSecretScanner(unittest.TestCase):
@@ -34,21 +37,7 @@ class TestSecretScanner(unittest.TestCase):
         conn = "postgresql://admin:Sup3rS3cret!@db.example.com:5432/prod"
         assign = 'password = "my_plaintext_pw_123"'
 
-        sample = "\n".join(
-            [
-                pem,
-                gh_tok,
-                google_key,
-                aws_key,
-                anth_key,
-                openai_key,
-                slack_tok,
-                stripe_key,
-                jwt_tok,
-                conn,
-                assign,
-            ]
-        )
+        sample = f"{pem}\n{gh_tok}\n{google_key}\n{aws_key}\n{anth_key}\n{openai_key}\n{slack_tok}\n{stripe_key}\n{jwt_tok}\n{conn}\n{assign}"
 
         scanner = SecretScanner(repo_dir=None, include_process_env=False)
         redacted, counts = scanner.redact(sample)
@@ -144,3 +133,65 @@ class TestSecretScanner(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _scan(text: str) -> str:
+    return SecretScanner(repo_dir=None, include_process_env=False).redact(text)[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DB_PASSWORD={s}",
+        "export MYSQL_PWD={s}",
+        'config = {{"password": "{s}"}}',
+        "{{'client-secret': '{s}'}}",
+        '{{\\"password\\": \\"{s}\\"}}',
+        '{{\\\\\\"apiKey\\\\\\": \\\\\\"{s}\\\\\\"}}',
+        "Authorization: Bearer {s}",
+        "curl -H 'authorization: Basic {s}' https://x.test",
+        "curl -u admin:{s} https://x.test",
+        "git clone https://bot:{s}@github.com/acme/app.git",
+        "redis://:{s}@cache:6379/0",
+        "mysql --password={s} -h db",
+        "deploy --api-key {s}",
+        "aws_secret_access_key = {s}",
+        "password: {s}",
+        "Bearer {s}{s}",
+    ],
+)
+def test_named_secrets_are_removed(text: str) -> None:
+    secret = "Hunter2correctH0rse"
+    assert secret not in _scan(text.format(s=secret))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "max_tokens: 4096",
+        "def login(user: str, password: str) -> bool:",
+        "token = get_token(request)",
+        "self.password = password",
+        "secret = os.environ['X']",
+        "password=$DB_PASSWORD",
+        "commit 3801e20c1d2e3f405162738495a6b7c8d9e0f1a2",
+        "src/auth/token_store.py:14: token = settings.token",
+        "git@github.com:acme/app.git",
+        "https://github.com/acme/app/pull/3",
+        "the password must be at least 8 characters",
+    ],
+)
+def test_normal_code_is_left_alone(text: str) -> None:
+    assert _scan(text) == text
+
+
+def test_json_lines_stay_valid_and_clean() -> None:
+    inner = json.dumps({"env": 'PASSWORD="ab\\"cd1234"', "token": "s3cretvalue"})
+    line = json.dumps({"payload": {"arguments": inner, "content": 'pw: "x"\nDB_PASSWORD=zzTop99!'}})
+    scanner = SecretScanner(repo_dir=None, include_process_env=False)
+    out, counts = scanner.redact_json_line(line)
+    assert out is not None
+    text = json.dumps(json.loads(out))
+    assert "s3cretvalue" not in text and "zzTop99" not in text and "cd1234" not in text
+    assert sum(counts.values()) >= 3
+    assert scanner.redact_json_line('{"half": ')[0] is None

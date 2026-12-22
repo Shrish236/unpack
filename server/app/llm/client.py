@@ -364,7 +364,7 @@ def _wrap_backend_error(exc: Exception) -> LLMBackendError:
 # Quotas are per model (the free tier allows 20 requests a day for each one), so a model whose quota is gone is skipped
 # for as long as the API said, and the next model is tried. model -> time.monotonic() until which it is skipped.
 _cooldown: dict[str, float] = {}
-_RETRY_IN = re.compile(r"retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?", re.I)
+_RETRY_IN = re.compile(r"retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?", re.IGNORECASE)
 
 
 def quota_cooldown_s(message: str) -> float:
@@ -373,7 +373,7 @@ def quota_cooldown_s(message: str) -> float:
     if m and any(m.groups()):
         h, mi, s = (float(g) if g else 0.0 for g in m.groups())
         return max(5.0, min(h * 3600 + mi * 60 + s, 24 * 3600))
-    return 3600.0 if re.search(r"per day|daily", message, re.I) else 60.0
+    return 3600.0 if re.search(r"per day|daily", message, re.IGNORECASE) else 60.0
 
 
 def short_failure(message: str) -> str:
