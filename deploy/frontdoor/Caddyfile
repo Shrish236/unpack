@@ -3,6 +3,12 @@
 {
 	auto_https off
 	admin off
+	servers {
+		# Cloud Run adds the visitor's address at the end of X-Forwarded-For. Reading from the right means that
+		# an address the visitor made up is ignored.
+		trusted_proxies static private_ranges 169.254.0.0/16
+		trusted_proxies_strict
+	}
 }
 
 :{$PORT:8080} {
@@ -10,6 +16,7 @@
 		max_size 30MB
 	}
 	reverse_proxy {$UPSTREAM} {
+		header_up X-Forwarded-For {client_ip}  # limits on sign-in tries count per visitor
 		transport http {
 			dial_timeout 10s
 			response_header_timeout 120s
