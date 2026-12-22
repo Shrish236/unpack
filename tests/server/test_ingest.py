@@ -13,6 +13,7 @@ from server.app.config import settings
 from server.app.db import session_scope
 from server.app.deps import now
 from server.app.models import Session, SessionFinding
+from tests.kiro_log import SNAPSHOT, Log
 
 from .conftest import make_team
 from .payload import clean, rule_break, send, upload
@@ -174,6 +175,50 @@ async def test_checks_can_run_again_on_the_server(ana) -> None:
     row = (await ana.web.get("/api/sessions")).json()["sessions"][0]
     detail = (await ana.web.get(f"/api/sessions/{row['id']}")).json()
     assert [f["type"] for f in detail["findings"]] == [f["type"] for f in lost]
+
+
+async def test_a_better_check_reaches_old_sessions_by_itself(ana, monkeypatch) -> None:
+    from sqlalchemy import text
+
+    from server.app.db import session_scope
+    from server.app.jobs.handlers import dispatch
+    from unpack_core import checks
+
+    async def _waiting() -> int:
+        async with session_scope() as db:
+            return (await db.execute(text("SELECT count(*) FROM jobs WHERE type = 'recheck' AND status = 'queued'"))).scalar_one()
+
+    await send(await ana.laptop(), upload(rule_break()))
+    await dispatch("retention", {})
+    assert await _waiting() == 0
+    version, fn = checks.CHECKS["mcp_failing"]
+    monkeypatch.setitem(checks.CHECKS, "mcp_failing", (version + 1, fn))
+    await dispatch("retention", {})
+    assert await _waiting() == 1
+    await dispatch("recheck", {"session_id": 1})
+    async with session_scope() as db:
+        await db.execute(text("DELETE FROM jobs"))
+    await dispatch("retention", {})
+    assert await _waiting() == 0
+
+
+async def test_session_page_shows_skills_tools_and_where_it_began(ana) -> None:
+    log = Log().user("Fix the stock").steering()
+    for out, ok in (("error: timeout", False), ("3", True)):
+        log.tool("tool_call", {"tool_id": "tool::stock::get"}, out, ok)
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    snap = SNAPSHOT | {"mcp_servers": [{"name": "stock"}, {"name": "mail"}]}
+    body = upload(log.say("Done.").end(), snapshot=snap, git={"commit": sha, "branch": "fix/stock"})
+    assert (await send(await ana.laptop(), body)).status_code == 200
+    row = (await ana.web.get("/api/sessions")).json()["sessions"][0]
+    d = (await ana.web.get(f"/api/sessions/{row['id']}")).json()
+    assert d["tools"] == [{"name": "mail", "calls": 0, "failed": 0}, {"name": "stock", "calls": 2, "failed": 1}]
+    assert d["timeline"]["start"] == {"branch": "fix/stock", "commit": sha}
+    assert [s["state"] for s in d["timeline"]["skills"]] == ["not_loaded"]
+    repo = (await ana.web.get(f"/api/repos/{row['repo']['id']}")).json()
+    assert repo["tools"][0] == {"name": "stock", "available": 1, "used": 1, "calls": 2, "failed": 1}
+    file = next(f for f in repo["guidance"]["files"] if f["path"].endswith("rules.md"))
+    assert file["size"] > 50 and file["rules"] == file["checked"] + len(file["unchecked"]) and "Keep functions short and clear." in file["unchecked"]
 
 
 async def test_marked_wrong_survives_and_stops_counting(ana) -> None:

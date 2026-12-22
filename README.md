@@ -12,7 +12,7 @@ Works with [Kiro](https://kiro.dev) today. Other agents need only a converter to
 2. **Lets a small AI review the results**, through your own Kiro sign-in and inside a daily credit limit. It judges whether a problem had a
    good reason, and finds claims that are not true ("all tests pass") and work that drifted from the request. Code checks its answers.
 3. **Finds what keeps coming back** across the sessions of a repository, on the server.
-4. **Suggests one small change** to your steering or skill files. You edit it and open a pull request; Unpack never merges.
+4. **Suggests one small change** to your steering or skill files. You can edit it and open a pull request from the website; Unpack never merges.
 5. **Compares sessions before and after** the change, and says so when there is not enough data.
 
 What was measured and what an AI judged is always marked. What is not known is shown as unknown, never as zero.
@@ -49,6 +49,13 @@ make dev-worker
 
 Then open http://localhost:8000 and paste the command it shows into a terminal.
 
+**Fixes need no API key.** For each one, the worker starts a new Kiro session (or Claude Code, if there is no Kiro) with your own sign-in: no
+tools, no files, deleted afterwards. So start the worker as yourself, as above, not in Docker. `LOCAL_AI` in `.env` chooses the agent.
+
+**Pull requests:** press *Connect GitHub* in the settings or on a suggested fix. GitHub then asks you to create a small app (everything is
+filled in), to choose repositories, and to sign in. The app belongs to you, can only add branches and pull requests, and its key stays encrypted
+in your database. After a merge, the page shows it within a minute.
+
 > The migration to version 0.4 deletes the tables of the earlier, server-side analysis.
 
 ## The parts
@@ -62,10 +69,20 @@ Then open http://localhost:8000 and paste the command it shows into a terminal.
 | `packaging/` | Install script and signed releases |
 | `deploy/` | [Running it on a server](deploy/README.md) |
 
-## Tests
+## Tests and scores
 
 ```bash
 make test lint
 ```
 
 The tests need Postgres. Real sessions are private and never belong in this repository; examples in tests are made up.
+
+To judge how often the checks are right, make a review page from labelled sessions, press Right or Wrong in the browser, and score the answers:
+
+```bash
+python scripts/score.py /private/folder --page review.html
+```
+
+```bash
+python scripts/score.py /private/folder --answers unpack-answers.json
+```

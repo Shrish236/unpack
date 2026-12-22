@@ -11,6 +11,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..analysis import llm
 from ..config import settings
 from ..db import get_db
 from ..deps import (
@@ -175,7 +176,7 @@ async def look(code: str, user: User = Depends(signed_in), db: AsyncSession = De
         "code": row.user_code, "device_name": row.device_name, "os": row.os,
         "invited_to": {"id": team.public_id, "name": team.name} if team else None,
         "teams": [{"id": t.public_id, "name": t.name} for t in teams],
-        "server_ai": f"{settings.LLM_PROVIDER} ({settings.LLM_MODEL})" if settings.LLM_API_KEY else None,
+        "server_ai": llm.who(),
     }
 
 

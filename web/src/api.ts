@@ -5,7 +5,7 @@ export class ApiError extends Error {
     public status: number,
     public code: string,
     message: string,
-    public details?: { install?: string | null },
+    public details?: { link?: string; label?: string },
   ) {
     super(message);
   }
@@ -63,7 +63,9 @@ export interface SessionDetail extends SessionRow {
   summary: { outcome_reason: string; goal: string; summary: string; main_cause: string; written_by: "code" | "ai"; duration_ms: number | null;
     files_changed: string[]; context_peak_pct: number | null; check_ideas: string[] };
   guidance: { path: string; kind: string; scope: string; loaded: boolean }[] | null;
-  timeline: { events: Event[]; turns: { turn: number; credits: number | null; duration_ms: number | null; context_pct: number | null; copied?: boolean }[] } | null;
+  tools: { name: string; calls: number; failed: number }[];
+  timeline: { events: Event[]; skills: { name: string; state: "not_loaded" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];
+    start: { branch: string | null; commit: string | null }; turns: { turn: number; credits: number | null; duration_ms: number | null; context_pct: number | null; copied?: boolean }[] } | null;
 }
 export interface RepoRow { id: string; name: string; team: Ref & { personal: boolean }; sessions_30d: number; last_session: string | null; issues: number }
 export interface Figures {
@@ -78,7 +80,8 @@ export interface IssueRow {
 export interface RepoDetail {
   id: string; name: string; team: Ref & { personal: boolean }; role: string; last_30_days: Figures; weeks: (Figures & { week: string })[]; enough: boolean; needed: number;
   figures_need: number; issues: IssueRow[];
-  guidance: { sessions: number; unknown: number; files: { path: string; kind: string; available: number; loaded: number; broken: number }[] };
+  guidance: { sessions: number; unknown: number; files: { path: string; kind: string; available: number; loaded: number; broken: number; size?: number; rules?: number; checked?: number; unchecked?: string[] }[] };
+  tools: { name: string; available: number; used: number; calls: number; failed: number }[];
 }
 export interface Side {
   sessions: number; with_problem: number; completed: number; credits_per_completed: number | null; turns: number | null; corrections: number | null; failed_calls: number | null;
@@ -89,10 +92,14 @@ export interface Effect {
 }
 export interface Fix { id: string; kind: string; path: string; why: string; text: string; find: string; editable: boolean; diff: string | null; outdated: boolean }
 export interface IssueDetail extends IssueRow {
-  repo: Ref; causes: { cause: string; sessions: number }[]; fix: Fix | null; ai: boolean; github_app: boolean;
+  repo: Ref; causes: { cause: string; sessions: number }[]; fix: Fix | null; ai: string | null; github_app: boolean; on_github: boolean; can_connect: boolean;
   evidence: { at: string; title: string; detail: string; review: string; confidence: string; session: string | null; yours: boolean;
     credits: number | null; basis: string; model: string }[];
   pulls: (Pull & { effect: Effect | null })[];
+}
+export interface GitHubStatus {
+  app: { name: string; url: string | null } | null; can_create: boolean; can_forget: boolean; account: string | null; problem: string;
+  repos: { name: string; installed: boolean | null }[];
 }
 export interface Team {
   id: string; name: string; personal: boolean; role: "admin" | "member"; install: string;

@@ -8,11 +8,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from unpack_core.checks import run_checks
+from unpack_core.checks import check_versions, run_checks
+from unpack_core.checks.skills import mcp_use
 from unpack_core.kiro_transcript import sanitize_for_pg
 from unpack_core.schema import (
     FINDING_FORMAT,
@@ -150,11 +151,27 @@ def _figures(up: Upload) -> dict[str, Any]:
             return None
         return t if t.tzinfo else t.replace(tzinfo=UTC)
 
+    try:
+        tools = tools_used(up.session)
+    except (KeyError, TypeError, AttributeError):
+        tools = None
     started = min(_time(head.get("start_time")) or datetime.now(UTC), datetime.now(UTC) + timedelta(minutes=5))
     return {
         "title": head.get("title"), "model": str(((head.get("agent") or {}).get("model") or {}).get("name") or "unknown")[:200],
-        "started_at": started, "ended_at": _time(head.get("end_time")) or _time(last),
+        "started_at": started, "ended_at": _time(head.get("end_time")) or _time(last), "tools": tools,
     }
+
+
+def tools_used(atif_text: str) -> dict[str, dict[str, int]]:
+    """Connected tools (MCP) the session had, and how their calls went."""
+    out: dict[str, dict[str, int]] = {}
+    for line in atif_text.splitlines()[:2]:
+        r = json.loads(line)
+        if r["type"] == "trajectory":
+            out = {str(m.get("name"))[:200]: {"calls": 0, "failed": 0} for m in (r["trajectory"].get("agent") or {}).get("mcp_servers") or []}
+    for name, row in mcp_use(build_timeline(atif_text)).items():
+        out[name[:200]] = {"calls": row["calls"], "failed": row["failed"]}
+    return out
 
 
 def guidance_used(up: Upload) -> dict[str, Any] | None:
@@ -311,5 +328,18 @@ async def recheck(db: AsyncSession, row: Session) -> bool:
     have = {f.key for f in merged}
     merged += [f for k, f in old.items() if k not in have and (f.confidence == "ai_review" or f.type == "impossible_suggestion")]
     await save_findings(db, row, merged)
+    row.versions = {**(row.versions or {}), "checks": check_versions()}
+    row.tools = tools_used(data["session"])
     await queue_grouping(db, row.repo_id)
     return True
+
+
+async def queue_rechecks(db: AsyncSession, limit: int = 300) -> int:
+    """Stored sessions that were checked by an older version of a check, or before tools were counted, are checked again."""
+    seen = Session.versions["checks"]
+    older = or_(Session.tools.is_(None), *(func.coalesce(seen[name].as_integer(), 0) < version for name, version in check_versions().items()))
+    ids = (await db.execute(select(Session.id).where(
+        Session.blob.is_not(None), Session.capture_mode == "full", Session.finished.is_(True), older).order_by(Session.id.desc()).limit(limit))).scalars().all()
+    for i in ids:
+        await enqueue(db, "recheck", {"session_id": i}, dedupe_key=f"recheck:{i}", max_attempts=2)
+    return len(ids)

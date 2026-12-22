@@ -11,9 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from unpack_core.rules import split_rules
 from unpack_core.schema import Finding
 
 from ..analysis import fix as fixes
+from ..analysis import llm
 from ..analysis.compare import DONE, effect
 from ..analysis.ingest import counts
 from ..config import settings
@@ -23,6 +25,7 @@ from ..errors import ApiError
 from ..github import pulls
 from ..jobs.queue import enqueue
 from ..models import Fix, Issue, Member, PullRequest, Repo, Session, SessionFinding, Team, User
+from ..services import github_app
 
 router = APIRouter()
 MIN_FOR_FIGURES = 5
@@ -90,11 +93,24 @@ async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depe
         "enough": len(rows) >= settings.ISSUE_MIN_SESSIONS, "needed": settings.ISSUE_MIN_SESSIONS, "figures_need": MIN_FOR_FIGURES,
         "issues": [{**_issue(i), "recent": recent.get(i.group_key, 0), "has_fix": i.id in has_fix,
                     "pull": _pull(prs[i.id]) if i.id in prs else None} for i in issues],
-        "guidance": await _guidance_health(db, rows),
+        "guidance": await _guidance_health(db, repo.id, rows), "tools": _tools(rows),
     }
 
 
-async def _guidance_health(db: AsyncSession, rows: list[Session]) -> dict[str, Any]:
+def _tools(rows: list[Session]) -> list[dict[str, Any]]:
+    """Connected tools (MCP) over all sessions: how often each was there, used and failing."""
+    out: dict[str, dict[str, Any]] = {}
+    for s in rows:
+        for name, t in (s.tools or {}).items():
+            row = out.setdefault(name, {"name": name, "available": 0, "used": 0, "calls": 0, "failed": 0})
+            row["available"] += 1
+            row["used"] += t["calls"] > 0
+            row["calls"] += t["calls"]
+            row["failed"] += t["failed"]
+    return sorted(out.values(), key=lambda t: (-t["failed"], -t["calls"], t["name"]))
+
+
+async def _guidance_health(db: AsyncSession, repo_id: int, rows: list[Session]) -> dict[str, Any]:
     known = [s for s in rows if s.guidance is not None]
     files: dict[str, dict[str, Any]] = {}
     for s in known:
@@ -111,6 +127,13 @@ async def _guidance_health(db: AsyncSession, rows: list[Session]) -> dict[str, A
         path = (f.data.get("rule") or {}).get("path")
         if not wrong and counts(f) and path in files:
             files[path]["broken"] += 1
+    for path, body in (await fixes.latest_guidance(db, repo_id)).items():
+        if path in files:
+            rules = split_rules(body)
+            files[path] |= {
+                "size": len(body["text"]), "rules": len(rules), "checked": sum(r.checkable for r in rules),
+                "unchecked": [r.text[:300] for r in rules if not r.checkable][:50],
+            }
     return {"sessions": len(known), "unknown": len(rows) - len(known), "files": sorted(files.values(), key=lambda f: (-f["broken"], f["path"]))}
 
 
@@ -150,7 +173,8 @@ async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = 
     return {
         **_issue(i), "repo": {"id": access.repo.public_id, "name": f"{access.repo.owner}/{access.repo.name}"}, "evidence": list(seen.values())[:50],
         "causes": sorted(({"cause": c, "sessions": len(v)} for c, v in causes.items()), key=lambda x: -x["sessions"]),
-        "fix": _fix(fix, files) if fix else None, "ai": bool(settings.LLM_API_KEY), "github_app": bool(settings.GITHUB_APP_ID),
+        "fix": _fix(fix, files) if fix else None, "ai": llm.who(), "github_app": (await github_app(db)).can_open_pulls,
+        "on_github": pulls.on_github(access.repo), "can_connect": settings.is_local,
         "pulls": [{**_pull(p), "effect": await effect(db, p) if p.state == "merged" else None} for p in pulls_],
     }
 
@@ -189,8 +213,8 @@ async def set_status(body: Status, access: IssueAccess = Depends(issue_member), 
 @router.post("/api/issues/{issue_id}/fix")
 async def new_fix(access: IssueAccess = Depends(issue_member), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
     """Ask for a suggestion, or for a fresh one when the file has changed."""
-    if not settings.LLM_API_KEY:
-        raise ApiError(409, "ai_off", "this server has no AI for writing fixes")
+    if llm.who() is None:
+        raise ApiError(409, "ai_off", "there is no AI for writing fixes: neither an API key nor Kiro or Claude Code on this computer")
     await enqueue(db, "suggest_fix", {"issue_id": access.issue.id, "force": True}, dedupe_key=f"fix:{access.issue.id}", max_attempts=2)
     return {"ok": True}
 

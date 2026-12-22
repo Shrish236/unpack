@@ -18,6 +18,7 @@ from typing import Any
 
 from . import __version__, api, auth, paths, service, updater, uploader
 from .kiro.ai import DAILY_CREDITS, kiro_binary
+from .power import on_battery
 from .runner import Runner
 from .store import Store
 
@@ -204,6 +205,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             print(f"               {backlog} sessions wait for AI ({store.note('ai_problem') or 'soon'})")
     else:
         print("  AI review    off")
+    if on_battery():
+        print("  On battery   old sessions are imported once the machine has power")
     for d in dead[:5]:
         print(f"  Not accepted {d['session_id'][:20]}: {d['error'][:100]}")
     return 0
@@ -233,6 +236,15 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
+    unsent = Store().rows("SELECT count(*) AS n FROM uploads WHERE dead = 0")[0]["n"]
+    if unsent and not args.keep_data and not args.yes:
+        print(f"{unsent} sessions were analysed but not sent yet. Their results would be lost.")
+        if not sys.stdin.isatty():
+            print("Run `unpack sync` to send them, or `unpack uninstall --yes` to remove them.", file=sys.stderr)
+            return 1
+        if input("Remove Unpack anyway? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing was removed. Run `unpack sync` to send them.")
+            return 1
     service.remove()
     auth.logout(paths.server_url())
     if not args.keep_data:
@@ -305,6 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add("run", cmd_run, "The background loop; normally started by the service")
     s = _add("uninstall", cmd_uninstall, "Remove Unpack from this machine")
     s.add_argument("--keep-data", action="store_true", help="keep local results and settings")
+    s.add_argument("--yes", action="store_true", help="don't ask, even if some results were not sent")
     return p
 
 

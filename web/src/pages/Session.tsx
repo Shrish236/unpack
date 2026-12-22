@@ -50,6 +50,7 @@ function reveal(step: number) {
 const WHAT: Record<string, string> = {
   user: "Person", say: "Agent", thinking: "Thinking", shell: "Command", read: "Read", edit: "Edit", search: "Search", tool: "Tool", skill: "Skill", note: "Note",
 };
+const SKILL = { not_loaded: "not loaded", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
 const NOTE: Record<string, string> = { guidance_loaded: "Guidance loaded", prompt: "", compaction: "The conversation was shortened to save space", rollback: "The person went back to an earlier point", steer: "Said while the agent worked" };
 
 const Row = memo(function Row({ e, bad }: { e: Event; bad: boolean }) {
@@ -117,6 +118,7 @@ export function Session({ id }: { id: string }) {
           <>
             <Head title={d.title} crumbs={<><Link href="/">My sessions</Link><b>/</b><Link href={`/repos/${d.repo.id}`}>{d.repo.name}</Link></>}>
               {when(d.started_at)} · {d.agent} · {d.model || "unknown model"}
+              {d.timeline?.start.commit && <> · began at commit <code>{d.timeline.start.commit.slice(0, 8)}</code>{d.timeline.start.branch && <> on <code>{d.timeline.start.branch}</code></>}</>}
             </Head>
             <Panel title="Summary" aside={<OutcomeChip o={d.outcome} />}>
               {d.summary.goal && <p><b>Goal:</b> {d.summary.goal}</p>}
@@ -142,6 +144,15 @@ export function Session({ id }: { id: string }) {
               <Panel title="Guidance the agent had">
                 {d.guidance === null ? <p className="quiet">Unknown for this session.</p> : d.guidance.length === 0 ? <p className="quiet">None.</p> :
                   <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> <span className="quiet">{g.loaded ? "loaded" : "not loaded"}</span></li>)}</ul>}
+              </Panel>
+              <Panel title="Skills">
+                {!d.timeline ? <p className="quiet">Unknown for this session.</p> : d.timeline.skills.length === 0 ? <p className="quiet">None were available.</p> :
+                  <ul className="files">{d.timeline.skills.map((s) => <li key={s.name}><code>{s.name}</code> <span className="quiet">{SKILL[s.state]}</span>{s.step !== null && <> <a href={`#step-${s.step}`}>Event {s.step}</a></>}
+                    {s.missing.length > 0 && <div className="quiet small">Not done: {s.missing.join("; ")}</div>}</li>)}</ul>}
+              </Panel>
+              <Panel title="Connected tools (MCP)">
+                {d.tools.length === 0 ? <p className="quiet">None.</p> :
+                  <ul className="files">{d.tools.map((t) => <li key={t.name}><code>{t.name}</code> <span className="quiet">{t.calls ? plural(t.calls, "call") : "available, not used"}</span>{t.failed > 0 && <> <span className="chip bad">{t.failed} failed</span></>}</li>)}</ul>}
               </Panel>
             </div>
             <Timeline d={d} />

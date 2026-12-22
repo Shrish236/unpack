@@ -14,4 +14,6 @@ your server's website.
 A repository can decide for everyone with a file `.unpack.yml`: `capture: off` sends nothing, `capture: metadata` sends numbers and
 results without any text.
 
+On battery, sessions from before the installation wait until the machine has power. `unpack uninstall` asks first if some results were not sent yet.
+
 Results wait on this machine while the server can't be reached. Passwords and keys are removed before anything is stored or sent.

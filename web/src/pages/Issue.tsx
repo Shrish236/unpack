@@ -51,13 +51,14 @@ function FixView({ d, fix }: { d: IssueDetail; fix: Fix }) {
       {!fix.outdated && fix.editable && !open && (text === null ? <button className="link" onClick={() => setText(fix.text)}>Change the wording</button> :
         <label className="wide">New text<textarea rows={5} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} /></label>)}
       <div className="row">
-        {!fix.outdated && !open && d.github_app && <button className="btn primary" disabled={pull.isPending || text?.trim() === ""} onClick={() => pull.mutate()}>{pull.isPending ? "Opening…" : "Open a pull request"}</button>}
+        {!fix.outdated && !open && !d.github_app && d.on_github && d.can_connect && <a className="btn primary" href={`/setup?next=${encodeURIComponent(`/issues/${d.id}`)}`}>Connect GitHub to open a pull request</a>}
+        {!fix.outdated && !open && d.github_app && d.on_github && <button className="btn primary" disabled={pull.isPending || text?.trim() === ""} onClick={() => pull.mutate()}>{pull.isPending ? "Opening…" : "Open a pull request"}</button>}
         {(fix.outdated || err?.code === "file_changed") && d.ai && <button className="btn" disabled={again.isPending} onClick={() => again.mutate()}>Get a new suggestion</button>}
-        <span className="quiet">AI wrote this. {d.github_app ? "You review and merge it on GitHub; Unpack never merges." : "This server can't open pull requests, so copy the text into the file."}</span>
+        <span className="quiet">AI wrote this. {!d.on_github ? "This repository is not on GitHub, so copy the text into the file." : d.github_app ? "You review and merge it on GitHub; Unpack never merges." : d.can_connect ? "Or copy the text into the file yourself." : "This server can't open pull requests, so copy the text into the file."}</span>
       </div>
-      {!d.github_app && !fix.outdated && <Copy text={text ?? fix.text} />}
+      {!(d.github_app && d.on_github) && !fix.outdated && <Copy text={text ?? fix.text} />}
       <Problem error={pull.error ?? again.error} />
-      {err?.details?.install && <p><a className="btn sm" href={err.details.install}>Install the GitHub App</a></p>}
+      {err?.details?.link && <p><a className="btn sm primary" href={err.details.link}>{err.details.label}</a></p>}
       {again.isSuccess && fix.outdated && <p className="quiet" role="status">Asked. This takes about a minute.</p>}
     </>
   );
@@ -90,7 +91,7 @@ export function Issue({ id }: { id: string }) {
             ))}
             <Panel title="Suggested fix">
               {d.fix ? <FixView key={d.fix.id} d={d} fix={d.fix} /> : <div className="row">
-                <p className="quiet">{ask.isSuccess ? "Asked. This takes about a minute." : d.ai ? "There is no suggestion yet." : "This server has no AI, so it writes no suggestions."}</p>
+                <p className="quiet">{ask.isSuccess ? "Asked. This takes about a minute." : d.ai ? "There is no suggestion yet." : d.can_connect ? "To write a fix, Unpack asks Kiro or Claude Code on this computer, but found neither. Install one and sign in to it." : "This server has no AI, so it writes no suggestions."}</p>
                 {d.ai && !ask.isSuccess && <button className="btn sm" disabled={ask.isPending} onClick={() => ask.mutate()}>Suggest a fix</button>}
               </div>}
               <Problem error={ask.error} />

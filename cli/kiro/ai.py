@@ -70,6 +70,29 @@ def read_events(stdout: str) -> tuple[str, float, str, str]:
     return text, credits, session, error
 
 
+def run_kiro(binary: str, prompt: str, model: str, timeout: float) -> tuple[str, float, str, bool]:
+    """One question in a new session, which is deleted afterwards. Returns (answer, credits, error, whether it started)."""
+    stage = stage_dir()
+    cmd = [binary, "chat", "--v3", "--no-interactive", "--trust-workspace", "--output-format", "stream-json",
+           "--agent", AGENT["name"], "--trust-tools=", "--effort", "low", "--model", model]
+    try:
+        res = subprocess.run(cmd, input=prompt.encode(errors="replace").decode(), cwd=stage, capture_output=True, text=True, timeout=timeout, check=False)
+        out, err = res.stdout, res.stderr
+    except subprocess.TimeoutExpired as exc:
+        out, err = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout or "", "timed out"
+    except OSError as exc:
+        return "", 0.0, f"kiro-cli could not start: {exc}", False
+    text, credits, session, error = read_events(out)
+    if re.fullmatch(r"[\w-]{8,80}", session):
+        try:
+            subprocess.run([binary, "chat", "--v3", "--delete-session", session], cwd=stage, capture_output=True, timeout=15, check=False)
+        except (OSError, subprocess.SubprocessError):
+            log.warning("a temporary review session could not be deleted")
+    if not text and not error:
+        error = re.sub(r"\x1b\[[0-9;]*m", "", err).strip()[-200:] or "Kiro gave no answer"
+    return text, credits, error, bool(session)
+
+
 class KiroAI:
     """`ask(prompt)` for unpack_core.ai. Raises AIUnavailable when no call may or can be made."""
 
@@ -87,33 +110,13 @@ class KiroAI:
         reservation = self.store.reserve(self.limit, ESTIMATE)
         if reservation is None:
             raise AIUnavailable("today's credit limit is reached")
-        stage = stage_dir()
-        cmd = [binary, "chat", "--v3", "--no-interactive", "--trust-workspace", "--output-format", "stream-json",
-               "--agent", AGENT["name"], "--trust-tools=", "--effort", "low", "--model", self.model]
-        try:
-            res = subprocess.run(cmd, input=prompt.encode(errors="replace").decode(), cwd=stage, capture_output=True, text=True, timeout=self.timeout, check=False)
-            out, err = res.stdout, res.stderr
-        except subprocess.TimeoutExpired as exc:
-            out, err = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout or "", "timed out"
-        except OSError as exc:
-            self.store.settle(reservation, 0)
-            raise AIUnavailable(f"kiro-cli could not start: {exc}") from exc
-        text, credits, session, error = read_events(out)
+        text, credits, error, started = run_kiro(binary, prompt, self.model, self.timeout)
         # A failed call may still have cost something, so without a figure the estimate stays.
-        started = bool(session)
         self.store.settle(reservation, credits if credits else (ESTIMATE if started else 0))
-        if re.fullmatch(r"[\w-]{8,80}", session):
-            self._delete(binary, session, stage)
         if text and not error:
             self.failures = 0
             self.store.keep_answer(key, text)
             return text
         self.failures += 1
-        raise AIUnavailable(error or re.sub(r"\x1b\[[0-9;]*m", "", err).strip()[-200:] or "Kiro gave no answer")
+        raise AIUnavailable(error)
 
-    @staticmethod
-    def _delete(binary: str, session: str, stage: Path) -> None:
-        try:
-            subprocess.run([binary, "chat", "--v3", "--delete-session", session], cwd=stage, capture_output=True, timeout=15, check=False)
-        except (OSError, subprocess.SubprocessError):
-            log.warning("a temporary review session could not be deleted")

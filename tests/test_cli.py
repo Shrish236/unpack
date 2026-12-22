@@ -329,6 +329,80 @@ def test_only_safe_addresses(home) -> None:
             api.check_url(bad)
 
 
+def test_the_starting_commit_is_the_one_before_the_agents_own(home, repo, server) -> None:
+    def _git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b.c", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    began = _git("rev-parse", "HEAD")
+    _git("checkout", "-qb", "fix/stock")
+    log = session()
+    time.sleep(1.1)
+    log.meta["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    time.sleep(1.1)
+    _git("commit", "-q", "--allow-empty", "-m", "by the agent")
+    assert _git("rev-parse", "HEAD") != began
+    write(home, repo, log, age=1000)
+    store = Store()
+    store.set_note("first_run", "1")
+    Runner(store, server=server.url, settings=OFF).tick()
+    uploader.send_waiting(store, server.url)
+    body = server.puts()[0][3]
+    vcs = json.loads(body["session"].splitlines()[1])["trajectory"]["environments"][0]["vcs"]
+    assert (vcs["commit"], vcs["branch"]) == (began, "fix/stock")
+
+
+def test_old_sessions_wait_for_power_and_new_ones_do_not(home, repo, server, monkeypatch) -> None:
+    from cli import runner
+
+    store = Store()
+    write(home, repo, session(), "sess_old", age=90_000)
+    write(home, repo, session(), "sess_new")
+    monkeypatch.setattr(runner, "on_battery", lambda: True)
+    run = Runner(store, server=server.url, settings=OFF)
+    run.tick()
+    assert store.session("sess_new") and not store.session("sess_old")
+    monkeypatch.setattr(runner, "on_battery", lambda: False)
+    run.tick()
+    assert store.session("sess_old")["state"] == "finished"
+
+
+def test_reading_the_battery(tmp_path, monkeypatch) -> None:
+    from cli import power
+
+    monkeypatch.setattr(power, "SUPPLIES", tmp_path)
+    monkeypatch.setattr(power.platform, "system", lambda: "Linux")
+
+    def _put(name: str, **files: str) -> None:
+        (tmp_path / name).mkdir(exist_ok=True)
+        for k, v in files.items():
+            (tmp_path / name / k).write_text(v + "\n")
+
+    assert not power._look()
+    _put("mouse", type="Battery", status="Discharging", scope="Device")
+    _put("BAT0", type="Battery", status="Charging")
+    assert not power._look()
+    _put("BAT0", status="Discharging")
+    assert power._look()
+
+
+def test_turning_ai_on_reviews_what_was_checked_without_it(home, repo, server) -> None:
+    store = Store()
+    store.set_note("first_run", "1")
+    write(home, repo, session(), age=1000)
+    Runner(store, server=server.url, settings=OFF).tick()
+    assert store.session("sess_1")["ai"] == "off"
+    asked = []
+
+    def _ask(prompt: str) -> str:
+        asked.append(prompt)
+        raise AIUnavailable("later")
+
+    Runner(store, server=server.url, settings=OFF, ask=_ask).tick()
+    assert not asked
+    Runner(store, server=server.url, settings={}, ask=_ask).tick()
+    assert asked and store.session("sess_1")["ai"] == "waiting"
+
+
 # AI limits
 
 
@@ -464,6 +538,10 @@ def test_status_and_uninstall(home, repo, server, capsys, monkeypatch) -> None:
     main.main(["status"])
     out = capsys.readouterr().out
     assert "1 finished" in out and "Signed in    yes" in out
-    main.main(["uninstall"])
+    write(home, repo, session(), "sess_2", age=1000)
+    server.answers = {"/api/v1/sessions": [(503, {})]}
+    main.main(["sync"])
+    assert main.main(["uninstall"]) == 1 and paths.config_path().exists()  # results that were not sent are not thrown away unasked
+    assert main.main(["uninstall", "--yes"]) == 0
     assert not paths.config_path().exists()
     assert server.seen[-1][1] == "/api/v1/device/logout"

@@ -1,0 +1,26 @@
+# A version tag such as v0.2.0 runs all checks, builds the laptop program and puts it on a GitHub release.
+# It is not signed here: laptops only update to files signed with the release key, which stays offline (deploy/README.md).
+name: Release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+permissions:
+  contents: read
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: make cli-wheel
+      - name: The tag must match the version of the program
+        run: test -f "dist/cli/unpack_cli-${GITHUB_REF_NAME#v}-py3-none-any.whl"
+      - run: gh release create "$GITHUB_REF_NAME" dist/cli/*.whl dist/cli/SHA256SUMS --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

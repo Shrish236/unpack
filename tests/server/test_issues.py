@@ -160,6 +160,21 @@ def test_bad_fixes_are_not_shown(change, reason) -> None:
     assert fixes.problems_with({"op": "replace", "find": GOOD["find"], "text": GOOD["text"]}, GOOD["path"], files, {"make": ["test"]}, "") is None
 
 
+async def test_a_replaced_list_line_stays_a_list_line(ana, ben, ai) -> None:
+    iid = await _issue(ana, ben)
+    ai.reply = GOOD | {"find": "- Run tests with `make test`. Never call pytest directly.", "text": "Run tests with `make test`, never with pytest."}
+    assert await fixes.suggest_fix(1) == "created"
+    assert "+- Run tests with `make test`, never" in (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]["diff"]
+
+
+async def test_a_newer_session_without_guidance_does_not_hide_the_rules(ana, ben, ai) -> None:
+    await _issue(ana, ben)
+    team = (await ana.web.get("/api/repos")).json()[0]["team"]["id"]
+    await send(await ana.laptop(team), upload(clean("2026-12-10T10:00:00Z"), sid="sess_later", snapshot=None), "sess_later")
+    ai.reply = GOOD
+    assert await fixes.suggest_fix(1) == "created"
+
+
 async def test_rejected_answer_is_retried_once_then_dropped(ana, ben, ai) -> None:
     iid = await _issue(ana, ben)
     ai.reply = GOOD | {"text": "Run `make everything` first."}
@@ -246,7 +261,7 @@ class GitHub:
 
 
 @pytest.fixture
-def github(monkeypatch):
+def github(monkeypatch, tmp_path):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -255,6 +270,8 @@ def github(monkeypatch):
     hub = GitHub()
     monkeypatch.setattr(settings, "GITHUB_APP_ID", "1")
     monkeypatch.setattr(settings, "GITHUB_WEBHOOK_SECRET", "hook")
+    (tmp_path / "app.pem").write_text(pem)
+    monkeypatch.setattr(settings, "GITHUB_APP_PRIVATE_KEY_PATH", str(tmp_path / "app.pem"))
     services.set_github(GitHubService("https://api.github.test", "1", pem, httpx.MockTransport(hub.handle)))
     yield hub
     services.set_github(None)

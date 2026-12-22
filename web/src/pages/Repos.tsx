@@ -106,12 +106,23 @@ export function Repo({ id }: { id: string }) {
               <Panel title="Rules and skills in this repository">
                 {d.guidance.files.length === 0 ? <p className="quiet">No steering or skill file was seen in the last 12 weeks.</p> : (
                   <div className="scroll"><table className="table">
-                    <thead><tr><th>File</th><th>Available in</th><th>Loaded in</th><th>Rules broken in</th></tr></thead>
-                    <tbody>{d.guidance.files.map((g) => <tr key={g.path}><td><code>{g.path}</code></td><td>{plural(g.available, "session")}</td><td>{g.loaded} ({pct(g.loaded, g.available)})</td><td>{g.broken || "–"}</td></tr>)}</tbody>
+                    <thead><tr><th>File</th><th>Size</th><th>Available in</th><th>Loaded in</th><th>Rules broken in</th><th>Rules that code can check</th></tr></thead>
+                    <tbody>{d.guidance.files.map((g) => <tr key={g.path}><td><code>{g.path}</code>{(g.size ?? 0) > 4000 && g.available >= 5 && g.loaded * 5 < g.available && <> <span className="chip warn" title="Long, and loaded in less than one of five sessions">Large, rarely used</span></>}</td><td>{g.size === undefined ? "–" : `${num(g.size / 1000, 1)} kB`}</td><td>{plural(g.available, "session")}</td><td>{g.loaded} ({pct(g.loaded, g.available)})</td><td>{g.broken || "–"}</td><td>{g.rules ? `${g.checked} of ${g.rules}` : "–"}</td></tr>)}</tbody>
                   </table></div>
                 )}
+                {d.guidance.files.some((g) => g.unchecked?.length) && <details>
+                  <summary>Rules that code can't check</summary>
+                  <p className="quiet">Only AI review looks at these. A rule like “Never run `x`” or “Don't edit `path/`” can be checked exactly.</p>
+                  {d.guidance.files.filter((g) => g.unchecked?.length).map((g) => <div key={g.path}><code>{g.path}</code><ul className="bullets">{g.unchecked!.map((r, i) => <li key={i}>{r}</li>)}</ul></div>)}
+                </details>}
                 {d.guidance.unknown > 0 && <p className="quiet">For {plural(d.guidance.unknown, "older session")} the files of that time are unknown.</p>}
               </Panel>
+              {d.tools.length > 0 && <Panel title="Connected tools (MCP)">
+                <div className="scroll"><table className="table">
+                  <thead><tr><th>Server</th><th>Available in</th><th>Used in</th><th>Calls</th><th>Failed</th></tr></thead>
+                  <tbody>{d.tools.map((t) => <tr key={t.name}><td><code>{t.name}</code></td><td>{plural(t.available, "session")}</td><td>{t.used}</td><td>{t.calls}</td><td>{t.failed ? `${t.failed} (${pct(t.failed, t.calls)})` : "–"}</td></tr>)}</tbody>
+                </table></div>
+              </Panel>}
             </>
           );
         }}

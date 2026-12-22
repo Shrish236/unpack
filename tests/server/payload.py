@@ -16,11 +16,11 @@ _n = 0
 
 
 def upload(log: Log, *, sid: str = "sess_test", snapshot: dict[str, Any] | None = SNAPSHOT, repo: str = "shop", owner: str = "acme",
-           **change: Any) -> dict[str, Any]:
+           git: dict[str, str] | None = None, **change: Any) -> dict[str, Any]:
     global _n
     _n += 1
     meta = log.meta | {"id": sid}
-    text = convert_kiro_session(session_meta=meta, lines=log.lines, guidance=snapshot)
+    text = convert_kiro_session(session_meta=meta, lines=log.lines, guidance=snapshot, repo=git)
     tl = build_timeline(text)
     findings, _ = run_checks(tl, Workspace.from_snapshot(snapshot, {"make_targets": ["test"]}))
     guidance = [i for k in ("steering", "skills") for i in snapshot[k]] if snapshot else None

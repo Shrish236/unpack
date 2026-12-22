@@ -84,7 +84,7 @@ ADMIN = [
 ]
 SELF = [  # act only on the signed-in person's own data
     ("GET", "/api/me", None), ("PATCH", "/api/me/settings", {}), ("DELETE", "/api/me?confirm=x", None), ("GET", "/api/me/export", None),
-    ("GET", "/api/sessions", None), ("GET", "/api/devices", None), ("GET", "/api/repos", None), ("POST", "/api/teams", {"name": "X"}),
+    ("GET", "/api/sessions", None), ("GET", "/api/devices", None), ("GET", "/api/repos", None), ("GET", "/api/github", None), ("POST", "/api/teams", {"name": "X"}),
     ("POST", "/api/join", {"code": "nope"}), ("GET", "/api/device-requests/{code}", None),
     ("POST", "/api/device-requests/{code}", {"approve": True}), ("DELETE", "/api/teams/{team_id}/members/{login}", None),
 ]
@@ -152,6 +152,9 @@ def test_local_sign_in_shortcut_never_runs_on_a_public_server() -> None:
     assert "localhost" in _settings(DEV_VIEWER_LOGIN="me").required_problems()[0]
     assert _settings(DEV_VIEWER_LOGIN="me", UNPACK_BASE_URL="http://localhost:8000").required_problems() == []
     assert _settings(DEV_VIEWER_LOGIN="me", UNPACK_BASE_URL="http://localhost.evil.com").required_problems()
+    no_app = {"GITHUB_CLIENT_ID": "", "GITHUB_CLIENT_SECRET": ""}
+    assert "SETUP_CODE" in _settings(**no_app).required_problems()[0] and "20" in _settings(**no_app, SETUP_CODE="short").required_problems()[0]
+    assert _settings(**no_app, SETUP_CODE="x" * 20).required_problems() == []
 
 
 @pytest.mark.parametrize("login", ["ana", "ben"])

@@ -243,6 +243,9 @@ async def suggest_fix(issue_id: int, force: bool = False) -> str:
         op = {"op": "replace" if find.strip() else "append", "find": find, "text": str(answer.get("text") or "")}
         if op["op"] == "append" and re.search(r"(?m)^[-*] ", files.get(path, {}).get("text", "")) and not op["text"].lstrip().startswith(("-", "*")):
             op["text"] = "- " + op["text"].strip()
+        mark = re.match(r"\s*[-*+] ", find)
+        if mark and not re.match(r"\s*[-*+] ", op["text"]):
+            op["text"] = mark[0] + op["text"].lstrip()  # models drop the bullet of the line they replace
         bad = problems_with(op, path, files, repo.commands, examples)
         if bad is None:
             kind = "edit_skill" if path.endswith("SKILL.md") else "edit_rule"

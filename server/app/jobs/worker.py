@@ -82,6 +82,17 @@ async def daily_loop(stop: asyncio.Event) -> None:
         await _sleep(stop, 3600)
 
 
+async def pulls_loop(stop: asyncio.Event) -> None:
+    """Follow open pull requests: often on localhost, where GitHub can't tell us, and elsewhere now and then as a safety net."""
+    every = 45 if settings.is_local else 1800
+    while not stop.is_set():
+        try:
+            await queue.enqueue_standalone("follow_pulls", {}, dedupe_key="follow_pulls", max_attempts=1)
+        except Exception as exc:
+            log.warning("could not queue the look at pull requests: %s", type(exc).__name__)
+        await _sleep(stop, every)
+
+
 async def _sleep(stop: asyncio.Event, seconds: float) -> None:
     try:
         await asyncio.wait_for(stop.wait(), timeout=seconds)
@@ -99,7 +110,8 @@ async def run_worker() -> None:
             loop.add_signal_handler(sig, stop.set)
         except NotImplementedError:
             pass
-    tasks = [asyncio.create_task(heartbeat(stop)), asyncio.create_task(recovery_loop(stop)), asyncio.create_task(daily_loop(stop))]
+    tasks = [asyncio.create_task(heartbeat(stop)), asyncio.create_task(recovery_loop(stop)), asyncio.create_task(daily_loop(stop)),
+             asyncio.create_task(pulls_loop(stop))]
     tasks += [asyncio.create_task(job_slot(stop)) for _ in range(settings.WORKER_CONCURRENCY)]
     await stop.wait()
     log.info("worker shutting down")

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, type Device, type Me, type Team } from "../api";
 import { Copy, Danger, day, Gate, go, Head, Panel, plural, Problem, useAddress, useApi, useChange, when } from "../ui";
+import { GitHubPanel } from "./GitHub";
 import { installCommand } from "./Sessions";
 
 export function Settings({ me }: { me: Me }) {
@@ -30,6 +31,7 @@ export function Settings({ me }: { me: Me }) {
           {repos !== s.excluded_repos.join("\n") && <button className="btn sm" disabled={save.isPending}>Save</button>}
         </form>
       </Panel>
+      <GitHubPanel />
       <Panel title="Your data">
         <p className="row"><a className="btn sm" href="/api/me/export" download="unpack-sessions.json">Download my results</a></p>
         <Danger label="Delete my account" word={me.login} busy={del.isPending} onYes={() => del.mutate()}

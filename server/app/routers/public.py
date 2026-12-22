@@ -14,6 +14,7 @@ from ..config import settings
 from ..db import get_db
 from ..errors import ApiError
 from ..github import pulls
+from ..services import github_app
 
 router = APIRouter()
 SCRIPT = Path(__file__).resolve().parents[3] / "packaging" / "install.sh"
@@ -22,7 +23,7 @@ SCRIPT = Path(__file__).resolve().parents[3] / "packaging" / "install.sh"
 @router.post("/api/v1/github/webhook", status_code=204)
 async def webhook(request: Request, db: AsyncSession = Depends(get_db)) -> None:
     body = await request.body()
-    if len(body) > 5_000_000 or not pulls.signature_ok(body, request.headers.get("x-hub-signature-256")):
+    if len(body) > 5_000_000 or not pulls.signature_ok(body, request.headers.get("x-hub-signature-256"), (await github_app(db)).webhook_secret):
         raise ApiError(401, "bad_signature", "this message is not from GitHub")
     if request.headers.get("x-github-event") == "pull_request":
         await pulls.on_pull_event(db, json.loads(body))

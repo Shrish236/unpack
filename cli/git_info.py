@@ -123,6 +123,24 @@ def get_repo_ref(
     }
 
 
+def commit_at(root: Path, when: float) -> str | None:
+    """The commit that was checked out at a past time. None when git can't tell.
+
+    HEAD's own log knows it exactly, even if the agent has committed since. Older sessions fall back to the history."""
+    def _git(*args: str) -> tuple[str, str]:
+        res = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, errors="replace", timeout=20, check=False)
+        return (res.stdout.strip() if res.returncode == 0 else ""), res.stderr
+
+    commit, warned = _git("rev-parse", "--verify", "--quiet", f"HEAD@{{{int(when)} +0000}}")
+    if not commit or "only goes back" in warned:
+        commit = _git("rev-list", "-1", f"--before={int(when)}", "HEAD")[0]
+    return commit if re.fullmatch(r"[0-9a-f]{40,64}", commit) else None
+
+
+def current_branch(root: Path) -> str | None:
+    return run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=root, check=False).strip() or None
+
+
 def _ref_exists(repo_root: Path, ref: str) -> bool:
     proc = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", ref],

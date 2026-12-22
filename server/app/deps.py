@@ -16,7 +16,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .config import settings
 from .db import get_db, side_engine
 from .errors import ApiError
-from .models import AuditLog, Device, Issue, Member, Repo, Session, Team, User, WebSession
+from .models import (
+    AuditLog,
+    Device,
+    Issue,
+    Member,
+    Repo,
+    ServerSetting,
+    Session,
+    Team,
+    User,
+    WebSession,
+)
 from .security import hash_token, new_id
 
 SESSION_COOKIE = "unpack_session"
@@ -74,6 +85,17 @@ async def _dev_user(db: AsyncSession) -> User:
         await personal_team(db, user)
         await db.commit()
     return user
+
+
+DEV_KEY = "local_github_account"
+
+
+async def github_identity(db: AsyncSession, user: User) -> tuple[int, str] | None:
+    """The person's GitHub account. The local user has one only after connecting it."""
+    if user.github_id != DEV_GITHUB_ID:
+        return user.github_id, user.login
+    row = await db.get(ServerSetting, DEV_KEY)
+    return (int(row.value["id"]), str(row.value["login"])) if row else None
 
 
 # guards
@@ -180,5 +202,7 @@ PUBLIC_ROUTES = {
     "/healthz", "/readyz", "/auth/login", "/auth/callback", "/auth/logout",
     "/api/v1/device/code", "/api/v1/device/token", "/api/v1/token/refresh",  # each checks its own secret
     "/api/v1/github/webhook",  # checks GitHub's signature
+    "/api/setup/github",  # creating: localhost or the setup code; deleting has a guard
+    "/auth/github/created", "/auth/github/install", "/auth/github/installed",  # only send the browser on; the first checks its one-time state
     "/install.sh", "/cli/{name}", "/", "/{path:path}",
 }

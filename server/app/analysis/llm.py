@@ -1,7 +1,8 @@
-"""The server's own AI, with a monthly limit per team. Used only to write suggested fixes."""
+"""The AI that writes suggested fixes: a service with an API key and a monthly limit per team, or the agent on this computer."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
@@ -10,6 +11,7 @@ from sqlalchemy import text
 
 from ..config import settings
 from ..db import session_scope
+from . import local_ai
 
 MAX_OUTPUT = 6000  # some models think first, and that counts too
 _transport: Any = None
@@ -22,6 +24,14 @@ class NoAI(Exception):
 def set_transport(transport: Any) -> None:
     global _transport
     _transport = transport
+
+
+def who() -> str | None:
+    """Which AI writes the fixes, in words for people. None when there is no AI."""
+    if settings.LLM_API_KEY:
+        return f"{settings.LLM_PROVIDER} ({settings.LLM_MODEL})"
+    found = local_ai.agents()
+    return f"{local_ai.NAMES[found[0][0]]} on this computer" if found else None
 
 
 def _usd(tokens_in: float, tokens_out: float) -> float:
@@ -43,7 +53,10 @@ async def _spend(team_id: int, usd: float, *, check: bool) -> bool:
 async def ask(team_id: int, prompt: str) -> str:
     """One question, one JSON answer. No database transaction is open while the AI works."""
     if not settings.LLM_API_KEY:
-        raise NoAI("no AI key is set")
+        answer, problem = await asyncio.to_thread(local_ai.ask, prompt)
+        if problem:
+            raise NoAI(problem)
+        return answer
     held = _usd(len(prompt) / 3, MAX_OUTPUT)
     if not await _spend(team_id, held, check=True):
         raise NoAI("the team's monthly limit is reached")

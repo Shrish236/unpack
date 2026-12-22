@@ -13,7 +13,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.checks import RELEASED
+from unpack_core.checks.skills import skill_use
 from unpack_core.timeline import build_timeline
+from unpack_core.workspace import Workspace
 
 from ..analysis.ingest import counts, queue_grouping
 from ..analysis.retention import delete_sessions, delete_team
@@ -124,15 +126,20 @@ def _cut(text: str, limit: int = MAX_OUTPUT) -> str:
     return text if len(text) <= limit else f"{text[: limit * 3 // 4]}\n[… {len(text) - limit} characters not shown …]\n{text[-limit // 4 :]}"
 
 
-def timeline_json(atif_text: str) -> dict[str, Any]:
+def timeline_json(atif_text: str, guidance: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """What the session page shows of the full text: every event, how skills were used, and where the work began."""
     tl = build_timeline(atif_text)
+    skills = [{"name": s["name"], "state": s["state"], "step": s["loaded_at_step"], "missing": s.get("missing", [])[:10]}
+              for s in skill_use(tl, Workspace(guidance=guidance or []))]
+    head = json.loads(atif_text.split("\n", 2)[1]).get("trajectory") or {}
+    vcs = ((head.get("environments") or [{}])[0] or {}).get("vcs") or {}
     events = [{
         "step": e.step, "turn": e.turn, "kind": e.kind, "name": e.name, "text": _cut(e.text), "command": _cut(e.command, 1000), "path": e.path,
         "output": _cut(e.output), "note": e.note, "paths": e.ext.get("paths", [])[:20], "test": e.is_test, "time": e.time,
         "state": "denied" if e.denied else "unfinished" if not e.finished else "failed" if e.failed else "ok",
         "changes": [{"path": c.path, "old": _cut(c.old or "", 1500), "new": _cut(c.new or "", 1500), "deleted": c.deleted} for c in e.changes[:20]],
     } for e in tl.events]
-    return {"events": events, "turns": tl.turns}
+    return {"events": events, "turns": tl.turns, "skills": skills, "start": {"branch": vcs.get("branch"), "commit": vcs.get("commit")}}
 
 
 @router.get("/api/sessions/{session_id}")
@@ -145,7 +152,7 @@ async def one_session(row: Session = Depends(own_session), user: User = Depends(
         "ended_at": row.ended_at, "summary": row.summary, "corrections": row.corrections, "tool_calls": row.tool_calls,
         "failed_calls": row.failed_calls, "versions": row.versions, "findings": [finding_json(f) for f in findings],
         "guidance": [{"path": p, **g} for p, g in (row.guidance or {}).items()] if row.guidance is not None else None,
-        "timeline": None, "text_expires": row.updated_at + timedelta(days=team.session_days),
+        "tools": [{"name": n, **t} for n, t in sorted((row.tools or {}).items())], "timeline": None, "text_expires": row.updated_at + timedelta(days=team.session_days),
     }
     audit(db, "session_viewed", user=user, team_id=row.team_id, target=row.public_id)
     if row.blob:
@@ -154,7 +161,7 @@ async def one_session(row: Session = Depends(own_session), user: User = Depends(
         except FileNotFoundError:
             data = None
         if data:
-            out["timeline"] = await asyncio.to_thread(timeline_json, data["session"])
+            out["timeline"] = await asyncio.to_thread(timeline_json, data["session"], data.get("guidance"))
     return out
 
 

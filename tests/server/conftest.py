@@ -24,15 +24,15 @@ def _ensure_database(name: str) -> None:
 
 
 _ensure_database(_TEST_DB)
-os.environ.setdefault("UNPACK_BASE_URL", "https://unpack.test")
-# Forced, not defaulted: a shell that exports DATABASE_URL must not send tests to a shared database.
+# Forced, not defaulted: a shell that exports these must not send tests to a shared database or a real server.
+os.environ["UNPACK_BASE_URL"] = "https://unpack.test"
 os.environ["DATABASE_URL"] = f"postgresql://unpack:unpackpass@localhost:5432/{_TEST_DB}"
 os.environ.setdefault("SESSION_SECRET", "test_session_secret_value_that_is_long_enough_32")
 os.environ.setdefault("TOKEN_ENCRYPTION_KEY", "Yx4bq7Pn1hjVQ1xq0mD3xV0aXlYl7vHk1m3Pz0cQe6U=")
 os.environ["DATA_DIR"] = f"/tmp/unpack-test-data-{_WORKER}"
 os.environ |= {"LLM_API_KEY": "", "LLM_BASE_URL": "https://ai.test/v1", "LLM_PROVIDER": "Test", "LLM_MODEL": "m"}
 os.environ["DEV_VIEWER_LOGIN"] = ""
-os.environ["GITHUB_APP_ID"] = ""
+os.environ |= {"GITHUB_APP_ID": "", "GITHUB_CLIENT_ID": "", "GITHUB_CLIENT_SECRET": "", "SETUP_CODE": "", "LOCAL_AI": "auto"}
 
 import httpx
 import pytest

@@ -17,8 +17,8 @@ Browser ──HTTPS──► Cloud Run "front door" (Caddy)  ──Direct VPC eg
 
 1. Create the VM and an Artifact Registry repository, and note the Cloud Run front door URL you will use.
 2. On the VM, copy [`.env.prod.example`](.env.prod.example) to `.env` (mode 600) and fill it in. Generate secrets with `openssl rand -hex 32`.
-3. Put the GitHub App private key at `secrets/app.pem` if you use the GitHub App.
-4. Deploy the front door from `frontdoor/` with its Dockerfile.
+3. Deploy the front door from `frontdoor/` with its Dockerfile.
+4. Open `/setup` on the public address, enter your `SETUP_CODE`, and let GitHub create the app for sign-in and pull requests.
 
 ## Deploy a new version
 
@@ -50,4 +50,4 @@ Sessions that were deleted stay in older backups for up to 7 days.
 
 ## Releases for laptops
 
-Laptops install only what was signed with your release key. Make the key once with `python packaging/release.py keygen KEYFILE`, keep it off the server, and put the public half into `cli/updater.py`. For each release run `make cli-wheel`, then `python packaging/release.py sign KEYFILE dist/cli/<wheel> --percent 10 > release.json`, and point `CLI_RELEASE_FILE` at that file. Raise the percentage when it goes well; `release.py stop release.json` ends a rollout.
+Laptops install only what was signed with your release key. Make the key once with `python packaging/release.py keygen KEYFILE`, keep it off the server, and put the public half into `cli/updater.py`. For each release push a tag such as `v0.3.0`: GitHub runs all checks and attaches the wheel to a release. Download that wheel, then run `python packaging/release.py sign KEYFILE dist/cli/<wheel> --percent 10 > release.json`, and point `CLI_RELEASE_FILE` at that file. Raise the percentage when it goes well; `release.py stop release.json` ends a rollout.

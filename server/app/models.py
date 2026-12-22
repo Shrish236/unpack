@@ -247,7 +247,8 @@ class Session(Base):
     tool_calls = Column(Integer, nullable=False, default=0)
     failed_calls = Column(Integer, nullable=False, default=0)
     problems = Column(Integer, nullable=False, default=0)
-    guidance = Column(JSONB, nullable=True)  # path -> {hash, loaded}; none: unknown
+    tools = Column(JSONB(none_as_null=True), nullable=True)  # connected tools (MCP): name -> {calls, failed}; none: not worked out
+    guidance = Column(JSONB(none_as_null=True), nullable=True)  # path -> {hash, loaded}; none: unknown
     versions = Column(JSONB, nullable=False, default=dict)
     blob = Column(Text, nullable=True)  # none once the text has expired
     created_at = _now()
@@ -351,6 +352,15 @@ class PullRequest(Base):
     state = Column(Text, nullable=False, default="opening")  # opening | open | merged | closed
     merged_at = Column(DateTime(timezone=True), nullable=True)
     created_at = _now()
+
+
+class ServerSetting(Base):
+    """What the server's owner set up on the website, such as the GitHub App with its keys. Encrypted."""
+
+    __tablename__ = "server_settings"
+
+    key = Column(Text, primary_key=True)
+    value = Column(Private, nullable=False)
 
 
 class AISpend(Base):

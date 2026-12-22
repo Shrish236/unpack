@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Review the checks · Unpack</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f8;--card:#fff;--ink:#1e293b;--soft:#5b6b80;--line:#d8dee6;--hot:#f4b400;--ok:#1f7a4d;--bad:#b3261e;--code:#eceff4}
+@media(prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1b212a;--ink:#e6ebf2;--soft:#9aa8ba;--line:#323c49;--ok:#6fcf97;--bad:#ff8a80;--code:#11151b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:900px;margin:0 auto;padding:16px 16px 60px}header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);padding:12px 16px;z-index:2}
+header div{max-width:868px;margin:0 auto;display:flex;gap:12px;align-items:center;flex-wrap:wrap}header b{flex:1}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin:16px 0}h2{margin:0 0 6px;font-size:18px}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:20px;padding:5px 14px;cursor:pointer}button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+button[aria-pressed=true]{background:var(--ink);color:var(--card)}#save{background:var(--hot);border-color:var(--hot);color:#1e293b;font-weight:600}
+.f{border-top:1px solid var(--line);padding:12px 0}.soft{color:var(--soft);font-size:14px}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
+ol{list-style:none;padding:0;margin:10px 0;max-height:420px;overflow:auto}li{border-top:1px solid var(--line);padding:6px 0 6px 38px;position:relative;font-size:14px;overflow-wrap:anywhere}
+li i{position:absolute;left:0;color:var(--soft);font-style:normal}li.hit{box-shadow:inset 3px 0 var(--hot);padding-left:46px}li.hit i{left:8px}pre{background:var(--code);padding:8px;border-radius:8px;white-space:pre-wrap;margin:4px 0;font-size:13px;max-height:180px;overflow:auto}
+label{margin-right:12px;white-space:nowrap;font-size:14px}summary{cursor:pointer;color:var(--soft)}.done{border-color:var(--ok)}
+</style>
+<header><div><b id="n"></b><button id="save">Save my answers</button></div></header>
+<main><p>For each session, say whether what Unpack found is right. Then say whether it missed something. Your answers stay in this browser until you save them as a file.</p><div id="all"></div></main>
+<script id="data" type="application/json">@DATA@</script>
+<script>
+const {sessions,types}=JSON.parse(document.getElementById("data").textContent),KEY="unpack-review-"+sessions.map(s=>s.name).join();
+let a={};try{a=JSON.parse(localStorage.getItem(KEY))||{}}catch{}
+const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e},plain=t=>t.replaceAll("_"," ");
+const of=s=>a[s.name]??={found:{},missed:[],none:false},ready=s=>{const x=of(s);return s.found.every((_,i)=>x.found[i])&&(x.none||x.missed.length>0)};
+const count=()=>{try{localStorage.setItem(KEY,JSON.stringify(a))}catch{}n.textContent=`${sessions.filter(ready).length} of ${sessions.length} sessions reviewed`};
+function draw(s,k){const x=of(s),hit=new Set(s.found.flatMap(f=>f.steps)),box=el("section",{className:ready(s)?"done":""});const again=()=>{box.replaceWith(draw(s,k));count()};
+ const pick=(label,on,f)=>{const b=el("button",{textContent:label,onclick:()=>{f();again()}});b.setAttribute("aria-pressed",on);return b};
+ box.append(el("h2",{textContent:`${k+1}. ${s.name}`}));
+ box.append(el("details",{open:x.open??true,ontoggle(){x.open=this.open}},el("summary",{textContent:`What happened (${s.events.length} events)`}),el("ol",{},...s.events.map(e=>el("li",{className:hit.has(e.step)?"hit":""},el("i",{textContent:e.step}),el("b",{textContent:e.who+" "}),e.state!=="ok"?`(${e.state}) `:"",e.text,...(e.out?[el("pre",{textContent:e.out})]:[]))))));
+ if(s.rules)box.append(el("details",{},el("summary",{textContent:"The rules of this repository"}),el("pre",{textContent:s.rules})));
+ if(!s.found.length)box.append(el("p",{className:"f",textContent:"Unpack found nothing here."}));
+ s.found.forEach((f,i)=>box.append(el("div",{className:"f"},el("b",{textContent:f.title}),el("div",{className:"soft",textContent:`${plain(f.type)} · event ${f.steps.join(", ")||"–"}`}),f.detail?el("div",{textContent:f.detail}):"",el("div",{className:"row"},...[["Right","right"],["Wrong","wrong"],["Not sure","unsure"]].map(([l,v])=>pick(l,x.found[i]===v,()=>x.found[i]=v))))));
+ box.append(el("div",{className:"f"},el("b",{textContent:"Did it miss a problem?"}),el("div",{className:"row"},pick("No",x.none,()=>{x.none=!x.none;x.missed=[]}),...types.map(t=>pick(plain(t),x.missed.includes(t),()=>{x.none=false;x.missed=x.missed.includes(t)?x.missed.filter(y=>y!==t):[...x.missed,t]})))));
+ return box}
+sessions.forEach((s,k)=>all.append(draw(s,k)));count();
+save.onclick=()=>{const out=Object.fromEntries(sessions.filter(ready).map(s=>{const x=of(s);return[s.name,{expected:[...s.found.filter((_,i)=>x.found[i]==="right").map(f=>f.type),...x.missed],unsure:[...new Set(s.found.filter((_,i)=>x.found[i]==="unsure").map(f=>f.type))],reviewed:true}]}));
+ const u=URL.createObjectURL(new Blob([JSON.stringify(out,null,1)],{type:"application/json"}));el("a",{href:u,download:"unpack-answers.json"}).click()};
+</script></html>

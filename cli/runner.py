@@ -28,6 +28,7 @@ from unpack_core.timeline import build_timeline
 from unpack_core.workspace import Workspace, read_repo_facts
 
 from . import __version__
+from .git_info import commit_at, current_branch
 from .kiro.ai import DAILY_CREDITS, KiroAI
 from .kiro.sessions import (
     is_internal_eval_path,
@@ -36,6 +37,7 @@ from .kiro.sessions import (
     resolve_repo_for_workspace,
     session_logs,
 )
+from .power import on_battery
 from .store import Store
 
 log = logging.getLogger("unpack.runner")
@@ -79,7 +81,7 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
 
 def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
     """The guidance seen first, plus files that appeared later. Edits made during a session don't count against it."""
-    out = dict(now)
+    out = {**now, "git": first.get("git") or now.get("git")}
     for kind in KINDS:
         old = {i["path"]: i for i in first.get(kind, [])}
         out[kind] = [*old.values(), *(i for i in now.get(kind, []) if i["path"] not in old)]
@@ -130,6 +132,11 @@ class Runner:
             imported = bool(row["imported"]) if row else mtime < self.started - self.idle_seconds
             (old if imported else live).append((mtime, folder, size, imported))
         done = 0
+        if old and on_battery():  # today's work is still checked; the import of old sessions can wait for power
+            old = []
+        if self.settings.get("ai", True) is not False and self.store.rows("SELECT 1 FROM sessions WHERE ai = 'off' AND state = 'finished' LIMIT 1"):
+            with self.store.tx() as db:  # AI was turned on again: what was checked without it gets its review
+                db.execute("UPDATE sessions SET ai = 'waiting' WHERE ai = 'off' AND state = 'finished'")
         for group in (live, old):
             for mtime, folder, size, imported in sorted(group, reverse=True, key=lambda x: x[0]):
                 if time.monotonic() > end:
@@ -201,7 +208,9 @@ class Runner:
         if turns == 0:
             if idle:
                 return _skip("no finished turn")
-            self.store.save_session(sid, **base, state="open", repo=repo)
+            # Kept from the very start, before the agent can change its own rules or commit anything.
+            first = self._guidance(row, root, imported, meta)
+            self.store.save_session(sid, **base, state="open", repo=repo, snapshot=_pack(first))
             return "open"
         if row is not None and row["state"] == "open" and turns == row["turns"] and not idle:
             self.store.save_session(sid, **base)
@@ -214,7 +223,9 @@ class Runner:
         subs, redactions = scanner.redact_value(subs, redactions)
         clean_guidance = scanner.redact_value(guidance, {})[0] if guidance else None
         meta = scanner.redact_value(meta, {})[0]
-        repo_info = {"remote_url": _public_url(ref.get("remote_url"))}
+        git = (guidance or {}).get("git") or {}
+        repo_info = {"remote_url": _public_url(ref.get("remote_url")), "commit": git.get("commit"),
+                     "branch": scanner.redact_value(git.get("branch"), {})[0] if git.get("branch") else None}
 
         text = convert_kiro_session(session_meta=meta, lines=lines, sub_executions=subs, guidance=clean_guidance, repo=repo_info)
         tl = build_timeline(text)
@@ -249,21 +260,29 @@ class Runner:
         })
         self.store.save_session(
             sid, **base, state=state, why="", repo=repo, turns=turns, ai=ai, priority=priority, revision=revision,
-            snapshot=gzip.compress(json.dumps(guidance).encode()) if guidance is not None else None,
+            snapshot=_pack(guidance),
         )
         return state
 
     def _guidance(self, row: Any, root: Path, imported: bool, meta: dict[str, Any]) -> dict[str, Any] | None:
         kept = json.loads(gzip.decompress(row["snapshot"])) if row is not None and row["snapshot"] else None
+        if imported and kept is not None:
+            return kept
+        git: dict[str, str | None] = {}
+        began = None
+        try:
+            began = datetime.fromisoformat(str(meta.get("createdAt"))).timestamp()
+            if kept is None:
+                git = {"commit": commit_at(root, began), "branch": None if imported else current_branch(root)}
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
         if imported:
-            if kept is not None:
-                return kept
             try:
-                began = datetime.fromisoformat(str(meta.get("createdAt"))).timestamp()
-                return snapshot_at(root, began)
-            except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError):
-                return None
-        now = capture_workspace_snapshot(root)
+                then = snapshot_at(root, began) if began is not None else None
+            except (OSError, subprocess.SubprocessError, tarfile.TarError):
+                then = None
+            return then | {"git": git} if then is not None else None
+        now = capture_workspace_snapshot(root) | {"git": git}
         return merge_snapshots(kept, now) if kept else now
 
     def _review(self, tl: Any, ws: Workspace, findings: list[Finding], summary: SessionSummary,
@@ -286,6 +305,10 @@ class Runner:
             return findings, summary, "waiting"
         self.store.set_note("ai_problem", "")
         return findings, summary, "done"
+
+
+def _pack(snapshot: dict[str, Any] | None) -> bytes | None:
+    return gzip.compress(json.dumps(snapshot).encode()) if snapshot is not None else None
 
 
 def _public_url(url: str | None) -> str | None:

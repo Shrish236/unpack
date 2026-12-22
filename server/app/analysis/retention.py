@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db import session_scope
 from ..models import Session, Team
 from ..storage.blobs import blobs
-from .ingest import queue_grouping
+from .ingest import queue_grouping, queue_rechecks
 
 
 async def delete_sessions(db: AsyncSession, *where: Any) -> int:
@@ -49,6 +49,8 @@ async def retention_job(payload: dict[str, Any]) -> None:
         await delete_sessions(db, Session.id.in_(ids))
         await db.execute(text("DELETE FROM rate_limits WHERE \"window\" < extract(epoch FROM now())"))
         await db.execute(text("DELETE FROM audit_log WHERE at < now() - interval '2 years'"))
+    async with session_scope() as db:
+        await queue_rechecks(db)
     await _orphans()
 
 
