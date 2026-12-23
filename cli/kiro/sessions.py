@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -105,3 +108,83 @@ def read_unpack_yml_mode(repo_root: Path) -> str | None:
     except OSError:
         return None
     return None
+
+
+@dataclass(frozen=True)
+class Project:
+    """What a session belongs to."""
+
+    ref: dict[str, Any]  # owner, name, default_branch, remote_url; the owner is "local" without a known remote
+    root: Path | None  # none when the folder is gone, or is no project folder at all
+    kind: str  # "repo": opened in it. "inside": a repository below the folder that was opened. "folder": no git here. "gone". "none".
+
+
+def _git_root(place: Path) -> Path | None:
+    try:
+        return get_repo_root(place if place.is_dir() else place.parent)
+    except (GitError, OSError):
+        return None
+
+
+def _repos_worked_in(folder: Path, text: str) -> Counter[Path]:
+    """Repositories below a folder, by how often the session names a path in them."""
+    found: Counter[Path] = Counter()
+    root_of: dict[Path, Path | None] = {}
+
+    def _repo_at(path: Path) -> Path | None:
+        if path == folder or folder not in path.parents:
+            return None
+        if path not in root_of:
+            root_of[path] = path if (path / ".git").exists() else _repo_at(path.parent)
+        return root_of[path]
+
+    for hit, n in Counter(re.findall(re.escape(str(folder)) + r"/([^\"'\\\n:*?<>|,;)]+)", text)).most_common(2000):
+        # A repository is found at most five folders down.
+        if root := _repo_at(folder.joinpath(*[p for p in hit.split("/")[:5] if p not in ("", ".", "..")])):
+            found[root] += n
+    if folder == Path.home():  # looking around there would make macOS ask for permissions
+        return found
+    try:
+        near = [p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name != "node_modules"][:200]
+        near += [c for p in near if not (p / ".git").exists() for c in p.iterdir() if not c.name.startswith(".") and (c / ".git").exists()]
+    except OSError:
+        return found
+    for p in near:
+        if (p / ".git").exists() and (n := len(re.findall(r"(?<![\w./-])" + re.escape(p.relative_to(folder).as_posix()) + "/", text))):
+            found[p] += n
+    return found
+
+
+def find_project(places: list[str], text: Callable[[], str]) -> Project:
+    """The repository a session worked in, or else its folder. No session is dropped for having no repository.
+
+    `text` gives the session's log, and is asked only when the opened folders alone don't tell."""
+    folders = [Path(p).expanduser() for p in places if p]
+    home = Path.home()
+
+    def _repo(root: Path, kind: str) -> Project:
+        return Project(get_repo_ref(root), root, kind)
+
+    roots = list(dict.fromkeys(r for p in folders if p.exists() and (r := _git_root(p))))
+    if roots:
+        return _repo(roots[0] if len(roots) == 1 else max(roots, key=lambda r: text().count(f"{r}/")), "repo")
+    inside: Counter[Path] = Counter()
+    for p in folders:
+        if p.is_dir():
+            inside += _repos_worked_in(p, text())
+    if inside:
+        return _repo(inside.most_common(1)[0][0], "inside")
+    for p in folders:  # a folder that was deleted inside a repository that is still there
+        if not p.exists():
+            up = next((q for q in p.parents if q.exists()), home)
+            if (root := _git_root(up)) and root != home and root != Path(root.anchor):
+                return _repo(root, "inside")
+
+    def _plain(name: str, root: Path | None, kind: str) -> Project:
+        return Project({"owner": "local", "name": re.sub(r"\s+", "-", name)[:100], "remote_url": None, "default_branch": "main"}, root, kind)
+
+    own = [p for p in folders if p.name and p != home]
+    here = next((p for p in own if p.is_dir()), None)
+    if here is not None:
+        return _plain(here.name, here, "folder")
+    return _plain(own[0].name, None, "gone") if own else _plain("no-project", None, "none")

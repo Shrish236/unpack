@@ -177,14 +177,70 @@ def test_metadata_mode_sends_no_text(home, repo, server) -> None:
         assert word not in text
 
 
-def test_not_a_repo_and_own_reviews_are_skipped(home, repo) -> None:
+def test_sessions_outside_a_repository_count_too(home, repo, monkeypatch) -> None:
     store = Store()
-    (home / "plain").mkdir()
-    write(home, home / "plain", session(), "sess_a", 1000)
-    write(home, home / "state/eval-stage", session(), "sess_b", 1000)
+    monkeypatch.setenv("HOME", str(home / "me"))
+    work = home / "me" / "all my work"
+    for name in ("shop", "blog"):
+        (work / name).mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=work / name, check=True)
+        subprocess.run(["git", "remote", "add", "origin", f"https://github.com/acme/{name}.git"], cwd=work / name, check=True)
+    (home / "me" / "my notes").mkdir()
+
+    def _worked_on(*paths: str) -> Log:
+        log = Log().user("Go")
+        for p in paths:
+            log.sh(f"cat '{p}'", "ok")
+        return log.say("Done.").end()
+
+    write(home, work, _worked_on(f"{work}/shop/a.py", f"{work}/blog/a.md", f"{work}/blog/b.md"), "sess_parent", 1000)
+    write(home, work, _worked_on("shop/a.py"), "sess_relative", 1000)
+    write(home, home / "me", _worked_on(f"{work}/shop/src/x/y/z.py"), "sess_home", 1000)
+    write(home, home / "me", session(), "sess_home_chat", 1000)
+    write(home, home / "me" / "my notes", session(), "sess_plain", 1000)
+    write(home, home / "me" / "deleted", session(), "sess_gone", 1000)
+    write(home, work / "shop" / "old" / "part", session(), "sess_gone_inside", 1000)
+    write(home, home / "state/eval-stage", session(), "sess_own", 1000)
     Runner(store, server="http://localhost:1", settings=OFF).tick()
-    assert {r["state"] for r in store.rows("SELECT state FROM sessions")} == {"skipped"}
-    assert store.rows("SELECT * FROM uploads") == []
+    rows = {r["id"]: (r["state"], r["repo"]) for r in store.rows("SELECT id, state, repo FROM sessions")}
+    assert rows == {
+        "sess_parent": ("finished", "acme/blog"), "sess_relative": ("finished", "acme/shop"), "sess_home": ("finished", "acme/shop"),
+        "sess_home_chat": ("finished", "local/no-project"), "sess_plain": ("finished", "local/my-notes"),
+        "sess_gone": ("finished", "local/deleted"), "sess_gone_inside": ("finished", "acme/shop"), "sess_own": ("skipped", ""),
+    }
+
+
+def test_how_far_back(home, repo, server, capsys) -> None:
+    store = Store()
+    write(home, repo, session(), "sess_new", age=5 * 86400)
+    write(home, repo, session(), "sess_old", age=200 * 86400)
+    assert main.main(["sync"]) == 0 and _states(store) == {"sess_new": "finished"}
+    main.main(["status"])
+    assert "Too old      1 from before the last 90 days" in capsys.readouterr().out
+    assert main.main(["days", "all"]) == 0 and main.main(["sync"]) == 0
+    assert set(_states(store)) == {"sess_new", "sess_old"}
+    with pytest.raises(SystemExit):
+        main.main(["days", "0"])
+
+
+def test_the_shape_of_old_files_shows_no_contents(home, monkeypatch, capsys) -> None:
+    import sqlite3
+
+    from cli.kiro import formats
+
+    monkeypatch.setenv("HOME", str(home))
+    ide = home / ".config/Kiro/User/globalStorage/kiro.kiroagent/private-hash"
+    ide.mkdir(parents=True)
+    (ide / "secret-name").write_text(json.dumps({"type": "chat", "role": SECRET, "/Users/me/secret.py": 1, "chat": [{"content": SECRET}]}))
+    db = home / ".local/share/kiro-cli/data.sqlite3"
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TABLE conversations_v2 (key TEXT, value TEXT)")
+        con.execute("INSERT INTO conversations_v2 VALUES (?, ?)", ("/Users/me/secret", json.dumps({"history": [{"user": SECRET}]})))
+    assert formats.show() == 0
+    out = capsys.readouterr().out
+    assert "type: 'chat' x1" in out and "chat[].content: text x1" in out and "value.history[].user: text x1" in out
+    assert SECRET not in out and "secret" not in out and "private" not in out and "/Users" not in out
 
 
 def test_one_broken_session_does_not_stop_the_rest(home, repo, monkeypatch) -> None:

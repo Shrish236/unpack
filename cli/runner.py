@@ -37,10 +37,11 @@ from . import __version__
 from .git_info import commit_at, current_branch
 from .kiro.ai import DAILY_CREDITS, KiroAI
 from .kiro.sessions import (
+    Project,
+    find_project,
     is_internal_eval_path,
     read_session,
     read_unpack_yml_mode,
-    resolve_repo_for_workspace,
     session_logs,
 )
 from .power import on_battery
@@ -48,7 +49,7 @@ from .store import Store
 
 log = logging.getLogger("unpack.runner")
 IDLE_SECONDS = 15 * 60
-IMPORT_DAYS = 90
+IMPORT_DAYS = 90  # `unpack days` changes it
 AI_REST_SECONDS = 10 * 60
 KINDS = ("steering", "skills", "repo_docs")
 
@@ -109,6 +110,7 @@ class Runner:
         self.settings = settings or {}
         self.ask = ask
         self.focus = focus.lower() if focus else None  # look at this repository alone
+        self.looked: set[str] = set()
         self.by_hand = by_hand  # the user is waiting, so nothing waits for power
         self._repo_of: dict[tuple[str, ...], str] = {}
         self.started = float(store.note("first_run") or 0)
@@ -117,7 +119,7 @@ class Runner:
             store.set_note("first_run", str(self.started))
         if store.note("version") != __version__:  # a new version may manage what the last one could not
             with store.tx() as db:
-                db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed' OR id IN (SELECT session_id FROM uploads WHERE dead = 1)")
+                db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed' OR why = 'not in a git repository' OR id IN (SELECT session_id FROM uploads WHERE dead = 1)")
             store.set_note("version", __version__)
         reads = f"{CONVERTER_VERSION}.{PROMPT_VERSION}"
         if store.note("converter") != reads:  # more is read from a session than before, so all are looked at once more
@@ -143,6 +145,16 @@ class Runner:
         only = {str(r).lower() for r in self.settings.get("only_repos", [])}
         return "repository not chosen" if only and repo.lower() not in only else ""
 
+    def too_old(self, mtime: float) -> bool:
+        days = self.settings.get("import_days", IMPORT_DAYS)  # 0: no limit
+        return bool(days) and time.time() - mtime > days * 86400
+
+    def to_do(self) -> tuple[int, int]:
+        """Sessions not looked at yet, and those that are too old to be."""
+        known = {r["dir"] for r in self.store.rows("SELECT dir FROM sessions")}
+        new = [self.too_old(mtime) for folder, _, mtime in session_logs(self.kiro_dir) if str(folder) not in known]
+        return new.count(False), new.count(True)
+
     def _in_focus(self, folder: Path) -> bool:
         if self.focus is None:
             return True
@@ -151,12 +163,15 @@ class Runner:
         except (OSError, ValueError, AttributeError):
             return False
         if places not in self._repo_of:
-            _, ref = resolve_repo_for_workspace(list(places))
-            self._repo_of[places] = f"{ref['owner']}/{ref['name']}".lower() if ref else ""
+            project = find_project(list(places), lambda: (folder / "messages.jsonl").read_text(encoding="utf-8", errors="replace"))
+            name = f"{project.ref['owner']}/{project.ref['name']}".lower()
+            if project.kind != "repo" or len(places) > 1:
+                return name == self.focus  # another session in the same folder may belong elsewhere
+            self._repo_of[places] = name
         return self._repo_of[places] == self.focus
 
     def tick(self, budget_s: float = 20.0) -> int:
-        """Look once. New work goes first, then finished sessions that wait for AI, then old ones."""
+        """Look once. New work goes first, then old sessions with the fixed checks alone, which are quick, then all that waits for AI."""
         end = time.monotonic() + budget_s
         now = time.time()
         known = {r["dir"]: r for r in self.store.rows("SELECT id, dir, size, mtime, state, imported, ai FROM sessions")}
@@ -167,7 +182,7 @@ class Runner:
             finishing = row is not None and row["state"] == "open" and now - mtime >= self.idle_seconds
             if not (changed or finishing):
                 continue
-            if row is None and now - mtime > IMPORT_DAYS * 86400:
+            if row is None and self.too_old(mtime):
                 continue
             if not self._in_focus(folder):
                 continue
@@ -183,15 +198,13 @@ class Runner:
             for mtime, folder, size, imported in sorted(group, reverse=True, key=lambda x: x[0]):
                 if time.monotonic() > end:
                     return done
-                self._safely(folder, size, mtime, imported)
+                self._safely(folder, size, mtime, imported, later=group is old)
                 done += 1
-            if group is live:
-                done += self._ai_backlog(end)
-        return done
+        return done + self._ai_backlog(end)
 
-    def _safely(self, folder: Path, size: int, mtime: float, imported: bool) -> None:
+    def _safely(self, folder: Path, size: int, mtime: float, imported: bool, later: bool = False) -> None:
         try:
-            self.process(folder, size, mtime, imported)
+            self.process(folder, size, mtime, imported, later)
         except Exception as exc:  # one broken session must not stop the others
             why = f"not valid: {exc}" if isinstance(exc, NotSendable) else type(exc).__name__
             log.warning("session %s could not be analysed: %s", folder.name, why)
@@ -206,7 +219,7 @@ class Runner:
         if self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == rest and time.time() < float(until):
             return 0
         for r in self.store.rows("SELECT dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR lower(repo) = ?) "
-                                 "ORDER BY imported, priority DESC, mtime DESC LIMIT 20", self.focus, self.focus):
+                                 "ORDER BY imported, priority DESC, mtime DESC LIMIT 200", self.focus, self.focus):
             if time.monotonic() > end:
                 break
             folder = Path(r["dir"])
@@ -221,8 +234,9 @@ class Runner:
             done += 1
         return done
 
-    def process(self, folder: Path, size: int, mtime: float, imported: bool = False) -> str:
-        """Analyse one session as far as it has got. Returns its new state."""
+    def process(self, folder: Path, size: int, mtime: float, imported: bool = False, later: bool = False) -> str:
+        """Analyse one session as far as it has got, `later` without AI for now. Returns its new state."""
+        self.looked.add(folder.name)
         sid = folder.name
         row = self.store.session(sid)
         base = {"dir": str(folder), "size": size, "mtime": mtime, "imported": int(imported)}
@@ -242,11 +256,10 @@ class Runner:
         places = [str(p) for p in meta.get("workspacePaths") or [] if p]
         if any(is_internal_eval_path(p) for p in places):
             return _skip("Unpack's own review")
-        root, ref = resolve_repo_for_workspace(places)
-        if root is None or ref is None:
-            return _skip("not in a git repository")
+        project = find_project(places, lambda: "\n".join(lines))
+        root, ref = project.root, project.ref
         repo = f"{ref['owner']}/{ref['name']}"
-        mode = read_unpack_yml_mode(root) or "full"
+        mode = (read_unpack_yml_mode(root) if root else None) or "full"
         if mode == "full" and self.settings.get("metadata_only"):
             mode = "metadata"
         if why := "repository opted out" if mode == "off" else self.left_out(repo):
@@ -258,15 +271,18 @@ class Runner:
             if idle:
                 return _skip("no finished turn")
             # Kept from the very start, before the agent can change its own rules or commit anything.
-            first = self._guidance(row, root, imported, meta)
+            first = self._guidance(row, project, imported, meta)
             self.store.save_session(sid, **base, state="open", repo=repo, snapshot=_pack(first))
             return "open"
         if row is not None and row["state"] == "open" and turns == row["turns"] and not idle:
             self.store.save_session(sid, **base)
             return "open"
 
-        guidance = self._guidance(row, root, imported, meta)
+        guidance = self._guidance(row, project, imported, meta)
         scanner = SecretScanner(root)
+        for p in places:  # the folder that was opened may hold keys of its own
+            if Path(p) != root and Path(p).is_dir():
+                scanner.env_file_secrets += SecretScanner(Path(p), include_process_env=False).env_file_secrets
         redactions: dict[str, int] = {}
         lines, redactions = scanner.redact_value(lines, redactions)
         subs, redactions = scanner.redact_value(subs, redactions)
@@ -278,7 +294,7 @@ class Runner:
 
         text = convert_kiro_session(session_meta=meta, lines=lines, sub_executions=subs, guidance=clean_guidance, repo=repo_info)
         tl = build_timeline(text)
-        facts = read_repo_facts(root) if not imported else {}  # an old session saw other files
+        facts = read_repo_facts(root) if root and not imported else {}  # an old session saw other files
         ws = Workspace.from_snapshot(clean_guidance, facts)
         findings, errors = run_checks(tl, ws)
         summary = code_summary(tl, findings)
@@ -286,7 +302,7 @@ class Runner:
         state, ai = ("finished" if idle else "open"), ""
         if idle:
             answers = self.store.answers()
-            findings, summary, ai = self._review(tl, ws, findings, summary, imported)
+            findings, summary, ai = self._review(tl, ws, findings, summary, imported, later)
             if ai == "waiting" and row is not None and (row["state"], row["ai"], row["size"]) == (state, ai, size) and self.store.answers() == answers:
                 return state  # still no AI, so there is nothing new to send
         priority = sum(f.severity == "problem" for f in findings) + (summary.credits or 0) / 100
@@ -318,7 +334,11 @@ class Runner:
         )
         return state
 
-    def _guidance(self, row: Any, root: Path, imported: bool, meta: dict[str, Any]) -> dict[str, Any] | None:
+    def _guidance(self, row: Any, project: Project, imported: bool, meta: dict[str, Any]) -> dict[str, Any] | None:
+        """The rules and skills the agent had. None when that can't be known: they load from the folder that was opened."""
+        root = project.root
+        if root is None or project.kind not in ("repo", "folder") or (imported and project.kind == "folder"):
+            return None
         kept = json.loads(gzip.decompress(row["snapshot"])) if row is not None and row["snapshot"] else None
         if imported and kept is not None and all("loads" in i for kind in KINDS for i in kept.get(kind, [])):
             return kept
@@ -326,7 +346,7 @@ class Runner:
         began = None
         try:
             began = datetime.fromisoformat(rfc3339(meta.get("createdAt"))).timestamp()
-            if kept is None:
+            if kept is None and project.kind == "repo":
                 git = {"commit": commit_at(root, began), "branch": None if imported else current_branch(root)}
         except (ValueError, OSError, subprocess.SubprocessError):
             pass
@@ -340,11 +360,13 @@ class Runner:
         return merge_snapshots(kept, now) if kept else now
 
     def _review(self, tl: Any, ws: Workspace, findings: list[Finding], summary: SessionSummary,
-                imported: bool) -> tuple[list[Finding], SessionSummary, str]:
+                imported: bool, later: bool) -> tuple[list[Finding], SessionSummary, str]:
         """Tier 1 and 2 AI. Whatever was answered is kept if the credits run out half-way."""
         ask = self._ai(imported)
         if ask is None:
             return findings, summary, "off"
+        if later:
+            return findings, summary, "waiting"
         try:
             for f in worth_reviewing(findings):
                 findings[findings.index(f)] = review_finding(ask, f, tl, ws)

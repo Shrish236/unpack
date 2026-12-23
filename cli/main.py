@@ -18,10 +18,11 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, api, auth, local_server, paths, service, updater, uploader
+from .kiro import formats
 from .kiro.ai import daily_limit, kiro_binary
 from .kiro.sessions import resolve_repo_for_workspace
 from .power import on_battery
-from .runner import Runner
+from .runner import IMPORT_DAYS, Runner
 from .store import Store
 
 log = logging.getLogger("unpack")
@@ -45,6 +46,7 @@ def merged_settings(store: Store, server: str) -> dict[str, Any]:
         "daily_credits": daily_limit(store),
         "excluded_repos": [*known.get("excluded_repos", []), *own.get("excluded_repos", [])],
         "only_repos": own.get("only_repos", []),
+        "import_days": own.get("import_days", IMPORT_DAYS),
         "auto_update": known.get("auto_update", True) and own.get("auto_update", True),
     }
 
@@ -135,11 +137,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
     if args.repo and (why := runner.left_out(args.repo)):
         print(f"{args.repo} is not watched: {why}. See `unpack only` and `unpack ignore`, or the settings on the website.", file=sys.stderr)
         return 1
-    total = 0
-    while n := runner.tick(budget_s=3600):
-        total += n
-        if args.finish:
-            break
+    while runner.tick(budget_s=3600) and not args.finish:
+        pass
+    total = len(runner.looked)
     if args.repo and not total and not store.rows("SELECT 1 FROM sessions WHERE lower(repo) = lower(?) LIMIT 1", args.repo):
         print(f"No Kiro sessions of {args.repo} were found on this machine. Is the name right? Inside the repository, use `--repo .`", file=sys.stderr)
         return 1
@@ -227,6 +227,16 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("  AI review    off")
     if on_battery():
         print("  On battery   sessions from before the installation wait for power. Start now: unpack sync")
+    days = int(own.get("import_days", IMPORT_DAYS))
+    to_do, too_old = Runner(store, server=server, settings=own).to_do()
+    if to_do:
+        print(f"  To check     {to_do} more")
+    for r in store.rows("SELECT why, count(*) AS n FROM sessions WHERE state = 'skipped' GROUP BY why ORDER BY n DESC"):
+        print(f"  Skipped      {r['n']}: {r['why']}")
+    if too_old:
+        print(f"  Too old      {too_old} from before the last {days} days. Include them: unpack days all")
+    if older := formats.found():
+        print(f"  Not read yet {older}")
     for r in store.rows("SELECT why, count(*) AS n FROM sessions WHERE state = 'failed' GROUP BY why ORDER BY n DESC LIMIT 5"):
         print(f"  Failed       {r['n']} sessions: {r['why'][:150]}")
     for d in dead[:5]:
@@ -360,6 +370,22 @@ def _repo_name(value: str) -> str:
     return value
 
 
+def cmd_days(args: argparse.Namespace) -> int:
+    if args.days is not None:
+        paths.save_config(import_days=args.days)
+    days = int(paths.load_config().get("import_days", IMPORT_DAYS))
+    print(f"Unpack looks at sessions of the last {days} days." if days else "Unpack looks at all sessions, however old.")
+    return 0
+
+
+def _days(value: str) -> int:
+    if value == "all":
+        return 0
+    if not value.isdigit() or not 1 <= int(value) <= 36500:
+        raise argparse.ArgumentTypeError("give a number of days, or `all`")
+    return int(value)
+
+
 def cmd_ignore(args: argparse.Namespace) -> int:
     repos = set(paths.load_config().get("excluded_repos", []))
     repos = repos - {args.repo} if args.undo else repos | {args.repo}
@@ -432,6 +458,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = _add("only", cmd_only, "Watch only the repositories you name; without a name, show the choice")
     s.add_argument("repos", nargs="*", type=_repo_name, metavar="owner/name")
     s.add_argument("--all", action="store_true", help="watch every repository again")
+    _add("days", cmd_days, "How far back to look for sessions").add_argument("days", nargs="?", type=_days, metavar="DAYS|all")
+    _add("formats", lambda _: formats.show(), "Show how older Kiro files are built, without any of their contents")
     s = _add("sync", cmd_sync, "Analyse and send now")
     s.add_argument("--finish", action="store_true", help="treat open sessions as finished")
     s.add_argument("--repo", type=_repo_name, metavar="OWNER/NAME", help="only this repository")

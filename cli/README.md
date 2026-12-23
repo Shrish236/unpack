@@ -11,6 +11,7 @@ your server's website.
 | `unpack ignore owner/name` | Never look at a repository |
 | `unpack sync`, `unpack sync --repo owner/name` | Check and send now, everything or one repository |
 | `unpack login`, `logout`, `start`, `stop` | As they say |
+| `unpack days 365`, `unpack days all` | How far back to look for sessions; 90 days if you set nothing |
 | `unpack server` | The Unpack server on this computer, if there is one: `start`, `stop`, `restart` |
 | `unpack uninstall` | Removes everything Unpack made here, with a local server and its database. `--keep-data` keeps results and settings. |
 

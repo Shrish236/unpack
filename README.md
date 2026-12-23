@@ -20,6 +20,7 @@ All checks are marked experimental until they are at least 90% right on a labell
 
 ## Privacy
 
+- Sessions outside a git repository are listed under the name of their folder. `unpack ignore local/folder` leaves one out.
 - Passwords and keys are removed on your machine, before anything is stored or sent.
 - Only you can open your sessions. Your team sees counts and short evidence without names.
 - Session texts are encrypted on the server and deleted after 90 days, results after a year. Both can be changed.
@@ -71,6 +72,7 @@ is taken, add `--port 8010`.
 | `unpack status` | How many sessions were looked at, sent, and reviewed by AI |
 | `unpack server` | Whether the local server runs, and where its settings and logs are. Also `start`, `stop` and `restart`. |
 | `unpack only owner/name` | Look at this repository alone |
+| `unpack days all` | Look at older sessions too, not only those of the last 90 days |
 | `unpack check` | In a repository: how each steering and skill file loads, and which can never load. Needs no server. |
 
 **Fixes need no API key.** For each one, Unpack starts a new Kiro session (or Claude Code, if there is no Kiro) with your own sign-in: no tools, no
