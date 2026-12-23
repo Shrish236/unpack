@@ -61,7 +61,7 @@ const Row = memo(function Row({ e, bad, at }: { e: Event; bad: boolean; at: bool
           <b>{e.by_program ? "Instruction" : WHAT[e.kind] ?? (e.name || e.kind)}</b>
           {e.name && WHAT[e.kind] && <span className="quiet">{e.name}</span>}
           {NOTE[e.note] !== "" && e.note && <span className="quiet">{NOTE[e.note] ?? e.note.replace(/_/g, " ")}</span>}
-          {e.test && <span className="chip">Test</span>}
+          {e.test ? <span className="chip">Test</span> : e.tried && <span className="chip" title="It called the running program, for example its API">Tried out</span>}
           {e.state !== "ok" && <span className={`chip ${e.state === "failed" ? "bad" : "warn"}`}>{e.state}</span>}
         </div>
         {e.text && <p className="said">{e.text}</p>}

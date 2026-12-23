@@ -59,7 +59,7 @@ export interface Finding {
 }
 export interface Event {
   step: number; turn: number; kind: string; name: string; text: string; command: string; path: string; output: string; note: string;
-  paths: string[]; test: boolean; by_program: boolean; time: string | null; state: "ok" | "failed" | "denied" | "unfinished";
+  paths: string[]; test: boolean; tried?: boolean; by_program: boolean; time: string | null; state: "ok" | "failed" | "denied" | "unfinished";
   changes: { path: string; old: string; new: string; deleted: boolean }[];
 }
 export interface SessionDetail extends SessionRow {

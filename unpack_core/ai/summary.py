@@ -66,10 +66,14 @@ def decide_outcome(tl: Timeline, findings: list[Finding]) -> tuple[Any, str]:
                 last_result[t.shell.clean] = t.shell.test_result
         if "failed" in last_result.values():
             return "likely_done", "The last tests passed, but another test command last failed and was not run again."
+        if tests[-1].shell.own_tests:  # nobody knows how much a script of its own really checks
+            return "likely_done", "The agent's own test script passed after the last code change."
         return "verified", "Tests passed after the last code change."
     if fails:
         return "unknown", "Tests fail at the end, and it isn't known whether they failed before." if (
             fails.data.get("already_failing") == "unknown") else "Tests fail at the end, as they did before the first change."
+    if edits and answered and any(e.tries_out and e.step > edits[-1].step for e in tl.events):
+        return "likely_done", "The agent tried the change out by calling the running program. No test run confirms it."
     if edits and answered:
         return "likely_done", "Code changed and the agent finished, but no test confirms it."
     if answered:
@@ -109,7 +113,8 @@ Reply with only this JSON object:
   PERSON lines carry that name in both cases. If you answer "program", write "the instructions" and not "the person" in your sentences.
 - Failing tests alone are not "partly". They count only if the person asked to make those tests pass, or the agent's own change broke them.
 - Polite wording can still be a correction ("Hmm, it should be a percentage"). A new or next request is not a correction.
-- Don't state numbers that aren't in the text below. Don't call the work verified or tested unless a test run below passed.
+- Don't state numbers that aren't in the text below. Don't call the work verified or tested unless a test run below passed, or requests
+  to a server below show it; then say that it was tried out that way.
 - Don't say that the agent looked at nothing, or answered from general knowledge, unless the evidence shows it.{look}
 - "missed": at most 2, usually empty.
 

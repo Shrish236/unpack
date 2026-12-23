@@ -35,6 +35,9 @@ class Change:
     deleted: bool = False
 
 
+_TRY_TOOL = re.compile(r"(?i)browser|playwright|puppeteer|devtools|postman|http_?request|api_?(?:test|call|request)")
+
+
 @dataclass
 class Event:
     step: int
@@ -64,6 +67,13 @@ class Event:
     @property
     def is_test(self) -> bool:
         return bool(self.shell and self.shell.ran_tests and not self.denied)
+
+    @property
+    def tries_out(self) -> bool:
+        """It used the running program: a request to a server, or a browser or API tool. Less than a test run, but not nothing."""
+        if not self.finished or self.denied:
+            return False
+        return bool(self.shell and self.shell.sent_requests) or (self.kind == "tool" and not self.failed and bool(_TRY_TOOL.search(self.name)))
 
     @property
     def edits_code(self) -> bool:

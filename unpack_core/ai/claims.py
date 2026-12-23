@@ -73,7 +73,7 @@ def check_claim(c: dict[str, Any], tl: Timeline) -> tuple[str, str, list[int]]:
     if c["type"] == "tests_pass":
         tests = [e for e in before if e.is_test and e.finished and e.shell]
         if not tests:
-            return ("unknown", "", []) if helpers else ("false", "no test was run in this session", [])
+            return ("unknown", "", []) if helpers or any(e.tries_out for e in before) else ("false", "no test was run in this session", [])
         last = tests[-1]
         result = last.shell.test_result if last.shell else "unknown"
         if result == "failed" and not c.get("whole"):

@@ -158,7 +158,7 @@ def timeline_json(atif_text: str, guidance: list[dict[str, Any]] | None) -> dict
     vcs = ((head.get("environments") or [{}])[0] or {}).get("vcs") or {}
     events = [{
         "step": e.step, "turn": e.turn, "kind": e.kind, "name": e.name, "text": _cut(e.text), "command": _cut(e.command, 1000), "path": e.path,
-        "output": _cut(e.output), "note": e.note, "paths": e.ext.get("paths", [])[:20], "test": e.is_test, "by_program": e.by_program, "time": e.time,
+        "output": _cut(e.output), "note": e.note, "paths": e.ext.get("paths", [])[:20], "test": e.is_test, "tried": e.tries_out, "by_program": e.by_program, "time": e.time,
         "state": "denied" if e.denied else "unfinished" if not e.finished else "failed" if e.failed else "ok",
         "changes": [{"path": c.path, "old": _cut(c.old or "", 1500), "new": _cut(c.new or "", 1500), "deleted": c.deleted} for c in e.changes[:20]],
     } for e in tl.events]

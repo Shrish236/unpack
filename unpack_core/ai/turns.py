@@ -43,7 +43,7 @@ def describe(e: Event, limit: int = 500, change: int = 300, output: int | None =
         line += f"\n    text: {as_data(e.text, 300)}"
     if e.changes and e.changes[0].new is not None and change:
         line += f"\n    new text: {as_data(e.changes[0].new, change)}"
-    important = e.failed or e.is_test
+    important = e.failed or e.is_test or e.tries_out
     if e.output and (important or output):
         most = 300 if output is None else max(output, 200) if important else min(output, 400) if e.kind in ("read", "search") and not full else output
         text = cut_output(e.output, most, words)
@@ -125,6 +125,8 @@ def measured(events: list[Event], tl: Timeline) -> str:
         parts.append(f"changed {', '.join(files[:8])}" + (f" and {len(files) - 8} more" if len(files) > 8 else ""))
     if tests:
         parts.append("tests: " + ", ".join(tests[-4:]))
+    if tried := [f"E{e.step}" for e in events if e.tries_out and not e.is_test]:
+        parts.append(f"tried the running program {len(tried)} times, last {tried[-1]}")
     if failed:
         parts.append("failed calls: " + ", ".join(failed[:8]))
     if turn.get("stop_reason") not in (None, "end_turn"):

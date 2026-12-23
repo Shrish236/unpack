@@ -38,7 +38,8 @@ _TEST_PROGRAMS = re.compile(
     r"make (?:\S+ )*(?:test|tests|check|test-\S+|unit|unittest)\b"
     r"|(?:python3?(?:\.\d+)? -m )?(?:pytest|py\.test)\b|python3?(?:\.\d+)? -m unittest\b"
     r"|python3? manage\.py test\b|tox\b|nox\b"
-    r"|(?:npm|yarn|pnpm|bun) (?:run )?(?:test|t)(?::\S+)?(?=\s|$)"
+    r"|(?:npm|yarn|pnpm|bun) (?:run )?(?:test|t|e2e|integration|smoke)(?:[:-]\S+)?(?=\s|$)|deno test\b"
+    r"|newman run\b|bru run\b|k6 run\b|hurl\b.* --test\b|(?:schemathesis|st) run\b|dredd\b|tavern-ci\b"
     r"|(?:jest|vitest|mocha|ava|playwright test|cypress run)\b"
     r"|go test\b|cargo (?:test|nextest)\b"
     r"|(?:mvn|\./mvnw|mvnw)\b.*\b(?:test|verify|integration-test)\b"
@@ -59,6 +60,19 @@ _PASSED = re.compile(
     re.MULTILINE,
 )
 _NONE_RAN = re.compile(r"no tests ran|collected 0 items|No tests found|no test files|Ran 0 tests")
+# A script that the agent wrote to test something has no known name or output, only signs.
+_RUNS_CODE = {"python", "python3", "node", "bash", "sh", "zsh", "ruby", "perl", "php", "deno", "bun", "ts-node", "tsx"}
+_REQUESTS = {"curl", "wget", "http", "https", "xh", "grpcurl"}
+_TEST_NAME = re.compile(r"^(?:tests?|e2e|smoke)(?:[_.-]|$)|[_.-](?:tests?|e2e|smoke|spec)$", re.IGNORECASE)
+_NOT_TEST_NAME = re.compile(r"data|set_?up|fixture|util|helper|server|config|seed", re.IGNORECASE)
+_TALLY = re.compile(
+    r"\b\d+\s*(?:/|of|out of)\s*\d+\s+(?:\w+\s+){0,2}(?:passed|passing|pass|succeeded|successful)\b|\b\d+ (?:\w+ )?passed\b"
+    r"|\b(?:passed|failed)\b\W{0,4}[:=]\W{0,4}\d+", re.IGNORECASE)
+_MARKS = re.compile(r"^\W{0,6}(?:(?:PASS|FAIL)(?:ED)?\b|[✅✓✔❌✗✘])", re.MULTILINE)
+_ABOUT_TESTS = re.compile(r"\b(?:tests?|expect\w*|status|passed|HTTP|[1-5]\d\d)\b", re.IGNORECASE)
+_OWN_FAILED = re.compile(r"\bfailed\b\W{0,4}[:=]\W{0,4}[1-9]|\b[1-9]\d* (?:\w+ )?failed\b|^\W{0,6}(?:FAIL(?:ED)?\b(?!\W{0,4}[:=])|[❌✗✘])", re.IGNORECASE | re.MULTILINE)
+_SHARE = re.compile(r"\b(\d+)\s*(?:/|of|out of)\s*(\d+)\s+(?:\w+\s+){0,2}(?:passed|passing|pass|succeeded|successful)\b", re.IGNORECASE)
+_CODE_REQUEST = re.compile(r"\b(?:requests|httpx|session|client|axios)\.(?:get|post|put|patch|delete|request)\(|\bfetch\(|\burlopen\(")
 _NOT_STARTED = re.compile(
     r"command not found|No module named|No rule to make target|Missing script|No such file or directory|"
     r"can't open file|not recognized as"
@@ -78,6 +92,8 @@ class ShellFacts:
     segments: list[str] = field(default_factory=list)  # each simple command, without its redirects
     installs: list[str] = field(default_factory=list)
     ran_tests: bool = False
+    own_tests: bool = False  # they were a script of the agent's own, not a known test program
+    sent_requests: bool = False  # it called a server, which is a way to try something out but not a test run
     test_result: str = "unknown"  # passed | failed | unknown
     clean: str = ""
     understood: bool = True
@@ -172,6 +188,34 @@ def test_result(output: str, exit_code: int | None, exit_is_reliable: bool) -> s
     return "unknown"
 
 
+def _own_result(output: str) -> str:
+    """Only what the output says: a script that ends well may still have found failures."""
+    shares = [(int(a), int(b)) for a, b in _SHARE.findall(output)]
+    if _OWN_FAILED.search(output) or any(a < b for a, b in shares):
+        return "failed"
+    return "passed" if _TALLY.search(output) or _MARKS.search(output) else "unknown"
+
+
+def _is_own_test(words: list[str]) -> bool:
+    name = words[0]
+    if name in _RUNS_CODE:
+        name = next((w for w in words[1:] if not w.startswith("-") and w not in ("run", "HEREDOC")), "")
+    elif not name.startswith("./") and not name.endswith(".sh"):
+        return False
+    stem = re.sub(r"\.\w+$", "", posixpath.basename(name))
+    return bool(name and _TEST_NAME.search(stem) and not _NOT_TEST_NAME.search(stem))
+
+
+def _is_request(words: list[str], text: str) -> bool:
+    """A call to a server whose answer matters. Fetching a file or an installer is none."""
+    if words[0] not in _REQUESTS or len(words) < 2 or _NOT_A_RUN.search(text) or re.search(r"//(?:[\w-]+\.)*(?:github|githubusercontent|pypi|npmjs|debian|ubuntu)\.", text):
+        return False
+    if words[0] == "wget":
+        return bool(re.search(r"--spider|-q?O\s?-", text))
+    saved = re.search(r"\s(?:-\w*O|--remote-name|-\w*o|--output)(?:\s+(\S+))?", text) if words[0] == "curl" else None
+    return saved is None or saved[1] == "/dev/null" or bool(re.search(r"\s(?:-w|--write-out)\b", text))
+
+
 def read_shell(
     command: str, output: str = "", exit_code: int | None = None, *, cwd: str = "", root: str = ""
 ) -> ShellFacts:
@@ -192,6 +236,7 @@ def read_shell(
     segments = _segments(parsed[0])
     cleaned: list[str] = []
     tests_at: list[int] = []
+    own = runs_code = False
     for i, (op, raw_words) in enumerate(segments):
         words, doc = _redirects(raw_words, facts, cwd, root, heredocs)
         words = _strip_wrappers(words)
@@ -215,6 +260,14 @@ def read_shell(
         ):
             facts.ran_tests = True
             tests_at.append(i)
+        elif _is_own_test(words) and not _NOT_A_RUN.search(text):
+            own = True
+        runs_code = runs_code or name in _RUNS_CODE | _REQUESTS or name.startswith("./") or name.endswith(".sh")
+        into = segments[i + 1] if i + 1 < len(segments) and segments[i + 1][0] == "|" else ("", [""])
+        if _is_request(words, text) and into[1][0] not in {"bash", "sh", "sudo", "tar"}:
+            facts.sent_requests = True
+        if name in _RUNS_CODE and _CODE_REQUEST.search(f"{text} {doc or ''}") or re.search(r"\$\(\s*curl\s", text):
+            facts.sent_requests = True
         if _INSTALLS.match(text):
             facts.installs.append(text)
         _effects(words, facts, cwd, root, piped=op in ("|", "|&"))
@@ -228,6 +281,12 @@ def read_shell(
         # `;` and `|` replace the test's exit code with the next command's; `&&` keeps a failure.
         reliable = all(op == "&&" for op, _ in after)
         facts.test_result = test_result(output, exit_code, reliable)
+    else:
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
+        marks = len(_MARKS.findall(plain)) >= 3 and _ABOUT_TESTS.search(plain)
+        if own or (runs_code and (_TALLY.search(plain) or marks)):
+            facts.ran_tests = facts.own_tests = True
+            facts.test_result = _own_result(plain)
     for name_ in ("reads", "writes", "deletes"):
         setattr(facts, name_, list(dict.fromkeys(getattr(facts, name_))))
     return facts
