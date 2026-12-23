@@ -106,14 +106,15 @@ const One = ({ f, sid }: { f: Finding; sid: string }) => (
 /** One problem: what happened, why, and what to do about it. */
 function Case({ all, n, sid }: { all: Finding[]; n: number; sid: string }) {
   const [f, ...rest] = all;
+  const files = f.type === "guidance_never_loads" && rest.length > 0;  // one for each file, not the same thing again
   const again = all.find((x) => x.repeated)?.repeated;
   return (
     <li className="problem">
       <span className="problem-no" aria-hidden="true">{n}</span>
       <div className="stack">
-        <div className="row"><h3>{f.title}</h3>{rest.length > 0 && <span className="chip warn">{all.length} times</span>}</div>
+        <div className="row"><h3>{files ? `${all.length} steering or skill files can never load` : f.title}</h3>{rest.length > 0 && !files && <span className="chip warn">{all.length} times</span>}</div>
         <dl className="facts">
-          {f.detail && <><dt>What happened</dt><dd>{plain(f.type === "rule_broken" ? f.detail.replace(" What happened: ", " The agent did: ") : f.detail)}</dd></>}
+          {f.detail && <><dt>What happened</dt><dd>{files && `${f.title}. `}{plain(f.type === "rule_broken" ? f.detail.replace(" What happened: ", " The agent did: ") : f.detail)}</dd></>}
           {reason(f) && <><dt>Why</dt><dd>{plain(reason(f))}</dd></>}
           {!reason(f) && WHY[f.type] && <><dt>Why it matters</dt><dd>{WHY[f.type]}</dd></>}
           {(next(f) || again) && <><dt>Next time</dt><dd>{next(f)} {again && <>This was seen in {plural(again.sessions, "session")} of the repository. <Link href={`/issues/${again.id}`}>{again.has_fix ? "See the suggested fix" : "See all cases"}</Link></>}</dd></>}

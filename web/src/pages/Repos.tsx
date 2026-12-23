@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api } from "../api";
 import type { Figures, FoundBy, IssueRow, Me, RepoDetail, RepoRow } from "../api";
 import { day, Gate, Head, Kpi, Link, num, Panel, pct, plural, useApi, useChange, when } from "../ui";
@@ -77,6 +77,14 @@ function Sources({ i }: { i: IssueRow }) {
 
 const SHOWN = 5;
 
+const Files = ({ list, children }: { list: IssueRow[]; children: ReactNode }) => (
+  <li className="finding">
+    <b>{list.length} steering or skill files can never load</b>
+    <p>{WHY.guidance_never_loads} Seen in up to {plural(Math.max(...list.map((i) => i.sessions)), "session")}.</p>
+    <details><summary>Show the files</summary><ul className="list">{children}</ul></details>
+  </li>
+);
+
 function Rows({ list, d }: { list: IssueRow[]; d: RepoDetail }) {
   const row = (i: IssueRow) => {
     const of = i.detail?.of || d.checked;
@@ -100,10 +108,14 @@ function Rows({ list, d }: { list: IssueRow[]; d: RepoDetail }) {
       </li>
     );
   };
+  // Several files that can never load are one thing to put right, so they take one row.
+  const together = list.filter((i) => i.type === "guidance_never_loads" && i.status === "open");
+  const shown = together.length > 1 ? list.filter((i) => i === together[0] || !together.includes(i)) : list;
+  const rows = (some: IssueRow[]) => <ul className="list">{some.map((i) => together.length > 1 && i === together[0] ? <Files key={i.id} list={together}>{together.map(row)}</Files> : row(i))}</ul>;
   return (
     <>
-      <ul className="list">{list.slice(0, SHOWN).map(row)}</ul>
-      {list.length > SHOWN && <details className="fold"><summary>Show {list.length - SHOWN} more</summary><ul className="list">{list.slice(SHOWN).map(row)}</ul></details>}
+      {rows(shown.slice(0, SHOWN))}
+      {shown.length > SHOWN && <details className="fold"><summary>Show {shown.length - SHOWN} more</summary>{rows(shown.slice(SHOWN))}</details>}
     </>
   );
 }
