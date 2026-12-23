@@ -180,14 +180,14 @@ def _figures(up: Upload) -> dict[str, Any]:
         return t if t.tzinfo else t.replace(tzinfo=UTC)
 
     try:
-        tools = tools_used(up.session)
+        tools, models = tools_used(up.session), build_timeline(up.session).models
     except (KeyError, TypeError, AttributeError):
-        tools = None
+        tools, models = None, []
     run = ((head.get("extensions") or {}).get(EXT) or {}).get("run")
     run = run if isinstance(run, dict) and run.get("kind") in RUN_KINDS else {}
     started = min(_time(head.get("start_time")) or datetime.now(UTC), datetime.now(UTC) + timedelta(minutes=5))
     return {
-        "title": head.get("title"), "model": str(((head.get("agent") or {}).get("model") or {}).get("name") or "unknown")[:200],
+        "title": head.get("title"), "model": ", ".join(str(m)[:200] for m in models[:10]) or "unknown",
         "started_at": started, "ended_at": _time(head.get("end_time")) or _time(last), "tools": tools,
         "run_kind": "likely_program" if run.get("kind", "person") == "person" and up.summary.started_by == "program" else run.get("kind", "person"), "run_id": str(run["run_id"])[:200] if run.get("run_id") else None, "run": run or None,
     }

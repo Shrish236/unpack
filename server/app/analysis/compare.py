@@ -61,7 +61,7 @@ def compare(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> dict[s
     notes = []
 
     def _like(r: dict[str, Any]) -> tuple[str, str, str]:
-        return r["agent"], r["model"], r["kind"]
+        return r["agent"], ", ".join(sorted(r["model"].split(", "))), r["kind"]  # the order of a session's models doesn't matter
 
     need = settings.ISSUE_MIN_SESSIONS
     shared = {_like(r) for r in before} & {_like(r) for r in after}

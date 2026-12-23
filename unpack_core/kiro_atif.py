@@ -30,7 +30,7 @@ from .kiro_transcript import (
 )
 from .schema import ATIF_VERSION, EXT, UNKNOWN
 
-CONVERTER_VERSION = 7
+CONVERTER_VERSION = 8
 MAX_TEXT = 200_000  # characters kept per message or tool output; longer ones are marked as cut
 
 # Kiro tool name -> ATIF shared action name. Names from CLI 2.x, 3.x and the desktop app.
@@ -164,6 +164,9 @@ def _canonical(name: str, args: dict[str, Any], exit_code: int | None) -> dict[s
     return {"type": kind, kind: body}
 
 
+_MODEL_NOTE = re.compile(r"(?m)^The current model is (.{1,200}?)\.?\s*$")
+
+
 def _cut(text: str) -> tuple[str, dict[str, Any] | None]:
     if len(text) <= MAX_TEXT:
         return text, None
@@ -193,6 +196,7 @@ class _Trajectory:
     workflows: dict[str, str] = field(default_factory=dict)  # started from here: id -> name
     _compaction: dict[str, Any] = field(default_factory=dict)
     credits: dict[str, float] = field(default_factory=dict)
+    model: str = ""  # the one in use now, as far as the log says it
     _calls: dict[str, tuple[Any, dict[str, Any]]] = field(default_factory=dict)
     _exec_turn: dict[str, dict[str, Any]] = field(default_factory=dict)
     _asked: Counter[str] = field(default_factory=Counter)
@@ -206,7 +210,7 @@ class _Trajectory:
         self.turns.append({
             "turn": len(self.turns) + 1, "started_at": ts or None, "complete": False,
             "first_step": len(self.steps) + 1,
-        })
+        } | ({"model": self.model} if self.model else {}))
         return self.turns[-1]
 
     def step(self, source: str, ts: str, rec_id: str, **body: Any) -> dict[str, Any]:
@@ -274,6 +278,8 @@ class _Trajectory:
             self._metadata(ts, rec_id, p)
         elif rec_type == "usage_summary":
             self._usage(p)
+        elif rec_type == "agent_note":
+            self._context_note(p)
         elif rec_type == "turn_end":
             t = self.turn()
             t["complete"] = True
@@ -283,6 +289,16 @@ class _Trajectory:
                 t["duration_ms"] = _parse_iso_ms(t["started_at"], ts)
         elif rec_type not in _QUIET:
             self.unknown[rec_type or "no_type"] += 1
+
+    def _context_note(self, p: dict[str, Any]) -> None:
+        """Kiro tells the agent which model it is with the first message, and again with the first one after a switch."""
+        text = _flatten_text(p.get("content"))
+        said = _MODEL_NOTE.findall(text) if text.startswith("<session_context>") else []
+        if not said:
+            return
+        self.model = "auto" if said[-1].startswith("Auto (") else said[-1]  # attached files come before it
+        if self.turns and not self.turns[-1]["complete"] and not self.turns[-1].get("execution_id"):
+            self.turns[-1]["model"] = self.model  # its message was written first
 
     def _user(self, ts: str, rec_id: str, p: dict[str, Any]) -> None:
         text = _flatten_text(p.get("content")).strip()
@@ -606,10 +622,20 @@ def convert_kiro_session(
     parent = str(raw_meta.get("parentSessionId") or "")
     if parent and meta.created_at:
         _mark_copied(main, meta.created_at)
+    shown = raw_meta.get("contextSnapshotModelDisplay")
+    if isinstance(shown, dict) and shown.get("modelId"):  # the log may have its display name
+        for t in main.turns:
+            if t.get("model") == shown.get("display"):
+                t["model"] = str(shown["modelId"])
     guidance_ext: Any = UNKNOWN
     agent: dict[str, Any] = {"name": "kiro-cli"}
-    if meta.model_id:
-        agent["model"] = {"name": meta.model_id}
+    # session.json has only the model that was chosen last, perhaps after the last message.
+    if model := next((t["model"] for t in reversed(main.turns) if t.get("model")), meta.model_id):
+        agent["model"] = {"name": model}
+        of = {t["turn"]: t.get("model") for t in main.turns}
+        for s in main.steps:  # in this format, a step without a model used the one above
+            if s["source"] == "agent" and (its := of.get(s["extensions"][EXT]["turn"])) and its != model:
+                s["model"] = {"name": its}
     if guidance is not None:
         agent["skills"] = [
             {"name": s["name"], "version": s["content_hash"]} | ({"description": s["description"]} if s.get("description") else {})

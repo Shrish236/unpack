@@ -71,7 +71,7 @@ export interface SessionDetail extends SessionRow {
   same_run: { parent: RunSession | null; steps: RunSession[] };
   tools: { name: string; calls: number; failed: number }[];
   timeline: { events: Event[]; skills: { name: string; why: string; state: "never_loads" | "not_loaded" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];
-    start: { branch: string | null; commit: string | null }; turns: { turn: number; credits: number | null; duration_ms: number | null; context_pct: number | null; copied?: boolean }[] } | null;
+    start: { branch: string | null; commit: string | null }; turns: { turn: number; credits: number | null; duration_ms: number | null; context_pct: number | null; copied?: boolean; model?: string }[] } | null;
 }
 export interface RepoRow { id: string; name: string; team: Ref & { personal: boolean }; sessions_30d: number; last_session: string | null; issues: number }
 export interface Figures {

@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { api, type RunSession, type SessionDetail } from "../api";
 import { Danger, day, EventLink, Gate, go, Head, Link, num, OUTCOME, OutcomeChip, Panel, plural, Problem, RunChip, took, useApi, useChange, when } from "../ui";
 import { Findings, plain, problemsOf } from "./Findings";
-import { Strip, Turns, turnsOf, type Turn } from "./Turns";
+import { modelsOf, Strip, Turns, turnsOf, type Turn } from "./Turns";
 
 export const CAUSE: Record<string, string> = {
   agent_mistake: "The agent made a mistake", guidance_not_loaded: "The rule was not loaded", guidance_not_followed: "The rule was loaded but not followed",
@@ -49,7 +49,7 @@ const LOADS: Record<string, string> = { always: "every time", on_match: "for mat
 const SKILL = { never_loads: "can never load", not_loaded: "not loaded", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
 /** What a reader needs in the first ten seconds: how it ended, what was wanted, what happened, and where the trouble was. */
 function Glance({ d, turns }: { d: SessionDetail; turns: Turn[] }) {
-  const problems = problemsOf(d), n = problems.length, cases = problems.flat().length;
+  const problems = problemsOf(d), n = problems.length, cases = problems.flat().length, models = modelsOf(turns);
   const fixed = [
     [num(d.credits), "credits"], [took(d.summary.duration_ms), "agent time"], [d.turns, d.turns === 1 ? "turn" : "turns"],
     [d.corrections, `${d.corrections === 1 ? "correction" : "corrections"} by ${d.run.kind === "person" ? "you" : "a person"}`], [`${d.failed_calls} of ${d.tool_calls}`, "tool calls failed"],
@@ -67,6 +67,7 @@ function Glance({ d, turns }: { d: SessionDetail; turns: Turn[] }) {
         {d.summary.summary && <><dt>What happened</dt><dd>{plain(d.summary.summary)}</dd></>}
         {d.summary.main_cause && <><dt>Main cause of trouble</dt><dd>{plain(d.summary.main_cause)}</dd></>}
       </dl>
+      {models.length > 1 && <p className="small">The model was switched during this session: {models.map((m, i) => <span key={m.name}>{i > 0 && "; "}<b>{m.name}</b> in turn{m.many && "s"} {m.turns}{m.credits !== null && ` (${num(m.credits, 2)} credits)`}</span>)}.</p>}
       <Strip turns={turns} />
       <ul className="figures">{fixed.map(([v, label]) => <li key={label}><b>{v}</b> {label}</li>)}</ul>
       {d.ai !== "done" && <p className="quiet">{d.ai === "waiting" ? "The AI review has not run yet, so this comes from the fixed checks alone." : "Written without AI."}</p>}

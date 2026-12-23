@@ -205,6 +205,14 @@ async def test_a_better_check_reaches_old_sessions_by_itself(ana, monkeypatch) -
     assert await _waiting() == 0
 
 
+async def test_all_models_of_a_session_are_shown(ana) -> None:
+    log = Log().model("opus").user("Plan it").say("A plan.").end().model("sonnet").user("Build it").say("Built.").end()
+    assert (await send(await ana.laptop(), upload(log))).status_code == 200
+    row = (await ana.web.get("/api/sessions")).json()["sessions"][0]
+    d = (await ana.web.get(f"/api/sessions/{row['id']}")).json()
+    assert row["model"] == d["model"] == "opus, sonnet" and [t["model"] for t in d["timeline"]["turns"]] == ["opus", "sonnet"]
+
+
 async def test_session_page_shows_skills_tools_and_where_it_began(ana) -> None:
     log = Log().user("Fix the stock").steering()
     for out, ok in (("error: timeout", False), ("3", True)):

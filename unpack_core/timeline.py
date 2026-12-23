@@ -172,6 +172,11 @@ class Timeline:
         return round(sum(known), 6) if known else None
 
     @property
+    def models(self) -> list[str]:
+        """The models that worked in this session, in the order of their first turn."""
+        return list(dict.fromkeys(t["model"] for t in self.turns if t.get("model") and not t.get("copied"))) or ([self.model] if self.model else [])
+
+    @property
     def subagents_changed_unknown(self) -> bool:
         """Work done by a subagent that the log doesn't let us see."""
         return any(not s["log_found"] or s["edits"] for s in self.subagents)

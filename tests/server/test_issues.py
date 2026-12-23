@@ -354,6 +354,8 @@ def _rows(hits: int, n: int, model: str = "m", **kw) -> list[dict]:
 def test_before_and_after_results() -> None:
     assert compare(_rows(12, 20), _rows(1, 20))["result"] == "improved"
     assert compare(_rows(1, 20), _rows(12, 20))["result"] == "got_worse"
+    assert compare(_rows(12, 20, "opus, sonnet"), _rows(1, 20, "sonnet, opus"))["notes"] == []  # the same two models
+    assert "different models" in compare(_rows(12, 20, "opus, sonnet"), _rows(1, 20, "opus"))["notes"][0]
     assert compare(_rows(6, 20), _rows(6, 20))["result"] == "still_happens"
     assert compare(_rows(6, 20), _rows(4, 20))["result"] == "still_happens"
     sure = compare(_rows(3, 3), _rows(0, 3))

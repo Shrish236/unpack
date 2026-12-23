@@ -41,7 +41,7 @@ const Row = memo(function Row({ e, bad, at }: { e: Event; bad: boolean; at: bool
 
 export interface Turn {
   turn: number; asked: string; did: string; open: string; trouble: string; read: boolean; events: Event[]; problems: number[]; copied: boolean;
-  credits: number | null; ms: number | null; context: number | null;
+  credits: number | null; ms: number | null; context: number | null; model: string;
 }
 
 const short = (s: string, most: number) => (s.length > most ? `${s.slice(0, most).trimEnd()}…` : s);
@@ -65,9 +65,26 @@ export function turnsOf(d: SessionDetail): Turn[] {
     return {
       turn, events: its, problems: problems.get(turn) ?? [], trouble: note?.trouble ?? "", copied: !!t?.copied, read: !!m,
       asked: m?.[1] || short(its.find((e) => e.kind === "user" && e.text)?.text ?? "", 300), did: m ? m[2] : short(said, 400) || note?.note || "", open: m?.[3] ?? "",
-      credits: t?.credits ?? null, ms: t?.duration_ms ?? null, context: t?.context_pct ?? null,
+      credits: t?.credits ?? null, ms: t?.duration_ms ?? null, context: t?.context_pct ?? null, model: t?.model ?? "",
     };
   });
+}
+
+/** Each model of the session with its turns and credits, in the order of their first turn. */
+export function modelsOf(turns: Turn[]) {
+  const by = new Map<string, Turn[]>();
+  for (const t of turns) if (t.model && !t.copied) by.set(t.model, [...(by.get(t.model) ?? []), t]);
+  return [...by].map(([name, its]) => {
+    const known = its.filter((t) => t.credits !== null);
+    return { name, turns: ranges(its.map((t) => t.turn)), many: its.length > 1, credits: known.length ? known.reduce((n, t) => n + t.credits!, 0) : null };
+  });
+}
+
+/** 1, 2, 3, 7 as "1–3, 7". */
+function ranges(n: number[]) {
+  const out: number[][] = [];
+  for (const x of n) if (out.length && out[out.length - 1][1] === x - 1) out[out.length - 1][1] = x; else out.push([x, x]);
+  return out.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(", ");
 }
 
 const start = (s: string) => plain(s).replace(/^[a-z](?=[a-z]* )/, (c) => c.toUpperCase());
@@ -91,6 +108,8 @@ export function Strip({ turns }: { turns: Turn[] }) {
 export function Turns({ d, turns }: { d: SessionDetail; turns: Turn[] }) {
   const flagged = useMemo(() => new Set(d.findings.filter((f) => f.counts).flatMap((f) => f.steps)), [d.findings]);
   const problems = useMemo(() => problemsOf(d), [d]);
+  const mixed = modelsOf(turns).length > 1;
+  const switched = new Set(turns.filter((t, i) => i > 0 && t.model && turns[i - 1].model && t.model !== turns[i - 1].model).map((t) => t.turn));
   const early = d.timeline?.events.filter((e) => e.turn <= 0) ?? [];
   const [only, setOnly] = useState(false);
   const [open, setOpen] = useState(() => new Set(turns.length === 1 ? [turns[0].turn] : []));
@@ -132,7 +151,8 @@ export function Turns({ d, turns }: { d: SessionDetail; turns: Turn[] }) {
             <div className="row">
               <h3>Turn {t.turn}</h3>
               {t.problems.map((n) => <span key={n} className="chip bad" title={problems[n - 1][0].title}>Problem {n}</span>)}
-              <span className="quiet">{t.copied ? "copied from an earlier session" : [t.credits !== null && `${num(t.credits, 3)} credits`, t.ms !== null && took(t.ms), t.context !== null && `${num(t.context, 0)}% of the context used`].filter(Boolean).join(" · ")}</span>
+              {switched.has(t.turn) && <span className="chip">Switched to {t.model}</span>}
+              <span className="quiet">{t.copied ? "copied from an earlier session" : [mixed && !switched.has(t.turn) && t.model, t.credits !== null && `${num(t.credits, 3)} credits`, t.ms !== null && took(t.ms), t.context !== null && `${num(t.context, 0)}% of the context used`].filter(Boolean).join(" · ")}</span>
             </div>
             <dl className="facts">
               {t.asked && <><dt>{t.events.some((e) => e.kind === "user" && e.by_program) ? "Instruction" : "Asked"}</dt><dd>{start(t.asked)}</dd></>}
