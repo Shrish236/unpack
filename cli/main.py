@@ -131,7 +131,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
     """One round in the foreground."""
     store, server = Store(), paths.server_url()
     settings = merged_settings(store, server)
-    runner = Runner(store, server=server, settings=settings, idle_seconds=0 if args.finish else 900, focus=args.repo)
+    runner = Runner(store, server=server, settings=settings, idle_seconds=0 if args.finish else 900, focus=args.repo, by_hand=True)
     if args.repo and (why := runner.left_out(args.repo)):
         print(f"{args.repo} is not watched: {why}. See `unpack only` and `unpack ignore`, or the settings on the website.", file=sys.stderr)
         return 1
@@ -226,7 +226,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     else:
         print("  AI review    off")
     if on_battery():
-        print("  On battery   old sessions are imported once the machine has power")
+        print("  On battery   sessions from before the installation wait for power. Start now: unpack sync")
     for r in store.rows("SELECT why, count(*) AS n FROM sessions WHERE state = 'failed' GROUP BY why ORDER BY n DESC LIMIT 5"):
         print(f"  Failed       {r['n']} sessions: {r['why'][:150]}")
     for d in dead[:5]:

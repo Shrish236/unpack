@@ -704,4 +704,5 @@ def test_sync_of_one_repository(home, repo, server, monkeypatch, capsys) -> None
     monkeypatch.setattr("cli.runner.on_battery", lambda: True)  # asked for by hand, so it doesn't wait for power
     assert main.main(["sync", "--repo", "acme/shop"]) == 0
     assert _states(store) == {"sess_shop": "finished"} and len(server.puts()) == 1
+    assert main.main(["sync"]) == 0 and _states(store)["sess_blog"] == "finished"  # the same without a name
     assert main.main(["sync", "--repo", "acme/typo"]) == 1 and "No Kiro sessions" in capsys.readouterr().err

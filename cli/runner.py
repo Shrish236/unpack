@@ -104,11 +104,12 @@ class NotSendable(ValueError):
 
 class Runner:
     def __init__(self, store: Store, *, server: str, settings: dict[str, Any] | None = None, kiro_dir: Path | None = None,
-                 idle_seconds: float = IDLE_SECONDS, ask: Any = None, focus: str | None = None) -> None:
+                 idle_seconds: float = IDLE_SECONDS, ask: Any = None, focus: str | None = None, by_hand: bool = False) -> None:
         self.store, self.server, self.kiro_dir, self.idle_seconds = store, server, kiro_dir, idle_seconds
         self.settings = settings or {}
         self.ask = ask
         self.focus = focus.lower() if focus else None  # look at this repository alone
+        self.by_hand = by_hand  # the user is waiting, so nothing waits for power
         self._repo_of: dict[tuple[str, ...], str] = {}
         self.started = float(store.note("first_run") or 0)
         if not self.started:
@@ -173,7 +174,7 @@ class Runner:
             imported = bool(row["imported"]) if row else mtime < self.started - self.idle_seconds
             (old if imported else live).append((mtime, folder, size, imported))
         done = 0
-        if old and self.focus is None and on_battery():  # today's work is still checked; the import of old sessions can wait for power
+        if old and not self.by_hand and on_battery():  # today's work is still checked; the import of old sessions can wait for power
             old = []
         if self.settings.get("ai", True) is not False and self.store.rows("SELECT 1 FROM sessions WHERE ai = 'off' AND state = 'finished' LIMIT 1"):
             with self.store.tx() as db:  # AI was turned on again: what was checked without it gets its review
