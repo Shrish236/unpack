@@ -44,7 +44,8 @@ def check_url(url: str) -> None:
 
 
 def call(
-    server: str, method: str, path: str, body: Any = None, *, token: str | None = None, timeout: float = 20.0, zip_body: bool = False
+    server: str, method: str, path: str, body: Any = None, *, token: str | None = None, timeout: float = 20.0, zip_body: bool = False,
+    website: bool = False,
 ) -> Any:
     check_url(server)
     headers = {"Accept": "application/json", "User-Agent": f"unpack-cli/{__version__}"}
@@ -55,6 +56,8 @@ def call(
         if zip_body:
             data = gzip.compress(data, 6)
             headers["Content-Encoding"] = "gzip"
+    if website:
+        headers["X-Unpack"] = "1"
     if token:
         headers["Authorization"] = f"Bearer {token}"
     host = urllib.parse.urlparse(server).hostname
@@ -79,3 +82,10 @@ def call(
         raise ApiError(exc.code, code, message) from exc
     except (OSError, ValueError) as exc:  # URLError, timeouts, resets, broken JSON
         raise Unreachable(f"could not reach {server}: {getattr(exc, 'reason', exc)}") from exc
+
+
+def approve_here(server: str, code: str) -> None:
+    """Approve a sign-in on the server of this computer, as its website would."""
+    if urllib.parse.urlparse(server).hostname not in LOCAL_HOSTS:
+        raise ValueError("only a server on this computer can be approved without a browser")
+    call(server, "POST", f"/api/device-requests/{urllib.parse.quote(code)}", {"approve": True}, website=True)

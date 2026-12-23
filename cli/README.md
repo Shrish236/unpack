@@ -10,13 +10,15 @@ your server's website.
 | `unpack only owner/name` | Look at this repository and no other (several names are fine). `--all` ends it; no name shows the choice |
 | `unpack ignore owner/name` | Never look at a repository |
 | `unpack sync`, `unpack sync --repo owner/name` | Check and send now, everything or one repository |
-| `unpack login`, `logout`, `start`, `stop`, `uninstall` | As they say |
+| `unpack login`, `logout`, `start`, `stop` | As they say |
+| `unpack server` | The Unpack server on this computer, if there is one: `start`, `stop`, `restart` |
+| `unpack uninstall` | Removes everything Unpack made here, with a local server and its database. `--keep-data` keeps results and settings. |
 
 In all of these, `.` stands for the repository of the current folder.
 
 A repository can decide for everyone with a file `.unpack.yml`: `capture: off` sends nothing, `capture: metadata` sends numbers and
 results without any text.
 
-On battery, sessions from before the installation wait until the machine has power. `unpack uninstall` asks first if some results were not sent yet.
+On battery, sessions from before the installation wait until the machine has power. `unpack uninstall` lists what goes and asks first.
 
 Results wait on this machine while the server can't be reached. Passwords and keys are removed before anything is stored or sent.

@@ -47,6 +47,17 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: make cli-wheel
       - run: uv tool install --python 3.12 dist/cli/*.whl && unpack --version
+  install:
+    # The two commands of the README, on a clean computer.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./install.sh --server local
+      - run: curl -fsS localhost:8000/readyz && ~/.local/bin/unpack status
+      - run: ./install.sh --server local  # an update
+      - run: ~/.local/bin/unpack uninstall --yes
+      - run: test ! -e ~/.local/share/unpack && test -z "$(docker volume ls -q --filter name=unpack)"
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -25,15 +25,71 @@ All checks are marked experimental until they are at least 90% right on a labell
 - Session texts are encrypted on the server and deleted after 90 days, results after a year. Both can be changed.
 - You can leave out repositories, send no text at all, turn AI off, or delete everything.
 
-## Run it locally
+## Install
 
-You need Python 3.12, Node 22, Docker (for Postgres) and [uv](https://docs.astral.sh/uv/).
+You need macOS or Linux, git and curl. Unpack brings its own Python.
+
+```bash
+git clone https://github.com/Shrish236/unpack.git && cd unpack
+```
+
+```bash
+./install.sh
+```
+
+This installs the laptop program, signs you in through the browser and starts it in the background. Your sessions of the last 90 days then appear
+on the website. To begin with one repository, add `--only owner/name`.
+
+> **The Unpack cloud is not open yet**, so for now this command only says so. Use `--server local` below, or `--server https://your-host` for
+> [a server of your own](deploy/README.md).
+
+**Update:** `git pull`, then the same install command again. Your sign-in, settings and data stay.
+
+**Remove everything:**
+
+```bash
+unpack uninstall
+```
+
+It lists what goes, asks once, and removes the program, its settings, the sign-in and the results on this computer. With a local server, that goes
+too, with its database. Then delete the folder. If the installation is broken, or you started things by hand, use `./uninstall.sh` in this folder.
+Kiro's own sessions and your repositories are never touched.
+
+## For developers: everything on your own computer
+
+Docker has to be running, because the database lives in it. One command sets up the database, the server, the website and the laptop program:
+
+```bash
+./install.sh --server local
+```
+
+Then open http://localhost:8000. No sign-in and no API key are needed, and everything keeps running after a restart of the computer. If the port
+is taken, add `--port 8010`.
+
+| Command | What it does |
+| --- | --- |
+| `unpack status` | How many sessions were looked at, sent, and reviewed by AI |
+| `unpack server` | Whether the local server runs, and where its settings and logs are. Also `start`, `stop` and `restart`. |
+| `unpack only owner/name` | Look at this repository alone |
+| `unpack check` | In a repository: how each steering and skill file loads, and which can never load. Needs no server. |
+
+**Fixes need no API key.** For each one, Unpack starts a new Kiro session (or Claude Code, if there is no Kiro) with your own sign-in: no tools, no
+files, deleted afterwards. `LOCAL_AI` in the server's settings chooses the agent.
+
+**Pull requests:** press *Connect GitHub* in the settings or on a suggested fix. GitHub then asks you to create a small app (everything is
+filled in), to choose repositories, and to sign in. The app belongs to you, can only add branches and pull requests, and its key stays encrypted
+in your database. After a merge, the page shows it within a minute.
+
+### Changing the code
+
+To see a change, run the install command again. Or run the parts by hand, with reload; this needs Python 3.12, Node 22 and
+[uv](https://docs.astral.sh/uv/):
 
 ```bash
 make install && cp .env.example .env
 ```
 
-Fill in the two secrets in `.env`, then:
+Fill in the two secrets in `.env`, stop an installed server with `unpack server stop`, then:
 
 ```bash
 docker compose up -d postgres && alembic -c server/alembic.ini upgrade head && make build-ui cli-wheel
@@ -47,20 +103,6 @@ make dev-server
 make dev-worker
 ```
 
-Then open http://localhost:8000 and paste the command it shows into a terminal. It starts with every repository you used Kiro in during the last
-90 days. To begin with one, put ` -s -- --only owner/name` after the command, or run `unpack only owner/name` later.
-
-`unpack check` in a repository shows how each steering and skill file loads, and which can never load. It needs no session, server or AI.
-
-**Fixes need no API key.** For each one, the worker starts a new Kiro session (or Claude Code, if there is no Kiro) with your own sign-in: no
-tools, no files, deleted afterwards. So start the worker as yourself, as above, not in Docker. `LOCAL_AI` in `.env` chooses the agent.
-
-**Pull requests:** press *Connect GitHub* in the settings or on a suggested fix. GitHub then asks you to create a small app (everything is
-filled in), to choose repositories, and to sign in. The app belongs to you, can only add branches and pull requests, and its key stays encrypted
-in your database. After a merge, the page shows it within a minute.
-
-> The migration to version 0.4 deletes the tables of the earlier, server-side analysis.
-
 ## The parts
 
 | Folder | What it is |
@@ -69,7 +111,8 @@ in your database. After a merge, the page shows it within a minute.
 | `cli/` | The [laptop program](cli/README.md) |
 | `server/` | API and worker (FastAPI, Postgres) |
 | `web/` | The website |
-| `packaging/` | Install script and signed releases |
+| `install.sh`, `uninstall.sh` | The two commands above |
+| `packaging/` | Laptop installer that each server hands out, and signed releases |
 | `deploy/` | [Running it on a server](deploy/README.md) |
 
 ## Tests and scores

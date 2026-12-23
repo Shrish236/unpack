@@ -1,4 +1,4 @@
-"""Runs `unpack run` in the background: launchd on macOS, systemd on Linux. No administrator rights needed."""
+"""Runs Unpack's programs in the background: launchd on macOS, systemd on Linux. No administrator rights needed."""
 
 from __future__ import annotations
 
@@ -7,18 +7,32 @@ import platform
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-LABEL = "dev.unpack.agent"
-UNIT = "unpack.service"
 OLD = {"Darwin": Path("Library/LaunchAgents/dev.unpack.kiro-watch.plist"), "Linux": Path(".config/systemd/user/unpack-kiro-watch.service")}
 
 
-def service_path() -> Path | None:
+@dataclass(frozen=True)
+class Job:
+    """One background program."""
+
+    label: str
+    unit: str
+    about: str
+    args: tuple[str, ...] = ()  # none: `unpack run`
+    folder: str = ""
+    log: str = "/dev/null"
+
+
+AGENT = Job("dev.unpack.agent", "unpack.service", "checks AI coding sessions on this machine")
+
+
+def service_path(job: Job = AGENT) -> Path | None:
     return {
-        "Darwin": Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist",
-        "Linux": Path.home() / ".config" / "systemd" / "user" / UNIT,
+        "Darwin": Path.home() / "Library" / "LaunchAgents" / f"{job.label}.plist",
+        "Linux": Path.home() / ".config" / "systemd" / "user" / job.unit,
     }.get(platform.system())
 
 
@@ -39,21 +53,22 @@ def _environment() -> dict[str, str]:
     return env
 
 
-def plist() -> str:
-    args = "".join(f"<string>{escape(a)}</string>" for a in command())
+def plist(job: Job = AGENT) -> str:
+    args = "".join(f"<string>{escape(a)}</string>" for a in job.args or command())
     env = "".join(f"<key>{escape(k)}</key><string>{escape(v)}</string>" for k, v in _environment().items())
+    folder = f"\n  <key>WorkingDirectory</key><string>{escape(job.folder)}</string>" if job.folder else ""
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>{LABEL}</string>
+  <key>Label</key><string>{job.label}</string>{folder}
   <key>ProgramArguments</key><array>{args}</array>
   <key>EnvironmentVariables</key><dict>{env}</dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
   <key>ProcessType</key><string>Background</string>
-  <key>StandardOutPath</key><string>/dev/null</string>
-  <key>StandardErrorPath</key><string>/dev/null</string>
+  <key>StandardOutPath</key><string>{escape(job.log)}</string>
+  <key>StandardErrorPath</key><string>{escape(job.log)}</string>
 </dict></plist>
 """
 
@@ -62,20 +77,22 @@ def _quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
 
 
-def unit() -> str:
+def unit(job: Job = AGENT) -> str:
     env = "\n".join(f"Environment={_quote(f'{k}={v}')}" for k, v in _environment().items())
+    folder = f"\nWorkingDirectory={job.folder.replace('%', '%%')}" if job.folder else ""
+    out = "null" if job.log == "/dev/null" else f"append:{job.log.replace('%', '%%')}"
     return f"""[Unit]
-Description=Unpack: checks AI coding sessions on this machine
+Description=Unpack: {job.about}
 
 [Service]
-{env}
-ExecStart={" ".join(_quote(a) for a in command())}
+{env}{folder}
+ExecStart={" ".join(_quote(a) for a in job.args or command())}
 Restart=always
 RestartSec=30
 Nice=10
 CPUWeight=20
-StandardOutput=null
-StandardError=null
+StandardOutput={out}
+StandardError={out}
 
 [Install]
 WantedBy=default.target
@@ -90,49 +107,49 @@ def _run(*cmd: str) -> tuple[bool, str]:
     return res.returncode == 0, res.stderr.strip()
 
 
-def install() -> tuple[bool, str]:
+def install(job: Job = AGENT) -> tuple[bool, str]:
     """Write and start the service. Returns (running, note)."""
     _remove_old()
-    path = service_path()
+    path = service_path(job)
     if path is None:
         return False, "No background service on this system. Keep `unpack run` running yourself."
     path.parent.mkdir(parents=True, exist_ok=True)
     if platform.system() == "Darwin":
-        path.write_text(plist(), encoding="utf-8")
+        path.write_text(plist(job), encoding="utf-8")
         domain = f"gui/{os.getuid()}"
-        _run("launchctl", "bootout", f"{domain}/{LABEL}")
+        _run("launchctl", "bootout", f"{domain}/{job.label}")
         for wait in (0, 1, 2, 4):  # macOS needs a moment to end the old one
             time.sleep(wait)
             ok, note = _run("launchctl", "bootstrap", domain, str(path))
             if ok:
                 break
     else:
-        path.write_text(unit(), encoding="utf-8")
+        path.write_text(unit(job), encoding="utf-8")
         _run("systemctl", "--user", "daemon-reload")
-        ok, note = _run("systemctl", "--user", "enable", "--now", UNIT)
+        ok, note = _run("systemctl", "--user", "enable", "--now", job.unit)
         if ok:
-            ok, note = _run("systemctl", "--user", "restart", UNIT)
+            ok, note = _run("systemctl", "--user", "restart", job.unit)
     if ok:
         return True, ""
     return False, f"The background service could not start ({note[:200] or 'no reason given'}). Run `unpack run` to start it by hand."
 
 
-def running() -> bool:
+def running(job: Job = AGENT) -> bool:
     if platform.system() == "Darwin":
-        return _run("launchctl", "print", f"gui/{os.getuid()}/{LABEL}")[0]
-    return platform.system() == "Linux" and _run("systemctl", "--user", "is-active", "--quiet", UNIT)[0]
+        return _run("launchctl", "print", f"gui/{os.getuid()}/{job.label}")[0]
+    return platform.system() == "Linux" and _run("systemctl", "--user", "is-active", "--quiet", job.unit)[0]
 
 
-def remove() -> bool:
+def remove(job: Job = AGENT) -> bool:
     _remove_old()
-    path = service_path()
+    path = service_path(job)
     if path is None or not path.exists():
         return False
     if platform.system() == "Darwin":
-        _run("launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}")
+        _run("launchctl", "bootout", f"gui/{os.getuid()}/{job.label}")
         path.unlink()
     else:
-        _run("systemctl", "--user", "disable", "--now", UNIT)
+        _run("systemctl", "--user", "disable", "--now", job.unit)
         path.unlink(missing_ok=True)
         _run("systemctl", "--user", "daemon-reload")
     return True
