@@ -605,6 +605,18 @@ async def test_all_tiers_are_collated_and_dismissed_results_are_not(ana) -> None
     assert {i["type"]: i["detail"]["found_by"] for i in repo["issues"]} == {"drift": {"tier2": 3}, "false_claim": {"tier1": 3}}
 
 
+async def test_what_the_ai_review_took_back_counts_nowhere(ana) -> None:
+    def fill(i: int, body: dict) -> None:
+        _add(body, "ends_with_failing_tests", "make test", verdict="wrong", verdict_reason="They passed in E9.")
+
+    repo = await _many(ana, 3, fill)
+    assert repo["issues"] == []
+    row = (await ana.web.get("/api/sessions")).json()["sessions"][0]
+    assert row["problems"] == 0
+    kept = [f for f in (await ana.web.get(f"/api/sessions/{row['id']}")).json()["findings"] if f["verdict"] == "wrong"]
+    assert kept and not kept[0]["counts"] and kept[0]["verdict_reason"] == "They passed in E9."
+
+
 async def test_what_was_said_about_one_command_does_not_hide_the_habit(ana) -> None:
     from server.app.models import SessionFinding
 

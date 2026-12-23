@@ -12,6 +12,8 @@ Works with [Kiro](https://kiro.dev) today. Other agents need only a converter to
 2. **Lets a small AI review each session**, through your own Kiro sign-in and inside a daily credit limit.
    - *Tier 1* reads the session turn by turn and hands its notes on to the next turn. It also judges whether a problem had a good reason, and
      finds claims that are not true ("all tests pass"). Long tool output is shortened; no turn and no tool call is left out.
+     After the notes on a turn it also judges what the fixed checks found there. It adds a one-line reason, or takes back a finding that a check got
+     wrong. That needs an event in the log as proof and a second look; the session page then lists it only under "How Unpack finds these".
    - *Tier 2* compares the whole session with the request. For a long session it starts from an overview of every turn.
    - Code checks the answers of both.
 3. **Finds what keeps coming back** across the sessions of a repository, on the server. A clear problem is listed from 3 sessions on; small things

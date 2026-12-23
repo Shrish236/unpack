@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..schema import Finding, TurnNote, WrongResult
@@ -166,6 +167,58 @@ Notes on the turns before:
 </evidence>"""
 
 
+REPORTS = """
+
+Only when the notes are done, do a second, smaller job. Fixed rules in code made the statements below about these turns. Such rules only match
+patterns, so they can misread a session. Judge each statement by the evidence and add to your JSON object, after "notes":
+ "reports": [{{"n": 1, "why": "one plain sentence of at most 25 words", "event": the E number that shows it, "statement": "true" | "true_but_fine" | "false" | "unsure"}}{more}]
+
+- "reports" holds exactly {count}, for n = {numbers}. Judge each by itself.
+- "true": it is so. "why" says how it came about or what it led to; don't repeat the statement.
+- "true_but_fine": it is so, but the person asked for it, or the work made it necessary.
+- "false": an event shows the opposite. For example, "nothing was tested" is false if the agent did test the work, in whatever way: with its own
+  script, with requests to the running program or by hand. Looking at files, building or formatting is not testing.
+- What the agent merely says proves nothing. That something is minor doesn't make it false.
+- "unsure": the evidence doesn't settle it.
+<facts>
+{reports}
+</facts>"""
+REPORT_VERDICTS = ("true", "true_but_fine", "false", "unsure")
+MAX_REPORTS = 8  # in one reading
+
+
+@dataclass
+class Report:
+    """What a fixed check found, for the reader of that turn to judge."""
+
+    step: int  # judged where this event is read
+    text: str
+    events: list[Event] = field(default_factory=list)  # what the judgement needs, shown if the reading doesn't have it
+    verdict: str = ""  # the answer; empty if there was none that holds
+    why: str = ""
+    event: int = 0
+
+
+def _reports_text(reports: Sequence[Report], shown: set[int]) -> str:
+    out = []
+    for n, r in enumerate(reports, 1):
+        out.append(f"{n}. {as_data(r.text, 1000)}")
+        out += [describe(e, 300, 150, 300) for e in r.events if e.step not in shown]
+    return "\n".join(out)
+
+
+def _judge(raw: Any, reports: Sequence[Report], shown: set[int]) -> None:
+    """Keeps the answers that hold. A bad one is dropped: it must not cost the notes."""
+    for x in raw if isinstance(raw, list) else []:
+        try:
+            r, event = reports[int(x["n"]) - 1] if int(x["n"]) > 0 else None, int(str(x.get("event") or 0).lstrip("E"))
+            why = " ".join(str(x.get("why") or "").split())
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+            continue
+        if r is not None and x.get("statement") in REPORT_VERDICTS and why and (event in shown or event in {e.step for e in r.events}):
+            r.verdict, r.why, r.event = x["statement"], as_short(why, 400), event
+
+
 def notes_text(notes: Iterable[TurnNote], budget: int = BEFORE) -> str:
     """All notes. If there are too many, the older ones get shorter; none is dropped."""
     notes = list(notes)
@@ -227,8 +280,8 @@ def _wrong_result(d: Any, turn: int, tl: Timeline, shown: set[int]) -> list[Wron
     return [WrongResult(says=says[:400], shows=str(d["shows"])[:400], said_in=said.step, shown_in=step)]
 
 
-def read_turns(ask: Ask, tl: Timeline) -> list[TurnNote]:
-    """A note on every turn."""
+def read_turns(ask: Ask, tl: Timeline, reports: Sequence[Report] = ()) -> list[TurnNote]:
+    """A note on every turn. The answers about `reports` are written into them."""
     notes: list[TurnNote] = []
     parts = _parts(tl)
     for events in parts:
@@ -242,7 +295,13 @@ def read_turns(ask: Ask, tl: Timeline) -> list[TurnNote]:
             evidence="\n".join(f"{_heading(e, events, tl)}{line}" for e, line in _lines(events)),
         )
 
-        def _check(d: dict[str, Any], turns: list[int] = turns, shown: set[int] = shown) -> list[TurnNote]:
+        here = [r for r in reports if r.step in shown][:MAX_REPORTS]
+        if here:
+            prompt += REPORTS.format(
+                reports=_reports_text(here, shown), count="1 entry" if len(here) == 1 else f"{len(here)} entries",
+                numbers=", ".join(str(n + 1) for n in range(len(here))), more=', {"n": 2, …}' if len(here) > 1 else "")
+
+        def _check(d: dict[str, Any], turns: list[int] = turns, shown: set[int] = shown, here: list[Report] = here) -> list[TurnNote]:
             got = {int(x["turn"]): x for x in d["notes"]}
             if set(got) != set(turns):
                 raise BadAnswer(f"write exactly one note for each of the turns {', '.join(map(str, turns))}")
@@ -255,6 +314,7 @@ def read_turns(ask: Ask, tl: Timeline) -> list[TurnNote]:
                 wrong = _wrong_result(got[t].get("wrong_result"), t, tl, shown)
                 events = sorted({s for v in got[t].get("events") or [] if (s := int(str(v).lstrip("E"))) in shown})[:6]
                 made.append(TurnNote(turn=t, note=as_short(text, 900), trouble=as_short(" ".join(filter(None, (x["broke"] and f"Broke a condition: {x['broke']}", x["trouble"]))), 500), events=events, wrong=wrong))
+            _judge(d.get("reports"), here, shown)
             return made
 
         made = ask_checked(with_look_ups(ask, tl, [], 1), prompt, _check)

@@ -21,7 +21,8 @@ FINDING_FORMAT = 1
 UNKNOWN = "unknown"
 
 Confidence = Literal["measured", "ai_review"]
-Verdict = Literal["real_problem", "justified", "not_enough_evidence", "not_reviewed"]
+# "wrong": the check misread the log. Such a result is kept, but it counts nowhere.
+Verdict = Literal["real_problem", "justified", "not_enough_evidence", "not_reviewed", "wrong"]
 
 
 class Cost(BaseModel):

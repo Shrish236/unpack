@@ -98,8 +98,9 @@ function Folded({ title, list, sid }: { title: string; list: Finding[]; sid: str
 const SHOWN = 3;
 
 export function Findings({ d }: { d: SessionDetail }) {
+  const misread = d.findings.filter((f) => f.verdict === "wrong");
   const real = d.findings.filter((f) => f.counts);
-  const rest = d.findings.filter((f) => !f.counts);
+  const rest = d.findings.filter((f) => !f.counts && !misread.includes(f));
   const dismissed = rest.filter((f) => f.marked_wrong || f.verdict === "justified");
   const open = rest.filter((f) => !dismissed.includes(f));
   const notes = open.filter((f) => f.severity === "info");
@@ -119,7 +120,8 @@ export function Findings({ d }: { d: SessionDetail }) {
         <details className="fold">
           <summary>How Unpack finds these</summary>
           <p className="quiet">A <b>fixed check</b> is a rule in Unpack's code that reads the session log, for example "the same command failed three times with no change between". It uses no AI, and it can't
-            know your reasons. The <b>AI review (Tier 1)</b> then judges the ones where reasons matter, and the <b>AI summary (Tier 2)</b> compares the whole session with the request.</p>
+            know your reasons. The <b>AI review (Tier 1)</b> reads every turn, says why each finding happened and takes back those that the check got wrong, and the <b>AI summary (Tier 2)</b> compares the whole session with the request.</p>
+          {misread.length > 0 && <details><summary>Taken back by the AI review ({misread.length})</summary><ul className="bullets">{misread.map((f) => <li key={f.id}>{f.title}. {plain(f.verdict_reason)}</li>)}</ul></details>}
           {d.findings.some((f) => f.experimental) && <p className="quiet">These checks are new, and their accuracy has not been measured on enough sessions yet. "Not a problem" takes a wrong one out of the count.</p>}
         </details>
       )}

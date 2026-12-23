@@ -16,7 +16,13 @@ from typing import Any
 
 from unpack_core.ai import PROMPT_VERSION, AIUnavailable
 from unpack_core.ai.claims import false_claims, wrong_results
-from unpack_core.ai.review import review_finding, worth_reviewing
+from unpack_core.ai.review import (
+    reports_on,
+    review_finding,
+    take_answers,
+    without_misread,
+    worth_reviewing,
+)
 from unpack_core.ai.summary import ai_summary, code_summary
 from unpack_core.ai.turns import read_turns
 from unpack_core.checks import check_versions, run_checks
@@ -377,12 +383,15 @@ class Runner:
         if later:
             return findings, summary, "waiting"
         try:
-            notes = read_turns(ask, tl)
-            summary = summary.model_copy(update={"turn_notes": notes})
+            findings = findings + (false_claims(ask, tl) or [])
+            reports = reports_on(findings, tl, ws)
+            notes = read_turns(ask, tl, list(reports.values()))
+            findings = take_answers(ask, findings, reports, tl, ws, notes)
+            summary = without_misread(summary, findings, tl).model_copy(update={"turn_notes": notes})
             for f in worth_reviewing(findings):
                 findings[findings.index(f)] = review_finding(ask, f, tl, ws, notes)
-            findings = findings + wrong_results(notes) + (false_claims(ask, tl) or [])
-            answer = ai_summary(ask, tl, findings, summary, notes)
+            findings = findings + wrong_results(notes)
+            answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes)
             if answer is not None:
                 summary, extra = answer
                 findings = findings + extra

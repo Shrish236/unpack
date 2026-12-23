@@ -319,7 +319,7 @@ async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, 
 def level_of(kind: str, severity: str, verdict: str) -> str | None:
     """How much a result says. "problem": something went wrong. "habit": small by itself, but it adds up when it happens again and again.
     "maybe": a question that no review has answered. None: it was fine, nobody can tell, or it isn't the repository's business."""
-    if verdict in ("justified", "not_enough_evidence"):
+    if verdict in ("justified", "not_enough_evidence", "wrong"):
         return None
     if severity == "problem" or verdict == "real_problem":
         return "problem"
@@ -371,7 +371,7 @@ async def recheck(db: AsyncSession, row: Session) -> bool:
     merged = []
     for f in fresh:
         o = old.get(f.key)
-        if o is not None and o.verdict != "not_reviewed":
+        if o is not None and (o.verdict != "not_reviewed" or o.verdict_reason):
             f = f.model_copy(update={"verdict": o.verdict, "verdict_reason": o.verdict_reason, "cause": o.cause})
         merged.append(f)
     have = {f.key for f in merged}

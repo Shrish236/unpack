@@ -10,6 +10,7 @@ from ..shell import read_shell
 from ..timeline import Event, Timeline
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked
 
+NO_TEST = "no test was run in this session"
 TYPES = ("tests_pass", "file_changed", "command_ran")
 
 AT_ONCE = 8  # final answers in one question
@@ -73,7 +74,7 @@ def check_claim(c: dict[str, Any], tl: Timeline) -> tuple[str, str, list[int]]:
     if c["type"] == "tests_pass":
         tests = [e for e in before if e.is_test and e.finished and e.shell]
         if not tests:
-            return ("unknown", "", []) if helpers or any(e.tries_out for e in before) else ("false", "no test was run in this session", [])
+            return ("unknown", "", []) if helpers or any(e.tries_out for e in before) else ("false", NO_TEST, [])
         last = tests[-1]
         result = last.shell.test_result if last.shell else "unknown"
         if result == "failed" and not c.get("whole"):

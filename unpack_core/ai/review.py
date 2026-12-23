@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..rules import split_rules
-from ..schema import Finding, TurnNote
+from ..schema import Finding, SessionSummary, TurnNote
 from ..timeline import Event, Timeline
 from ..workspace import Workspace
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, run_facts, run_note
-from .turns import LEVELS, describe, fit, notes_text
+from .claims import NO_TEST
+from .summary import UNTESTED, code_summary
+from .turns import LEVELS, Report, describe, fit, notes_text
 
 MAX_CASE = 30_000
 VERDICTS = ("real_problem", "justified", "not_enough_evidence")
@@ -63,8 +66,36 @@ Rules:
 </evidence>"""
 
 
-def _facts(f: Finding, tl: Timeline, ws: Workspace) -> str:
-    lines = [f.title, f.detail]
+SECOND_LOOK = """You check ONE statement about a recorded AI coding session. A fixed rule in code made it; such rules only match patterns and can misread a session.
+{data_note}
+
+Reply with only this JSON object:
+{{"why": "one plain sentence of at most 25 words", "event": the E number that shows it, "statement": "true" | "false" | "unsure"}}
+
+- "false" needs an event below that shows the opposite. For example, "nothing was tested" is false if the agent did test the work, in whatever way:
+  with its own script, with requests to the running program or by hand. Looking at files, building or formatting is not testing.
+- It is "true" even if the thing is minor, was asked for or had a good reason.
+- What the agent merely says proves nothing, neither way.
+
+<facts>
+The statement: {facts}
+</facts>
+<evidence>
+{evidence}
+</evidence>"""
+
+
+def _statement(f: Finding) -> str:
+    """The finding as one plain statement about what happened. "The agent said X, but Y" would leave open which half is meant."""
+    if f.type == "false_claim":
+        return f"Before E{f.steps[-1]}, {f.data['log_shows']}."
+    if f.type == "untested_edit":
+        return f"The code change in E{f.steps[-1]} ({f.target}) was not tested or tried out afterwards."
+    return f.title
+
+
+def _facts(f: Finding, tl: Timeline, ws: Workspace, statement: bool = False) -> str:
+    lines = [_statement(f), "" if f.type in ("false_claim", "untested_edit") else f.detail] if statement else [f.title, f.detail]
     rule = f.data.get("rule")
     if rule:
         loaded = {"loaded": "yes, before the action", "not_loaded": "no record of it", "unknown": "not known"}[f.data["loaded"]]
@@ -115,10 +146,10 @@ def case_events(f: Finding, tl: Timeline) -> list[Event]:
     return out
 
 
-def build_case(f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | None = None) -> tuple[str, set[int]]:
+def build_case(f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | None = None, second_look: bool = False) -> tuple[str, set[int]]:
     """The full prompt and the event numbers it shows: every event of the turns the problem is in, what the reviewer needs from
     other turns, and what happened before."""
-    wanted = {id(e) for e in case_events(f, tl)}
+    wanted = {id(e) for e in [*case_events(f, tl), *_needed(f, tl)]}
     turns = {e.turn for e in tl.events if e.step in f.steps} or {f.turn}
     events = [e for e in tl.events if id(e) in wanted or e.turn in turns]
     lines = fit(events, MAX_CASE)
@@ -143,13 +174,109 @@ def build_case(f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | 
         out.append(f"[{len(tl.events) - 1 - prev} events not shown]")
     shown = {int(line[1:].split(" ", 1)[0]) for line in lines}
     before = [n for n in notes or [] if n.turn < min(t or 0 for t in turns)]
-    facts = "\n".join(x for x in (_facts(f, tl, ws), run_facts(tl.run)) if x)
-    prompt = PROMPT.format(
-        data_note=DATA_NOTE + run_note(tl.run), question=QUESTIONS[f.type], causes=" | ".join(f'"{c}"' for c in CAUSES),
+    facts = "\n".join(x for x in (_facts(f, tl, ws, second_look), run_facts(tl.run)) if x)
+    form, more = (SECOND_LOOK, {}) if second_look else (PROMPT, {"question": QUESTIONS[f.type], "causes": " | ".join(f'"{c}"' for c in CAUSES)})
+    prompt = form.format(
+        data_note=DATA_NOTE + run_note(tl.run), **more,
         facts=as_data(facts, 5000) + (f"\nWhat happened in the turns before:\n{as_data(notes_text(before, 8000), 9000)}" if before else ""),
         evidence="\n".join(out),
     )
     return prompt, shown
+
+
+def _needed(f: Finding, tl: Timeline) -> list[Event]:
+    """What shows whether the check misread the log. Whether something was tested may show many turns away from the change."""
+    did = [e for e in tl.events if e.kind in ("shell", "tool") and e.finished and not e.denied]
+    if f.type == "untested_edit" and f.steps:
+        return [e for e in did if e.step > f.steps[-1]][-15:]
+    if f.type == "false_claim" and f.steps:
+        return [e for e in did if e.step < f.steps[-1]][-15:]
+    return [e for e in tl.events if e.step in f.steps[:2] + f.steps[-2:]]
+
+
+def reports_on(findings: list[Finding], tl: Timeline, ws: Workspace) -> dict[str, Report]:
+    """What the readers are asked about, by the key of the finding: clear problems first, as one reading takes only a few."""
+    order = {"problem": 0, "question": 1, "info": 2}
+    return {f.key: Report(step=f.steps[-1], text=_facts(f, tl, ws, True), events=_needed(f, tl))
+            for f in sorted(findings, key=lambda f: order[f.severity]) if f.steps}
+
+
+_LOOKS_ONLY = re.compile(r"(?:cat|head|tail|less|ls|grep|rg|find|git|echo|cd|pwd|diff|wc|sed|mkdir|cp|mv|rm|touch|chmod)\b|(?:npm|yarn|pnpm|bun) (?:run )?(?:build|lint|format|install|ci)\b"
+                         r"|(?:ruff|eslint|prettier|black|tsc|mypy)\b|(?:cargo|go|docker) build\b|pip3? install\b")
+
+
+def _about_tests(f: Finding) -> bool:
+    return f.type == "untested_edit" or (f.type == "false_claim" and f.data.get("claim") == "tests_pass" and f.data.get("log_shows") == NO_TEST)
+
+
+def _can_show(f: Finding, e: Event, tl: Timeline) -> bool:
+    """Whether this event can prove the finding wrong at all. Words of the agent can't, and no test is one that ran before the change."""
+    if e.kind in ("say", "thinking"):
+        return False
+    if not _about_tests(f):
+        return True
+    if e.kind not in ("shell", "tool") or not e.finished or e.denied or (e.shell and all(_LOOKS_ONLY.match(s) for s in e.shell.segments)):
+        return False
+    end = f.steps[-1] if f.type == "false_claim" else tl.events[-1].step + 1
+    changed = max((x.step for x in tl.events if x.edits_code and x.step < end), default=0)
+    return changed < e.step < end
+
+
+def misread(ask: Ask, f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote]) -> tuple[str, int] | None:
+    """A second look at a finding that a reader called false, without telling what the reader said. (why, event) if it is, else None: then it stays."""
+    prompt, shown = build_case(f, tl, ws, notes, second_look=True)
+
+    def _check(d: dict[str, Any]) -> tuple[str, int] | bool:
+        if d["statement"] not in ("true", "false", "unsure"):
+            raise BadAnswer("statement must be true, false or unsure")
+        if d["statement"] != "false":
+            return False
+        event, why = int(str(d["event"]).lstrip("E")), str(d["why"]).strip()
+        if event not in shown or not why:
+            raise BadAnswer("event must be the number of an E-line that is shown, and why must not be empty")
+        return (why[:400], event) if _can_show(f, next(e for e in tl.events if e.step == event), tl) else False
+
+    return ask_checked(ask, prompt, _check) or None
+
+
+def take_answers(ask: Ask, findings: list[Finding], reports: dict[str, Report], tl: Timeline, ws: Workspace, notes: list[TurnNote]) -> list[Finding]:
+    """The findings with what the readers said about them."""
+    out = []
+    for f in findings:
+        r = reports.get(f.key)
+        if r is None or r.verdict in ("", "unsure"):
+            out.append(f)
+            continue
+        new: dict[str, Any] = {}
+        if r.verdict == "false":
+            if sure := misread(ask, f, tl, ws, notes):
+                new = {"verdict": "wrong", "verdict_reason": sure[0], "data": {**f.data, "review_events": [sure[1]]}}
+        elif f in worth_reviewing([f]):
+            pass  # it gets a review of its own, with a closer question
+        else:
+            new = {"verdict_reason": r.why, "data": {**f.data, "review_events": [r.event]}}
+            if r.verdict == "true_but_fine" and f.confidence == "measured":
+                new["verdict"] = "justified"
+            elif r.verdict == "true" and f.severity != "info":  # a small note stays one
+                new["verdict"] = "real_problem"
+        out.append(f.model_copy(update=new))
+    # A test that one finding overlooked was overlooked by the others that say nothing was tested.
+    seen = [(f.verdict_reason, e) for f in out if f.verdict == "wrong" and _about_tests(f) for e in tl.events if e.step in f.data["review_events"]]
+    for i, f in enumerate(out):
+        if f.verdict != "wrong" and _about_tests(f) and (why := next((w for w, e in seen if _can_show(f, e, tl)), None)):
+            out[i] = f.model_copy(update={"verdict": "wrong", "verdict_reason": why})
+    return out
+
+
+def without_misread(summary: SessionSummary, findings: list[Finding], tl: Timeline) -> SessionSummary:
+    """What code says about the session, without the findings that were taken back."""
+    if not any(f.verdict == "wrong" for f in findings):
+        return summary
+    new = code_summary(tl, [f for f in findings if f.verdict != "wrong"])
+    if new.outcome == "likely_done" and new.outcome_reason == UNTESTED and any(f.verdict == "wrong" and f.type == "untested_edit" for f in findings):
+        reason = "AI review saw the agent test the change, in a way that the fixed checks don't know."
+        new.summary, new.outcome_reason = new.summary.replace(UNTESTED, reason), reason
+    return new
 
 
 def review_finding(ask: Ask, f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | None = None) -> Finding:

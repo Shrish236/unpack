@@ -11,6 +11,8 @@ from ..timeline import Timeline
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, how_it_ran, run_facts, run_note
 from .turns import LOOK, notes_text, overview, whole, with_look_ups
 
+UNTESTED = "Code changed and the agent finished, but no test confirms it."
+
 
 def code_summary(tl: Timeline, findings: list[Finding]) -> SessionSummary:
     """Everything that can be said without AI."""
@@ -75,7 +77,7 @@ def decide_outcome(tl: Timeline, findings: list[Finding]) -> tuple[Any, str]:
     if edits and answered and any(e.tries_out and e.step > edits[-1].step for e in tl.events):
         return "likely_done", "The agent tried the change out by calling the running program. No test run confirms it."
     if edits and answered:
-        return "likely_done", "Code changed and the agent finished, but no test confirms it."
+        return "likely_done", UNTESTED
     if answered:
         return "likely_done", "The agent finished with an answer."
     return "unknown", "The log doesn't show a clear end."
