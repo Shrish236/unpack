@@ -50,7 +50,8 @@ function reveal(step: number) {
 const WHAT: Record<string, string> = {
   user: "Person", say: "Agent", thinking: "Thinking", shell: "Command", read: "Read", edit: "Edit", search: "Search", tool: "Tool", skill: "Skill", note: "Note",
 };
-const SKILL = { not_loaded: "not loaded", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
+const LOADS: Record<string, string> = { always: "every time", on_match: "for matching files", on_description: "by its description", on_request: "only when named" };
+const SKILL = { never_loads: "can never load", not_loaded: "not loaded", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
 const NOTE: Record<string, string> = { guidance_loaded: "Guidance loaded", prompt: "", compaction: "The conversation was shortened to save space", rollback: "The person went back to an earlier point", steer: "Said while the agent worked" };
 
 const Row = memo(function Row({ e, bad }: { e: Event; bad: boolean }) {
@@ -143,11 +144,13 @@ export function Session({ id }: { id: string }) {
               </Panel>
               <Panel title="Guidance the agent had">
                 {d.guidance === null ? <p className="quiet">Unknown for this session.</p> : d.guidance.length === 0 ? <p className="quiet">None.</p> :
-                  <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> <span className="quiet">{g.loaded ? "loaded" : "not loaded"}</span></li>)}</ul>}
+                  <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> <span className="quiet">{g.loaded ? "loaded" : "not loaded"}{g.loads && LOADS[g.loads] && `, loads ${LOADS[g.loads]}`}</span>
+                    {g.why && <div className="small error">{g.why}</div>}</li>)}</ul>}
               </Panel>
-              <Panel title="Skills">
-                {!d.timeline ? <p className="quiet">Unknown for this session.</p> : d.timeline.skills.length === 0 ? <p className="quiet">None were available.</p> :
+              <Panel title="Loaded by description">
+                {!d.timeline ? <p className="quiet">Unknown for this session.</p> : d.timeline.skills.length === 0 ? <p className="quiet">No skills, and no steering with a description.</p> :
                   <ul className="files">{d.timeline.skills.map((s) => <li key={s.name}><code>{s.name}</code> <span className="quiet">{SKILL[s.state]}</span>{s.step !== null && <> <a href={`#step-${s.step}`}>Event {s.step}</a></>}
+                    {s.why && <div className="small error">{s.why}</div>}
                     {s.missing.length > 0 && <div className="quiet small">Not done: {s.missing.join("; ")}</div>}</li>)}</ul>}
               </Panel>
               <Panel title="Connected tools (MCP)">

@@ -74,7 +74,7 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
     if not rev:
         return None
     names = (_git("ls-tree", "-r", "--name-only", "-z", rev) or b"").decode(errors="replace").split("\0")
-    wanted = [n for n in names if n.startswith((".kiro/steering/", ".kiro/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")]
+    wanted = [n for n in names if n.startswith((".kiro/steering/", ".kiro/skills/", ".agents/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")]
     with tempfile.TemporaryDirectory() as tmp:
         if wanted:
             data = _git("archive", "--format=tar", rev, "--", *wanted[:300])
@@ -83,7 +83,7 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                 tar.extractall(tmp, filter="data")
         # Personal guidance files have no history, so they are left out rather than guessed.
-        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none")
+        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none/.kiro")
 
 
 def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
@@ -91,7 +91,10 @@ def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any
     out = {**now, "git": first.get("git") or now.get("git")}
     for kind in KINDS:
         old = {i["path"]: i for i in first.get(kind, [])}
-        out[kind] = [*old.values(), *(i for i in now.get(kind, []) if i["path"] not in old)]
+        fresh = {i["path"]: i for i in now.get(kind, [])}
+        # A version of Unpack before 0.2.2 did not note how a file loads.
+        kept = [fresh[p] if "loads" not in i and fresh.get(p, {}).get("content_hash") == i["content_hash"] else i for p, i in old.items()]
+        out[kind] = [*kept, *({**i, "came_later": True} for p, i in fresh.items() if p not in old)]
     return out
 
 
@@ -115,6 +118,10 @@ class Runner:
             with store.tx() as db:
                 db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed' OR id IN (SELECT session_id FROM uploads WHERE dead = 1)")
             store.set_note("version", __version__)
+        if store.note("converter") != str(CONVERTER_VERSION):  # more is read from a session than before, so all are looked at once more
+            with store.tx() as db:
+                db.execute("UPDATE sessions SET size = -1 WHERE state IN ('open', 'finished')")
+            store.set_note("converter", str(CONVERTER_VERSION))
 
     # settings: the user's own file wins over the server's
 
@@ -309,7 +316,7 @@ class Runner:
 
     def _guidance(self, row: Any, root: Path, imported: bool, meta: dict[str, Any]) -> dict[str, Any] | None:
         kept = json.loads(gzip.decompress(row["snapshot"])) if row is not None and row["snapshot"] else None
-        if imported and kept is not None:
+        if imported and kept is not None and all("loads" in i for kind in KINDS for i in kept.get(kind, [])):
             return kept
         git: dict[str, str | None] = {}
         began = None
@@ -370,7 +377,9 @@ def _public_url(url: str | None) -> str | None:
 def _guidance_upload(snapshot: dict[str, Any] | None) -> list[dict[str, Any]] | None:
     if snapshot is None:
         return None
-    keep = ("path", "kind", "scope", "content_hash", "name", "description", "inclusion", "file_match_pattern", "text", "first_line")
+    keep = ("path", "kind", "scope", "content_hash", "name", "description", "inclusion", "file_match_pattern", "text", "first_line",
+            "header", "patterns", "loads", "problem", "problem_detail", "came_later")
     # README files are not guidance the agent was given, and may be large.
-    return [{k: i.get(k) for k in keep} for kind in ("steering", "skills") for i in snapshot.get(kind, [])]
+    cut = {"description": 4000, "name": 300, "inclusion": 100, "file_match_pattern": 1000, "problem_detail": 500}
+    return [{k: i[k][: cut[k]] if k in cut and isinstance(i.get(k), str) else i.get(k) for k in keep} for kind in ("steering", "skills") for i in snapshot.get(kind, [])]
 

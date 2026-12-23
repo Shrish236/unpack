@@ -129,7 +129,7 @@ def _cut(text: str, limit: int = MAX_OUTPUT) -> str:
 def timeline_json(atif_text: str, guidance: list[dict[str, Any]] | None) -> dict[str, Any]:
     """What the session page shows of the full text: every event, how skills were used, and where the work began."""
     tl = build_timeline(atif_text)
-    skills = [{"name": s["name"], "state": s["state"], "step": s["loaded_at_step"], "missing": s.get("missing", [])[:10]}
+    skills = [{"name": s["name"], "state": s["state"], "step": s["loaded_at_step"], "missing": s.get("missing", [])[:10], "why": s["why"]}
               for s in skill_use(tl, Workspace(guidance=guidance or []))]
     head = json.loads(atif_text.split("\n", 2)[1]).get("trajectory") or {}
     vcs = ((head.get("environments") or [{}])[0] or {}).get("vcs") or {}

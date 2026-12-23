@@ -5,11 +5,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..guidance import explain
 from ..rules import _is_command
 from ..schema import UNKNOWN, Finding
-from ..timeline import Event, Timeline
+from ..timeline import Timeline
 from ..workspace import Workspace
 from . import check
+from .loading import loaded_at
 
 _STOP = {"a", "an", "and", "any", "are", "as", "at", "be", "by", "do", "does", "each", "every", "for", "from", "has", "have", "help", "how", "if", "in", "into", "is", "it", "its", "make", "more", "new", "of", "on", "or", "our", "should", "skill", "so", "some", "step", "steps", "that", "the", "their", "them", "then", "there", "these", "this", "to", "use", "used", "user", "using", "want", "when", "whenever", "which", "will", "with", "work", "you", "your", "add", "adding", "change", "file", "files", "code", "project", "repo", "create", "write", "run"}
 _WORK = {"edit", "shell"}
@@ -22,20 +24,6 @@ def _words(text: str) -> set[str]:
         if w not in _STOP:
             out.add(w)
     return out
-
-
-def _loaded_at(tl: Timeline, item: dict[str, Any]) -> Event | None:
-    folder = item["path"].rsplit("/", 1)[0]
-    for e in tl.events:
-        if e.denied or e.failed:
-            continue
-        if e.kind == "skill" and e.name == item["name"]:
-            return e
-        if item["path"] in e.reads or (e.note == "guidance_loaded" and any(
-            p.endswith((item["path"].removeprefix("~/"), folder)) for p in e.ext.get("paths", [])
-        )):
-            return e
-    return None
 
 
 def steps_of(item: dict[str, Any]) -> list[dict[str, str]]:
@@ -69,15 +57,21 @@ def _step_done(s: dict[str, str], tl: Timeline) -> bool:
     return any(seg.split()[: len(want)] == want for e in tl.events if e.shell and not e.denied for seg in e.shell.segments)
 
 
+def _by_description(item: dict[str, Any]) -> bool:
+    return item.get("kind") == "skill" or item.get("loads") == "on_description"
+
+
 def skill_use(tl: Timeline, ws: Workspace) -> list[dict[str, Any]]:
-    """One line per available skill: not_loaded | loaded_late | partly_followed | fully_followed | loaded."""
+    """One line per skill, and per steering file that loads by its description:
+    never_loads | not_loaded | loaded_late | partly_followed | fully_followed | loaded."""
     out = []
     for item in ws.guidance:
-        if item.get("kind") != "skill":
+        if not _by_description(item):
             continue
-        at = _loaded_at(tl, item)
+        at = loaded_at(tl, item)
         row: dict[str, Any] = {"name": item["name"], "path": item["path"], "content_hash": item.get("content_hash", ""),
-                               "state": "not_loaded", "loaded_at_step": at.step if at else None}
+                               "state": "never_loads" if item.get("loads") == "never" else "not_loaded", "why": explain(item),
+                               "loaded_at_step": at.step if at else None}
         if at:
             steps = steps_of(item)
             missing = [s["text"] for s in steps if not _step_done(s, tl)]
@@ -91,21 +85,21 @@ def skill_use(tl: Timeline, ws: Workspace) -> list[dict[str, Any]]:
     return out
 
 
-@check("skill_followed")
+@check("skill_followed", 2)
 def skill_followed(tl: Timeline, ws: Workspace) -> list[Finding]:
     """Loaded after the work began, or loaded and only partly followed."""
     out = []
     for row in skill_use(tl, ws):
         if row["state"] == "loaded_late":
             out.append(Finding(
-                type="skill_loaded_late", check="skill_followed", check_version=1,
+                type="skill_loaded_late", check="skill_followed", check_version=2,
                 title=f"The skill {row['name']} was loaded after files were already changed",
                 target=row["name"], steps=[*row["work_before"], row["loaded_at_step"]][:200], severity="info",
                 data={"file_version": row["content_hash"]},
             ))
         if row.get("missing") and tl.complete:
             out.append(Finding(
-                type="skill_partly_followed", check="skill_followed", check_version=1,
+                type="skill_partly_followed", check="skill_followed", check_version=2,
                 title=f"{len(row['missing'])} of {row['steps']} checkable steps of the skill {row['name']} were not done",
                 detail="; ".join(row["missing"])[:2000], target=row["name"], steps=[row["loaded_at_step"]],
                 severity="question", data={"missing": row["missing"][:20], "file_version": row["content_hash"]},
@@ -113,14 +107,14 @@ def skill_followed(tl: Timeline, ws: Workspace) -> list[Finding]:
     return out
 
 
-@check("skill_not_loaded")
+@check("skill_not_loaded", 2)
 def skill_not_loaded(tl: Timeline, ws: Workspace) -> list[Finding]:
     """The request looks close to a skill that wasn't loaded. A question for review, not a fact."""
     if tl.guidance == UNKNOWN and not ws.guidance:
         return []
     out = []
     for item in ws.guidance:
-        if item.get("kind") != "skill" or _loaded_at(tl, item):
+        if not _by_description(item) or item.get("loads") == "never" or loaded_at(tl, item):
             continue
         name_words = _words(item["name"].replace("-", " ").replace("_", " "))
         about = _words(item.get("description") or "") | name_words
@@ -129,10 +123,10 @@ def skill_not_loaded(tl: Timeline, ws: Workspace) -> list[Finding]:
             shared = about & _words(u.text)
             if did_work and name_words and name_words <= _words(u.text) and shared:
                 out.append(Finding(
-                    type="skill_not_loaded", check="skill_not_loaded", check_version=1,
+                    type="skill_not_loaded", check="skill_not_loaded", check_version=2,
                     title=f"The request looks like a match for the skill {item['name']}, which wasn't loaded",
                     detail=(item.get("description") or "")[:600], target=item["name"], steps=[u.step], turn=u.turn,
-                    severity="question", data={"shared_words": sorted(shared), "file_version": item.get("content_hash")},
+                    severity="question", data={"file": item["path"], "shared_words": sorted(shared), "file_version": item.get("content_hash")},
                 ))
                 break
     return out

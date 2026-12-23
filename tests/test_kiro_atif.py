@@ -16,7 +16,6 @@ from unpack_core.schema import (
     problem_place,
     validation_errors,
 )
-from unpack_core.snapshot import parse_frontmatter
 from unpack_core.strip import without_text
 from unpack_core.timeline import build_timeline
 
@@ -214,7 +213,13 @@ def test_error_names_the_place_and_not_the_value() -> None:
     assert problem_place(validation_errors(bad)[0]) in ("schema-violation at trajectory.start_time", "schema-violation at step.start_time")
 
 
-def test_description_on_the_lines_below() -> None:
-    meta, body = parse_frontmatter("---\nname: a\ndescription: >-\n  Use when: one\n  two\ninclusion: auto\n---\nText")
-    assert meta["description"] == "Use when: one two" and meta["inclusion"] == "auto" and meta["name"] == "a" and body == "Text"
-    assert parse_frontmatter("---\ndescription:\nname: b\n---\n")[0] == {"name": "b"}
+def test_what_was_loaded_is_in_the_common_format() -> None:
+    def _load(ref: str, uri: str) -> dict:
+        extra = {"_meta": {"kiro": {"disclosedContext": {"type": "x", "uri": uri}}}}
+        return _steps(Log().user("x").tool("load_resource", {"id": ref}, "text", **extra).end().atif())[1]["actions"][0]
+
+    steering = _load("steering::db", f"file://{ROOT}/.kiro/steering/my%20db.md")
+    assert steering["canonical"]["skill_activate"]["skill_name"] == "db"
+    assert steering["extensions"][EXT]["loaded_path"] == ".kiro/steering/my db.md"
+    mine = _load("skill::a", "file:///Users/ana/.kiro/skills/a/SKILL.md")
+    assert mine["extensions"][EXT]["loaded_path"] == "~/.kiro/skills/a/SKILL.md"

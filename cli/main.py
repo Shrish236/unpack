@@ -345,6 +345,35 @@ def cmd_ignore(args: argparse.Namespace) -> int:
     return 0
 
 
+HOW = {"always": "loads every time", "on_match": "loads for files matching {}", "on_description": "loads when the request fits its description",
+       "on_request": "loads only when you name it", "never": "NEVER loads"}
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Reads only the files; no session, server or AI is needed."""
+    from unpack_core.guidance import explain
+    from unpack_core.snapshot import capture_workspace_snapshot
+
+    from .git_info import GitError, get_repo_root
+
+    folder = Path(args.folder).expanduser().resolve()
+    try:
+        root = get_repo_root(folder)
+    except GitError:
+        root = folder
+    snap = capture_workspace_snapshot(root)
+    items = [*snap["steering"], *snap["skills"]]
+    bad = 0
+    for i in sorted(items, key=lambda i: (i["scope"] == "global", i["path"])):
+        why = explain(i)
+        bad += bool(why)
+        print(f"{'✗' if why else '✓'} {i['path']}\n    {HOW[i['loads']].format(', '.join(i['patterns']))}{': ' + why if why else ''}")
+        if i["loads"] == "on_description":
+            print(f"    “{i['description'][:160]}”")
+    print(f"{len(items)} steering and skill files, {bad} with a problem." if items else f"No steering or skill files were found for {root}.")
+    return 1 if bad else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="unpack", description="Finds what goes wrong in your AI coding sessions.")
     p.add_argument("--version", action="version", version=f"unpack {__version__}")
@@ -356,6 +385,8 @@ def build_parser() -> argparse.ArgumentParser:
         return s
 
     _add("status", cmd_status, "Show what Unpack is doing")
+    _add("check", cmd_check, "Show how each steering and skill file loads, and which can't").add_argument(
+        "folder", nargs="?", default=".", help="a folder in the repository; the default is this one")
     for name, fn, text in (("login", cmd_login, "Sign in"), ("setup", cmd_setup, "Sign in and start the background service")):
         s = _add(name, fn, text)
         s.add_argument("--server", help="address of the Unpack server")

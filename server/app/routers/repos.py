@@ -192,13 +192,15 @@ async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = 
 def _fix(fix: Fix, files: dict[str, Any]) -> dict[str, Any]:
     current = files.get(fix.path)
     out = {"id": fix.public_id, "kind": fix.kind, "path": fix.path, "why": fix.body["why"], "text": fix.body["text"],
-           "editable": fix.body["op"] != "always_load", "find": fix.body["find"], "diff": None,
+           "editable": fixes.editable(fix.body), "key": fix.body.get("key"), "by_ai": fix.kind not in ("make_it_load", "edit_header"), "find": fix.body["find"], "diff": None,
            "outdated": current is None or current["content_hash"] != fix.base_hash}
     if fix.kind == "none":
         out["outdated"] = False
     elif current is not None and not out["outdated"]:
         try:
             before = current["text"] if fix.body["op"] != "always_load" else f"---\ninclusion: {current.get('inclusion') or 'manual'}\n---\n"
+            if fix.body["op"] == "header":
+                before = fixes.raw_of(fix.path, current) or ""
             out["diff"] = fixes.diff(fix.path, before, fixes.apply(before, fix.body))
         except ValueError:
             out["outdated"] = True

@@ -59,9 +59,11 @@ async def open_pull(db: AsyncSession, access: IssueAccess, fix: Fix, text: str |
     if not fixes.ALLOWED.fullmatch(fix.path) or ".." in fix.path:
         raise ApiError(400, "not_guidance", "only guidance files can be changed")
     op = dict(fix.body)
-    if text is not None and op["op"] != "always_load":
+    if text is not None and fixes.editable(op):
         if not text.strip():
             raise ApiError(400, "empty_text", "the new text is empty")
+        if op["op"] == "header" and len(text) > 1024:
+            raise ApiError(400, "too_long", "a description may have at most 1024 characters")
         op["text"] = text
     # One row per fix. The unique key makes a second press find the first one.
     branch = f"unpack/{issue.type.replace('_', '-')}-{fix.public_id[:8].lower().strip('-_')}"

@@ -50,6 +50,8 @@ make dev-worker
 Then open http://localhost:8000 and paste the command it shows into a terminal. It starts with every repository you used Kiro in during the last
 90 days. To begin with one, put ` -s -- --only owner/name` after the command, or run `unpack only owner/name` later.
 
+`unpack check` in a repository shows how each steering and skill file loads, and which can never load. It needs no session, server or AI.
+
 **Fixes need no API key.** For each one, the worker starts a new Kiro session (or Claude Code, if there is no Kiro) with your own sign-in: no
 tools, no files, deleted afterwards. So start the worker as yourself, as above, not in Docker. `LOCAL_AI` in `.env` chooses the agent.
 

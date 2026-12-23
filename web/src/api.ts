@@ -62,9 +62,9 @@ export interface SessionDetail extends SessionRow {
   ended_at: string | null; corrections: number; tool_calls: number; failed_calls: number; findings: Finding[]; text_expires: string;
   summary: { outcome_reason: string; goal: string; summary: string; main_cause: string; written_by: "code" | "ai"; duration_ms: number | null;
     files_changed: string[]; context_peak_pct: number | null; check_ideas: string[] };
-  guidance: { path: string; kind: string; scope: string; loaded: boolean }[] | null;
+  guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string }[] | null;
   tools: { name: string; calls: number; failed: number }[];
-  timeline: { events: Event[]; skills: { name: string; state: "not_loaded" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];
+  timeline: { events: Event[]; skills: { name: string; why: string; state: "never_loads" | "not_loaded" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];
     start: { branch: string | null; commit: string | null }; turns: { turn: number; credits: number | null; duration_ms: number | null; context_pct: number | null; copied?: boolean }[] } | null;
 }
 export interface RepoRow { id: string; name: string; team: Ref & { personal: boolean }; sessions_30d: number; last_session: string | null; issues: number }
@@ -90,7 +90,7 @@ export interface Effect {
   result: "improved" | "got_worse" | "no_clear_change" | "not_enough_data"; before: Side; after: Side; notes: string[]; change: [number, number] | null;
   left_out: { version_unknown: number; newer_version: number };
 }
-export interface Fix { id: string; kind: string; path: string; why: string; text: string; find: string; editable: boolean; diff: string | null; outdated: boolean }
+export interface Fix { id: string; kind: string; path: string; why: string; text: string; find: string; editable: boolean; key: string | null; by_ai: boolean; diff: string | null; outdated: boolean }
 export interface IssueDetail extends IssueRow {
   repo: Ref; causes: { cause: string; sessions: number }[]; fix: Fix | null; ai: string | null; github_app: boolean; on_github: boolean; can_connect: boolean;
   evidence: { at: string; title: string; detail: string; review: string; confidence: string; session: string | null; yours: boolean;

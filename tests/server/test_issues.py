@@ -20,8 +20,8 @@ from server.app.analysis.group import group_repo
 from server.app.config import settings
 from server.app.db import session_scope
 from server.app.github.service import GitHubService
-from server.app.models import AISpend, Issue
-from tests.kiro_log import SNAPSHOT, STEERING
+from server.app.models import AISpend, Fix, Issue
+from tests.kiro_log import SNAPSHOT, STEERING, Log
 
 from .conftest import make_team
 from .payload import clean, rule_break, send, upload
@@ -413,3 +413,69 @@ async def test_analyse_again_redoes_one_repository(ana, ben, ai, monkeypatch) ->
     assert (await fix())["id"] == better["id"]
     async with session_scope() as db:
         assert [i.sessions for i in (await db.execute(select(Issue))).scalars()] == [3]
+
+
+async def _header_issue(ana, path: str, raw: str, kind: str, log=None) -> tuple[str, dict]:
+    """Three sessions with one guidance file, sent the way a laptop does. Returns the issue about its loading."""
+    from unpack_core.guidance import read_file
+
+    laptop = await ana.laptop(await make_team("Shop", ana))
+    item = {"path": path, "kind": kind, "scope": "workspace", "content_hash": fixes.file_hash(raw)} | read_file(raw, kind=kind, path=path)
+    snap = {"steering": [], "skills": [], "repo_docs": [], "mcp_servers": []}
+    snap["skills" if kind == "skill" else "steering"] = [item]
+    for i in range(3):
+        await send(laptop, upload(log or rule_break(), sid=f"sess_{i}", snapshot=snap), f"sess_{i}")
+    async with session_scope() as db:
+        await group_repo(db, 1)
+    (issue,) = (await _repo(ana))["issues"]
+    return issue["id"], item
+
+
+SKILL_PATH = ".kiro/skills/deploy/SKILL.md"
+
+
+@pytest.mark.parametrize(("path", "kind", "raw", "want"), [
+    (SKILL_PATH, "skill", "---\nname: Deploy It\ndescription: Use when deploying\n---\nGo\n", '+name: "deploy"'),
+    (SKILL_PATH, "skill", "\n---\nname: deploy\ndescription: Use when deploying\n---\nGo\n", '+name: "deploy"'),
+    (".kiro/steering/m.md", "steering", "---\ninclusion: auto\ndescription: Mail: use for mail\n---\nGo\n", '+description: "Mail: use for mail"'),
+    (".kiro/steering/m.md", "steering", '---\ninclusion: filematch\nfileMatchPattern: "**/*.py"\n---\nGo\n', '+inclusion: "fileMatch"'),
+])
+async def test_header_mistakes_are_mended_without_ai(ana, ai, path, kind, raw, want) -> None:
+    from unpack_core.guidance import read_file
+
+    iid, _ = await _header_issue(ana, path, raw, kind)
+    assert await fixes.suggest_fix(1) == "created" and ai.prompts == []
+    assert await fixes.suggest_fix(1) == "unchanged"
+    fix = (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]
+    assert want in fix["diff"] and not fix["by_ai"]
+    async with session_scope() as db:
+        body = (await db.execute(select(Fix.body))).scalar_one()
+    after = read_file(fixes.apply(raw, body), kind=kind, path=path)
+    assert after["loads"] in ("on_description", "on_match") and not after["problem"]
+
+
+async def test_missing_description_is_written_by_ai_and_checked(ana, ai) -> None:
+    raw = "---\nname: deploy\n---\nDeploy the shop with `make deploy`. Then check the shop status page.\n"
+    iid, _ = await _header_issue(ana, SKILL_PATH, raw, "skill")
+    ai.reply = {"description": "Something else entirely https://bad.example"}
+    assert await fixes.suggest_fix(1) == "none"
+    ai.reply = {"description": 'How to deploy the shop. Use when: someone asks to "deploy" or release.'}
+    assert await fixes.suggest_fix(1, force=True) == "created"
+    fix = (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]
+    assert fix["kind"] == "write_description" and fix["editable"] and fix["by_ai"] and "+description:" in fix["diff"]
+
+
+async def test_what_only_a_person_can_mend_is_explained(ana, ai) -> None:
+    iid, _ = await _header_issue(ana, ".kiro/skills/x/deploy/SKILL.md", "---\nname: deploy\ndescription: Use it\n---\nGo\n", "skill")
+    assert await fixes.suggest_fix(1) == "none" and ai.prompts == []
+    fix = (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]
+    assert "Move the skill's folder" in fix["why"]
+
+
+async def test_narrow_pattern_gets_a_wider_one(ana, ai) -> None:
+    raw = '---\ninclusion: fileMatch\nfileMatchPattern: "*.py"\n---\nGo\n'
+    log = Log()
+    log.user("Check it").steering("AGENTS.md").read("src/deep/a.py").say("ok").end()
+    iid, _ = await _header_issue(ana, ".kiro/steering/m.md", raw, "steering", log)
+    assert await fixes.suggest_fix(1) == "created" and ai.prompts == []
+    assert '+fileMatchPattern: "**/*.py"' in (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]["diff"]

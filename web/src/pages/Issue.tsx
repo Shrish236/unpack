@@ -54,9 +54,9 @@ function FixView({ d, fix }: { d: IssueDetail; fix: Fix }) {
         {!fix.outdated && !open && !d.github_app && d.on_github && d.can_connect && <a className="btn primary" href={`/setup?next=${encodeURIComponent(`/issues/${d.id}`)}`}>Connect GitHub to open a pull request</a>}
         {!fix.outdated && !open && d.github_app && d.on_github && <button className="btn primary" disabled={pull.isPending || text?.trim() === ""} onClick={() => pull.mutate()}>{pull.isPending ? "Opening…" : "Open a pull request"}</button>}
         {(fix.outdated || err?.code === "file_changed") && d.ai && <button className="btn" disabled={again.isPending} onClick={() => again.mutate()}>Get a new suggestion</button>}
-        <span className="quiet">AI wrote this. {!d.on_github ? "This repository is not on GitHub, so copy the text into the file." : d.github_app ? "You review and merge it on GitHub; Unpack never merges." : d.can_connect ? "Or copy the text into the file yourself." : "This server can't open pull requests, so copy the text into the file."}</span>
+        <span className="quiet">{fix.by_ai ? "AI wrote this. " : ""}{!d.on_github ? "This repository is not on GitHub, so copy the text into the file." : d.github_app ? "You review and merge it on GitHub; Unpack never merges." : d.can_connect ? "Or copy the text into the file yourself." : "This server can't open pull requests, so copy the text into the file."}</span>
       </div>
-      {!(d.github_app && d.on_github) && !fix.outdated && <Copy text={text ?? fix.text} />}
+      {!(d.github_app && d.on_github) && !fix.outdated && <Copy text={fix.key ? `${fix.key}: ${fix.key === "fileMatchPattern" ? fix.text : JSON.stringify(text ?? fix.text)}` : text ?? fix.text} />}
       <Problem error={pull.error ?? again.error} />
       {err?.details?.link && <p><a className="btn sm primary" href={err.details.link}>{err.details.label}</a></p>}
       {again.isSuccess && fix.outdated && <p className="quiet" role="status">Asked. This takes about a minute.</p>}

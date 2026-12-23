@@ -13,7 +13,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.checks import check_versions, run_checks
+from unpack_core.checks.loading import loaded_at
 from unpack_core.checks.skills import mcp_use
+from unpack_core.guidance import explain
 from unpack_core.kiro_transcript import sanitize_for_pg
 from unpack_core.schema import (
     FINDING_FORMAT,
@@ -57,6 +59,12 @@ class GuidanceIn(BaseModel):
     file_match_pattern: str | None = Field(default="", max_length=1000)
     text: str = Field(default="", max_length=40_000)
     first_line: int = 1
+    header: str | None = Field(default="", max_length=4000)
+    patterns: list[str] | None = Field(default=None, max_length=50)
+    loads: Literal["always", "on_match", "on_description", "on_request", "never"] | None = None  # None: sent by an older version
+    problem: str | None = Field(default="", max_length=40)
+    problem_detail: str | None = Field(default="", max_length=500)
+    came_later: bool | None = None
 
 
 class CommandsIn(BaseModel):
@@ -187,12 +195,11 @@ def guidance_used(up: Upload) -> dict[str, Any] | None:
     if up.guidance is None:
         return None
     tl = build_timeline(up.session)
-    loaded = tl.loaded_guidance()
-    skills = {e.command or e.name for e in tl.events if e.kind == "skill"}
     out = {}
     for g in up.guidance:
-        used = g.path in loaded or (g.kind == "skill" and (g.name in loaded or g.name in skills))
-        out[g.path] = {"hash": g.content_hash, "loaded": used, "kind": g.kind, "scope": g.scope, "name": g.name}
+        used = loaded_at(tl, g.model_dump()) is not None
+        out[g.path] = {"hash": g.content_hash, "loaded": used, "kind": g.kind, "scope": g.scope, "name": g.name,
+                       "loads": g.loads, "why": explain(g.model_dump())}
     return out
 
 
@@ -282,9 +289,10 @@ async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, 
     await save_findings(db, row, up.findings)
     for g in up.guidance or []:
         if g.scope == "workspace" and up.capture_mode == "full":  # personal files stay with their owner
-            await db.execute(pg_insert(GuidanceFile).values(
-                repo_id=repo.id, path=g.path, content_hash=g.content_hash, body=g.model_dump(),
-            ).on_conflict_do_nothing())
+            add = pg_insert(GuidanceFile).values(repo_id=repo.id, path=g.path, content_hash=g.content_hash, body=g.model_dump())
+            # The same file may have been sent before by a version of Unpack that did not say how it loads.
+            await db.execute(add.on_conflict_do_nothing() if g.loads is None else add.on_conflict_do_update(
+                constraint="uq_guidance_version", set_={"body": add.excluded.body}))
     await queue_grouping(db, repo.id)
     if old_repo is not None and old_repo != repo.id:
         await queue_grouping(db, old_repo)

@@ -53,6 +53,7 @@ class Event:
     changes: list[Change] = field(default_factory=list)
     shell: ShellFacts | None = None
     args: dict[str, Any] = field(default_factory=dict)
+    loaded_path: str = ""  # the guidance file this action gave to the agent, where the log names it
     note: str = ""  # for kind == "note": compaction, rollback, guidance_loaded, error_shown, ...
     ext: dict[str, Any] = field(default_factory=dict)
     credits_so_far: float | None = None
@@ -85,6 +86,9 @@ class Timeline:
     def copied_turns(self) -> set[int]:
         return {t["turn"] for t in self.turns if t.get("copied")}
 
+    def relative(self, path: str) -> str:
+        return relative(path, "", self.root) if path.startswith("/") else path
+
     def users(self) -> list[Event]:
         return [e for e in self.events if e.kind == "user"]
 
@@ -107,7 +111,9 @@ class Timeline:
                 # The start-of-session record can be written late, but describes the start.
                 at = 0 if e.ext.get("mode") == "session_start" else e.step
                 for p in e.ext.get("paths", []):
-                    out.setdefault(relative(p, "", self.root), at)
+                    out.setdefault(self.relative(p), at)
+            if e.loaded_path:
+                out.setdefault(e.loaded_path, e.step)
             for p in e.reads:
                 if not e.failed:
                     out.setdefault(p, e.step)
@@ -115,7 +121,7 @@ class Timeline:
             for e in self.events:
                 if e.note == "guidance_loaded" and e.ext.get("mode") == "session_start":
                     for p in e.ext.get("paths", []):
-                        out.setdefault(relative(p, "", self.root), 0)
+                        out.setdefault(self.relative(p), 0)
         return out
 
     def credits_at(self, step: int, *, after: bool = False) -> float | None:
@@ -193,6 +199,8 @@ def _action_event(step: dict[str, Any], a: dict[str, Any], turn: int, root: str)
         denied_by=(a.get("approval") or {}).get("authority", ""),
         finished=bool(ext.get("finished", True)), args=args, ext=ext, time=step.get("start_time", ""),
     )
+    if ext.get("loaded_path") and not e.failed and not e.denied:
+        e.loaded_path = relative(ext["loaded_path"], "", root) if ext["loaded_path"].startswith("/") else ext["loaded_path"]
     if body.get("path"):
         e.path = relative(body["path"], root, root)
     cwd = relative(body.get("cwd") or root, root, "") if kind == "shell_command" else root

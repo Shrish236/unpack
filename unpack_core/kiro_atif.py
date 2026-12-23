@@ -22,6 +22,7 @@ from .kiro_transcript import (
     _extract_steering_paths,
     _flatten_text,
     _make_tool_call,
+    _normalize_steering_ref,
     _parse_iso_ms,
     _unwrap_record,
     record_dedupe_key,
@@ -29,7 +30,7 @@ from .kiro_transcript import (
 )
 from .schema import ATIF_VERSION, EXT, UNKNOWN
 
-CONVERTER_VERSION = 2
+CONVERTER_VERSION = 3
 MAX_TEXT = 200_000  # characters kept per message or tool output; longer ones are marked as cut
 
 # Kiro tool name -> ATIF shared action name. Names from CLI 2.x, 3.x and the desktop app.
@@ -333,7 +334,8 @@ class _Trajectory:
         if tc.tool_name == "tool_call" and len(target) == 3 and target[0] == "tool":
             ext |= {"mcp_server": target[1], "mcp_tool": target[2]}
             action["name"] = target[2]
-        elif tc.tool_name == "load_resource" and len(target) >= 2 and target[0] == "skill":
+        elif tc.tool_name == "load_resource" and len(target) >= 2 and target[0] in ("skill", "steering"):
+            ext["loads"] = target[0]  # steering with a description is offered and loaded in the same way as a skill
             canonical = {"type": "skill_activate", "skill_activate": {"skill_name": target[1]}}
         if canonical:
             action["canonical"] = canonical
@@ -357,6 +359,10 @@ class _Trajectory:
         action["output"] = [_text_part(output)] if output else []
         action["errored"] = tc.is_error
         action["extensions"][EXT]["finished"] = True
+        kiro = (p.get("_meta") or {}).get("kiro") if isinstance(p.get("_meta"), dict) else None
+        shown = kiro.get("disclosedContext") if isinstance(kiro, dict) else None
+        if isinstance(shown, dict) and str(shown.get("uri") or "").startswith("file://") and not tc.is_error:
+            action["extensions"][EXT]["loaded_path"] = _normalize_steering_ref(shown["uri"])
         if ts:
             action["end_time"] = ts
         if tc.exit_code is None and (m := _EXIT_CODE.search(output[-200:])):
@@ -522,10 +528,10 @@ def convert_kiro_session(
     if guidance is not None:
         agent["skills"] = [
             {"name": s["name"], "version": s["content_hash"]} | ({"description": s["description"]} if s.get("description") else {})
-            for s in guidance.get("skills", []) if s.get("name")
+            for s in guidance.get("skills", []) if s.get("name") and s.get("loads") != "never"
         ]
         agent["mcp_servers"] = [{"name": m["name"]} for m in guidance.get("mcp_servers", []) if m.get("name")]
-        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "file_match_pattern")
+        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "description", "patterns", "loads", "problem", "problem_detail")
         guidance_ext = [
             {k: g[k] for k in keep if k in g}
             for kind in ("steering", "skills", "repo_docs") for g in guidance.get(kind, [])

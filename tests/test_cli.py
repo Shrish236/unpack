@@ -475,6 +475,24 @@ def test_new_version_sends_refused_sessions_again(home, repo, server) -> None:
     assert uploader.send_waiting(store, server.url) == (1, "")
 
 
+def test_new_converter_looks_at_finished_sessions_again(home, repo, server) -> None:
+    store = Store()
+    write(home, repo, session(), age=1000)
+    first = Runner(store, server=server.url, settings=OFF)
+    first.started = time.time() - 5000  # it was running before the session, so the session is not an imported one
+    first.tick()
+    old = json.loads(gzip.decompress(store.session("sess_1")["snapshot"]))
+    for item in old["steering"]:
+        del item["loads"]  # as an older version kept it
+    with store.tx() as db:
+        db.execute("UPDATE sessions SET snapshot = ?", (gzip.compress(json.dumps(old).encode()),))
+    store.set_note("converter", "2")
+    assert Runner(store, server=server.url, settings=OFF).tick() == 1
+    uploader.send_waiting(store, server.url)
+    assert server.puts()[-1][3]["guidance"][0]["loads"] == "always"
+    assert Runner(store, server=server.url, settings=OFF).tick() == 0
+
+
 def test_session_the_server_would_refuse_is_named_not_sent(home, repo, server, monkeypatch, capsys) -> None:
     from cli import main, runner
     monkeypatch.setattr(runner, "validation_errors", lambda text: ["schema-violation Bad 'x' at 'step.actions[0].name'"])

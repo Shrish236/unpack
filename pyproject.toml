@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "unpack"
-version = "0.2.1"
+version = "0.2.2"
 description = "Session observability and continuous improvement for AI coding agents"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -28,6 +28,7 @@ dependencies = [
     # CLI and shared core dependencies (keep in step with packaging/cli/pyproject.toml)
     "atif[pydantic]==2.0.0",
     "keyring>=25.0.0",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
