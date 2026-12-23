@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { api, ApiError, type Effect, type Fix, type IssueDetail, type Pull, type Side } from "../api";
 import { Copy, Gate, Head, Link, num, Panel, pct, plural, Problem, useApi, useChange, when } from "../ui";
-import { cause, cost, FoundByChip, plain } from "./Session";
+import { cost, FoundByChip, plain } from "./Findings";
+import { cause } from "./Session";
 
 const RESULT: Record<Effect["result"], [string, string]> = {
   fixed: ["Fixed", "ok"], improved: ["It helped", "ok"], got_worse: ["It got worse", "bad"], still_happens: ["Still happens", "warn"], not_enough_data: ["Not enough data yet", ""],
@@ -79,10 +80,10 @@ export function Issue({ id }: { id: string }) {
               aside={<div className="row">
                 {d.status === "ignored" || d.status === "wrong" ? <button className="btn sm" onClick={() => status.mutate("open")}>Open it again</button> : <>
                   <button className="btn sm" onClick={() => status.mutate("ignored")}>Ignore</button>
-                  <button className="btn sm" onClick={() => status.mutate("wrong")}>This is wrong</button></>}
+                  <button className="btn sm" onClick={() => status.mutate("wrong")}>Not a problem</button></>}
               </div>}>
               Seen in {plural(d.sessions, "session")} by {plural(d.people, "person", "people")}. {d.credits === null ? "Its cost is unknown." : `It cost at most ${num(d.credits)} credits.`}
-              {d.status === "ignored" && " Ignored; it comes back if it keeps happening."}{d.status === "wrong" && " Marked wrong."}
+              {d.status === "ignored" && " Ignored; it comes back if it keeps happening."}{d.status === "wrong" && " Marked as not a problem."}
             </Head>
             <Problem error={status.error} />
             {d.pulls.map((p) => (

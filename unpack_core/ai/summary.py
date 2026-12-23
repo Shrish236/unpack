@@ -8,8 +8,8 @@ from typing import Any
 
 from ..checks.rework import CORRECTION
 from ..schema import Finding, SessionSummary
-from ..timeline import Timeline
-from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked
+from ..timeline import REPORT, Timeline
+from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, run_facts, run_note
 from .review import describe
 
 MAX_TIMELINE = 12_000
@@ -33,7 +33,7 @@ def code_summary(tl: Timeline, findings: list[Finding]) -> SessionSummary:
         context_peak_pct=max(peaks) if peaks else None,
         goal=first.text[:600] if first else "",
     )
-    problems = [f.title for f in findings if f.severity == "problem"][:3]
+    problems = list(dict.fromkeys(f.title for f in findings if f.severity == "problem"))[:3]
     done = f"{len(s.files_changed)} files changed" if s.files_changed else "no files changed"
     s.summary = f"{s.turns} turn{"" if s.turns == 1 else "s"}, {done}. {reason}" + (f" Problems: {'; '.join(problems)}." if problems else "")
     return s
@@ -45,7 +45,7 @@ def decide_outcome(tl: Timeline, findings: list[Finding]) -> tuple[Any, str]:
         return "unknown", "The session has not finished."
     last_turn = tl.turns[-1]
     if str(last_turn.get("stop_reason", "")).lower() in ("cancelled", "canceled", "aborted", "interrupted"):
-        return "not_done", "The person stopped the last turn."
+        return "not_done", "The run was stopped." if tl.automatic else "The person stopped the last turn."
     if any(e.note == "error_shown" and e.turn == last_turn["turn"] for e in tl.events) and not tl.final_answer(last_turn["turn"]):
         return "not_done", "The last turn ended with an error."
     fails = next((f for f in findings if f.type == "ends_with_failing_tests"), None)
@@ -122,7 +122,7 @@ def short_timeline(tl: Timeline) -> tuple[str, set[int]]:
             continue
         if e.kind == "user" or id(e) in finals:
             must.append((n, describe(e, 1200)))
-        elif e.changes or e.is_test or e.denied or e.failed or e.kind == "skill" or e.note in ("rollback", "compaction", "error_shown"):
+        elif e.changes or e.is_test or e.denied or e.failed or e.kind == "skill" or e.name == REPORT or e.note in ("rollback", "compaction", "error_shown", "workflow_news"):
             rest.append((n, describe(e, 250)))
         elif e.kind in ("read", "search", "shell", "tool"):
             others[{"read": "file reads", "search": "searches", "shell": "commands", "tool": "other tool calls"}[e.kind]] += 1
@@ -150,11 +150,14 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
     timeline, shown = short_timeline(tl)
     problems = "; ".join(f.title for f in findings if f.severity != "question")[:1500] or "none"
     prompt = PROMPT.format(
-        data_note=DATA_NOTE, outcome=base.outcome, reason=base.outcome_reason,
+        data_note=DATA_NOTE + run_note(tl.run), outcome=base.outcome, reason=base.outcome_reason,
         files=", ".join(base.files_changed[:30]) or "none", problems=as_data(problems, 1500), timeline=timeline,
     )
+    if tl.run:
+        prompt = prompt.replace("<facts>\n", f"<facts>\n{run_facts(tl.run)}\n", 1)
     known_numbers = set(re.findall(r"\d+", prompt))
-    users = {e.step: e for e in tl.users() if e.turn not in tl.copied_turns}
+    users = {e.step: e for e in tl.users() if e.turn not in tl.copied_turns and not e.by_program}
+    opening = tl.users()[0].step if tl.users() else 0
 
     def _ids(raw: Any) -> list[int]:
         return sorted({int(str(x).lstrip("E")) for x in raw or []})
@@ -173,7 +176,7 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
             raise BadAnswer("match_events must be numbers of E-lines that are shown")
         missed = [str(m)[:300] for m in d.get("missed") or [] if str(m).strip()][:2]
         return {**texts, "match": d["match"], "events": events, "missed": missed,
-                "corrections": [s for s in _ids(d.get("corrections")) if s in users and s != min(users)]}
+                "corrections": [s for s in _ids(d.get("corrections")) if s in users and s != opening]}
 
     ans = ask_checked(ask, prompt, _check)
     if ans is None:

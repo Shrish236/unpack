@@ -43,7 +43,9 @@ from .kiro.sessions import (
     read_session,
     read_unpack_yml_mode,
     session_logs,
+    starter_places,
 )
+from .kiro.worktrees import Worktrees
 from .power import on_battery
 from .store import Store
 
@@ -113,6 +115,7 @@ class Runner:
         self.looked: set[str] = set()
         self.by_hand = by_hand  # the user is waiting, so nothing waits for power
         self._repo_of: dict[tuple[str, ...], str] = {}
+        self.worktrees = Worktrees(kiro_dir)
         self.started = float(store.note("first_run") or 0)
         if not self.started:
             self.started = time.time()
@@ -159,11 +162,13 @@ class Runner:
         if self.focus is None:
             return True
         try:
-            places = tuple(str(p) for p in json.loads((folder / "session.json").read_text(encoding="utf-8", errors="replace")).get("workspacePaths") or [] if p)
+            meta = json.loads((folder / "session.json").read_text(encoding="utf-8", errors="replace"))
+            places = tuple(str(p) for p in meta.get("workspacePaths") or [] if p)
         except (OSError, ValueError, AttributeError):
             return False
         if places not in self._repo_of:
-            project = find_project(list(places), lambda: (folder / "messages.jsonl").read_text(encoding="utf-8", errors="replace"))
+            project = find_project(list(places), lambda: (folder / "messages.jsonl").read_text(encoding="utf-8", errors="replace"),
+                                   self.worktrees, lambda: starter_places(folder, meta))
             name = f"{project.ref['owner']}/{project.ref['name']}".lower()
             if project.kind != "repo" or len(places) > 1:
                 return name == self.focus  # another session in the same folder may belong elsewhere
@@ -256,7 +261,7 @@ class Runner:
         places = [str(p) for p in meta.get("workspacePaths") or [] if p]
         if any(is_internal_eval_path(p) for p in places):
             return _skip("Unpack's own review")
-        project = find_project(places, lambda: "\n".join(lines))
+        project = find_project(places, lambda: "\n".join(lines), self.worktrees, lambda: starter_places(folder, meta))
         root, ref = project.root, project.ref
         repo = f"{ref['owner']}/{ref['name']}"
         mode = (read_unpack_yml_mode(root) if root else None) or "full"
@@ -290,11 +295,12 @@ class Runner:
         meta = scanner.redact_value(meta, {})[0]
         git = (guidance or {}).get("git") or {}
         repo_info = {"remote_url": _public_url(ref.get("remote_url")), "commit": git.get("commit"),
-                     "branch": scanner.redact_value(git.get("branch"), {})[0] if git.get("branch") else None}
+                     "branch": scanner.redact_value(git.get("branch"), {})[0] if git.get("branch") else None,
+                     "worktree": project.worktree}
 
         text = convert_kiro_session(session_meta=meta, lines=lines, sub_executions=subs, guidance=clean_guidance, repo=repo_info)
         tl = build_timeline(text)
-        facts = read_repo_facts(root) if root and not imported else {}  # an old session saw other files
+        facts = read_repo_facts(root) if root and not imported and project.kind != "worktree" else {}  # an old session saw other files
         ws = Workspace.from_snapshot(clean_guidance, facts)
         findings, errors = run_checks(tl, ws)
         summary = code_summary(tl, findings)

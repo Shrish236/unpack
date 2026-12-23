@@ -17,6 +17,7 @@ from .shell import ShellFacts, read_shell, relative
 _OLD_KEYS = ("oldStr", "old_string", "old_str", "oldText", "old_text", "old_content")
 _NEW_KEYS = ("newStr", "new_string", "new_str", "newText", "new_text", "new_content")
 _BODY_KEYS = ("text", "content", "file_text", "fileText", "contents", "body")
+REPORT = "send_message"  # how a step of a workflow tells the session that started it about its result
 CODE_FILE = re.compile(
     r"\.(?:py|js|jsx|ts|tsx|mjs|cjs|go|rs|java|kt|kts|rb|php|c|cc|cpp|h|hpp|cs|swift|scala|sh|sql|vue|svelte|ex|exs|lua|r|dart)$",
     re.IGNORECASE,
@@ -58,6 +59,7 @@ class Event:
     ext: dict[str, Any] = field(default_factory=dict)
     credits_so_far: float | None = None
     time: str = ""
+    by_program: bool = False  # kind "user", but written by a workflow, another agent or a script
 
     @property
     def is_test(self) -> bool:
@@ -81,6 +83,12 @@ class Timeline:
     guidance: Any = UNKNOWN  # list of {path, kind, content_hash, ...} or "unknown"
     subagents: list[dict[str, Any]] = field(default_factory=list)
     credits: dict[str, float] = field(default_factory=dict)
+    run: dict[str, Any] = field(default_factory=dict)  # see kiro_atif._run; empty for a plain session of a person
+
+    @property
+    def automatic(self) -> bool:
+        """Started by a workflow, another agent or a script."""
+        return self.run.get("kind", "person") != "person"
 
     @property
     def copied_turns(self) -> set[int]:
@@ -98,7 +106,7 @@ class Timeline:
             return None
         # Only the last thing said counts as the answer, and only when no action follows it.
         after = [e for e in self.events if e.step > says[-1].step and e.turn == says[-1].turn
-                 and e.kind in ("edit", "shell", "read", "tool")]
+                 and e.kind in ("edit", "shell", "read", "tool") and e.name != REPORT]
         return None if after else says[-1]
 
     def loaded_guidance(self, before: int | None = None) -> dict[str, int]:
@@ -231,6 +239,8 @@ def _action_event(step: dict[str, Any], a: dict[str, Any], turn: int, root: str)
     elif kind == "skill_activate":
         e.kind = "skill"
         e.name = body.get("skill_name", "")
+    if e.name == REPORT:
+        e.text = str(args.get("message") or "")
     return e
 
 
@@ -262,9 +272,12 @@ def build_timeline(atif_text: str) -> Timeline:
         capture_mode=ext.get("capture_mode", "full"),
         guidance=ext.get("guidance_available", UNKNOWN),
         credits=ext["credits"] if isinstance(ext.get("credits"), dict) else {},
+        run=ext["run"] if isinstance(ext.get("run"), dict) else {},
     )
     for s in steps[main_id]:
         tl.events += _step_events(s, root)
+    for e in tl.events:  # a person can still step in while such a session works
+        e.by_program = e.kind == "user" and tl.automatic and e.note != "mid_turn_message"
     for tid, sub in heads.items():
         if tid == main_id:
             continue

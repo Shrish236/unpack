@@ -11,6 +11,7 @@ HIDDEN = "[not collected]"
 _TURN = ("turn", "started_at", "ended_at", "complete", "first_step", "last_step", "context_pct", "credits", "duration_ms", "stop_reason",
          "copied")
 _STEP_EXT = ("turn", "kind", "credits_so_far", "after_rewind")
+_RUN = ("kind", "run_id", "iteration", "started_by")
 _ACTION_EXT = ("finished", "cancelled", "approved_by")
 
 
@@ -49,7 +50,7 @@ def without_text(atif_text: str) -> str:
             head["agent"] = _keep(t.get("agent"), ("name", "model"))
             head["extensions"] = {EXT: _keep(e, ("converter", "credits", "log_found")) | {
                 "capture_mode": "metadata", "guidance_available": "unknown", "turns": [_keep(x, _TURN) for x in e.get("turns", [])],
-            }}
+            } | ({"run": _keep(e["run"], _RUN)} if e.get("run") else {})}
             r = _keep(r, ("type", "trajectory_id")) | {"trajectory": head}
         elif r["type"] == "step":
             r = _keep(r, ("type", "trajectory_id")) | {"step": _step(r["step"])}

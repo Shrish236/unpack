@@ -50,6 +50,8 @@ label.check { display: inline-flex; align-items: center; gap: var(--sp-2); }
 .figure { font-size: var(--fs-3); color: var(--ink-2); font-feature-settings: "tnum"; min-width: 104px; text-align: right; }
 .finding { padding: var(--sp-3) 0; }
 .finding b { font-weight: 500; }
+.finding .case + .case { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
+.fold { border-top: 1px solid var(--line); padding-top: var(--sp-2); } .fold > summary { font-size: var(--fs-3); color: var(--ink-2); }
 .member { padding: var(--sp-2) 0; }
 .bullets, .files { margin: 0; padding-left: 18px; } .files { list-style: none; padding: 0; max-height: 260px; overflow: auto; }
 .bullets li + li { margin-top: var(--sp-1); }

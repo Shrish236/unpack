@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { Figures, IssueRow, Me, RepoDetail, RepoRow } from "../api";
 import { day, Gate, Head, Kpi, Link, num, Panel, pct, plural, useApi, useChange, when } from "../ui";
-import { FoundByChip } from "./Session";
+import { FoundByChip } from "./Findings";
 import { Install } from "./Sessions";
 
 export function Repos({ me }: { me: Me }) {
@@ -64,7 +64,7 @@ function Trend({ weeks, need }: { weeks: (Figures & { week: string })[]; need: n
   );
 }
 
-const STATUS: Record<IssueRow["status"], string> = { open: "", fixed: "Fix merged", ignored: "Ignored", wrong: "Marked wrong", gone: "No longer seen" };
+const STATUS: Record<IssueRow["status"], string> = { open: "", fixed: "Fix merged", ignored: "Ignored", wrong: "Not a problem", gone: "No longer seen" };
 
 export function Repo({ id }: { id: string }) {
   const q = useApi<RepoDetail>(`/api/repos/${id}`, (x) => (x.state.data?.analysing ? 3_000 : 60_000));

@@ -40,6 +40,8 @@ async def repos(user: User = Depends(signed_in), db: AsyncSession = Depends(get_
         select(Repo, Team, count.c.n, count.c.last, issues.c.n).join(Team, Team.id == Repo.team_id)
         .join(Member, (Member.team_id == Repo.team_id) & (Member.user_id == user.id))
         .outerjoin(count, count.c.repo_id == Repo.id).outerjoin(issues, issues.c.repo_id == Repo.id)
+        # A folder whose sessions were since found to belong to a real repository is left empty.
+        .where((Repo.owner != "local") | select(Session.id).where(Session.repo_id == Repo.id).exists())
         .order_by(count.c.last.desc().nulls_last(), Repo.name)
     )).all()
     return [{

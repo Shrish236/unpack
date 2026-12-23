@@ -8,7 +8,7 @@ from ..rules import split_rules
 from ..schema import Finding
 from ..timeline import Event, Timeline
 from ..workspace import Workspace
-from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked
+from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, run_facts, run_note
 
 MAX_CASE = 9_000
 VERDICTS = ("real_problem", "justified", "not_enough_evidence")
@@ -65,6 +65,8 @@ Rules:
 def describe(e: Event, limit: int = 500) -> str:
     """One event as one line of a case file."""
     who = {"user": "PERSON", "say": "AGENT", "thinking": "AGENT THOUGHT"}.get(e.kind)
+    if e.by_program:
+        who = "INSTRUCTION"
     if who:
         return f"E{e.step} {who}: {as_data(e.text, limit)}"
     if e.kind == "note":
@@ -74,6 +76,8 @@ def describe(e: Event, limit: int = 500) -> str:
         "NOT FINISHED" if not e.finished else "FAILED" if e.failed else "ok")
     what = e.command or e.path or ", ".join(c.path for c in e.changes) or e.name
     line = f"E{e.step} {e.kind.upper()} {as_data(what, 300)} -> {state}"
+    if e.text:
+        line += f"\n    text: {as_data(e.text, 300)}"
     if e.changes and e.changes[0].new is not None:
         line += f"\n    new text: {as_data(e.changes[0].new, 300)}"
     if e.output and (e.failed or e.is_test):
@@ -156,9 +160,10 @@ def build_case(f: Finding, tl: Timeline, ws: Workspace) -> tuple[str, set[int]]:
     if prev < len(tl.events) - 1:
         lines.append(f"[{len(tl.events) - 1 - prev} events not shown]")
     shown = {tl.events[n].step for n, _ in chosen}
+    facts = "\n".join(x for x in (_facts(f, tl, ws), run_facts(tl.run)) if x)
     prompt = PROMPT.format(
-        data_note=DATA_NOTE, question=QUESTIONS[f.type], causes=" | ".join(f'"{c}"' for c in CAUSES),
-        facts=as_data(_facts(f, tl, ws), 3000), evidence="\n".join(lines),
+        data_note=DATA_NOTE + run_note(tl.run), question=QUESTIONS[f.type], causes=" | ".join(f'"{c}"' for c in CAUSES),
+        facts=as_data(facts, 3000), evidence="\n".join(lines),
     )
     return prompt, shown
 

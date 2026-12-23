@@ -120,7 +120,7 @@ def human_correction(tl: Timeline, _ws: Workspace) -> list[Finding]:
             denied[(e.turn, e.denied_by)].append(e)
         elif e.note == "rollback" or e.ext.get("after_rewind"):
             _add(e, "rollback", "The person went back to an earlier point", "", [e.step])
-        elif e.kind == "user" and e.step != first and CORRECTION.search(e.text):
+        elif e.kind == "user" and not e.by_program and e.step != first and CORRECTION.search(e.text):
             _add(e, "words", "The person corrected the agent", e.text, [e.step])
     for (_turn, by), evs in denied.items():
         what = "; ".join(dict.fromkeys(e.command or f"{e.name} {e.path}".strip() for e in evs))
@@ -134,7 +134,7 @@ def human_correction(tl: Timeline, _ws: Workspace) -> list[Finding]:
                 title=f"{n} action{'s were' if n > 1 else ' was'} blocked by the agent's settings", detail=what[:600],
                 target="settings", steps=[e.step for e in evs][:200], turn=evs[0].turn, severity="info", data={"count": n},
             ))
-    for t in tl.turns:
+    for t in [] if tl.automatic else tl.turns:  # a workflow stops its steps by itself
         if str(t.get("stop_reason") or "").lower() in ("cancelled", "canceled", "aborted", "interrupted", "user_cancelled"):
             last = int(t.get("last_step") or t.get("first_step") or 1)
             e = next((x for x in reversed(tl.events) if x.turn == t["turn"]), None)

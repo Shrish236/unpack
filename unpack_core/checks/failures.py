@@ -107,7 +107,7 @@ def repeated_read(tl: Timeline, _ws: Workspace) -> list[Finding]:
 @check("untested_edit")
 def untested_edit(tl: Timeline, _ws: Workspace) -> list[Finding]:
     """Code changed after the last test run, or no test ran at all."""
-    if not tl.complete or tl.subagents_changed_unknown:
+    if not tl.complete or tl.subagents_changed_unknown or tl.run.get("kind") in ("workflow_step", "subagent"):  # testing may be another step's work
         return []
     edits = [e for e in tl.events if e.edits_code]
     tests = [e for e in tl.events if e.is_test and e.finished]

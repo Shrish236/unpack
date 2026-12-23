@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from "react";
-import { api, type Event, type FoundBy, type Finding, type SessionDetail } from "../api";
-import { Danger, day, Gate, go, Head, Kpi, Link, num, OutcomeChip, Panel, plural, Problem, took, useApi, useChange, when } from "../ui";
+import { api, type Event, type RunSession, type SessionDetail } from "../api";
+import { Danger, day, Gate, go, Head, Kpi, Link, num, OutcomeChip, Panel, plural, Problem, RunChip, took, useApi, useChange, when } from "../ui";
+import { Findings, plain } from "./Findings";
 
 export const CAUSE: Record<string, string> = {
   agent_mistake: "The agent made a mistake", guidance_not_loaded: "The rule was not loaded", guidance_not_followed: "The rule was loaded but not followed",
@@ -8,11 +9,28 @@ export const CAUSE: Record<string, string> = {
   environment: "Something in the environment", unknown: "Not clear", none: "No clear cause", not_reviewed: "Not reviewed by AI yet",
 };
 export const cause = (c: string) => CAUSE[c] ?? c.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase());
-const VERDICT: Record<string, string> = { real_problem: "Real problem", justified: "Had a good reason", not_enough_evidence: "Not clear", not_reviewed: "" };
-
-export function cost(c: { credits: number | null; basis: string }) {
-  if (c.credits === null) return null;
-  return `${{ exact: "", estimate: "about ", upper_limit: "at most " }[c.basis] ?? ""}${num(c.credits)} credits`;
+/** A session that a workflow, an agent or a script started, or that started a workflow itself. */
+function Run({ d }: { d: SessionDetail }) {
+  const { parent, steps } = d.same_run;
+  const { kind, workflow, step, worktree } = d.run;
+  if (kind === "person" && !steps.length && !worktree) return null;
+  const others = steps.filter((s) => s.id !== d.id);
+  const row = (s: RunSession) => (
+    <li key={s.id}><Link href={`/sessions/${s.id}`} className="item">
+      <span className="item-main"><b>{s.step || s.title}</b>{s.step && <small>{s.title}</small>}</span>
+      <span className="item-side">{s.problems > 0 && <span className="chip warn">{plural(s.problems, "problem")}</span>}<OutcomeChip o={s.outcome} /></span>
+    </Link></li>
+  );
+  return (
+    <Panel title={kind === "person" ? (steps.length ? "Workflow started here" : "Worktree") : kind === "workflow_step" ? "Part of a workflow run" : "Not started by a person"} aside={<RunChip run={d.run} />}>
+      {kind === "workflow_step" && <p>This is {step ? <>the step <b>{step}</b></> : "one step"} of the workflow{workflow && <> <b>{workflow}</b></>}. Its instructions were written by the workflow, not typed by a person, and it is judged by those.</p>}
+      {kind === "subagent" && <p>Another agent started this session and wrote its instructions.</p>}
+      {kind === "automated" && <p>Kiro ran from a script or command, with nobody there to answer.</p>}
+      {worktree && <p>It worked in the git worktree <code>{worktree}</code>{d.repo.name === "local/unknown-repository" ? ". That folder is gone, and the session doesn't tell which repository it belonged to." : <> of <Link href={`/repos/${d.repo.id}`}>{d.repo.name}</Link>.</>}</p>}
+      {parent && <p>Started from <Link href={`/sessions/${parent.id}`}>{parent.title}</Link>.</p>}
+      {others.length > 0 && <><h3>{kind === "workflow_step" ? "Other steps of this run" : "Its steps"}</h3><ul className="list">{others.map(row)}</ul></>}
+    </Panel>
+  );
 }
 
 /** Which parts of the analysis ran for a session. */
@@ -21,59 +39,21 @@ const ran = (d: SessionDetail): [string, string][] => {
   return [["Fixed checks", "ran"], ["Tier 1, AI review", ai], ["Tier 2, AI summary", d.summary.written_by === "ai" ? "ran" : ai === "ran" ? "no usable answer" : ai]];
 };
 
-/** AI review refers to events as E12. */
-export const plain = (s: string) => s.replace(/\bE(\d+)\b/g, "event $1");
-
-const SOURCE: Record<FoundBy, [string, string, string]> = {
-  check: ["Fixed check", "", "Found by a fixed rule in the session log, without AI"],
-  tier1: ["AI review · Tier 1", "agent", "Found by the AI that reviews single problems and claims, so it can be wrong"],
-  tier2: ["AI summary · Tier 2", "human", "Found by the AI that reads the whole session, so it can be wrong"],
-};
-/** What found a problem. */
-export const FoundByChip = ({ by }: { by: FoundBy }) => <span className={`chip ${SOURCE[by][1]}`} title={SOURCE[by][2]}>{SOURCE[by][0]}</span>;
-
-function FindingCard({ f, sid }: { f: Finding; sid: string }) {
-  const mark = useChange((wrong: boolean) => api(`/api/sessions/${sid}/findings/${f.id}`, "PATCH", { wrong }));
-  return (
-    <li className={`finding ${f.counts ? "" : "faded"}`}>
-      <div className="row">
-        <b>{f.title}</b>
-        <FoundByChip by={f.found_by} />
-        {f.experimental && <span className="chip sim" title="This check has not been proven on enough examples yet">Experimental</span>}
-        {f.judged_by && VERDICT[f.verdict] && <span className={`chip ${f.verdict === "real_problem" ? "warn" : ""}`} title="The AI review (Tier 1) judged this problem">Tier 1: {VERDICT[f.verdict]}</span>}
-      </div>
-      {f.detail && <p>{plain(f.detail)}</p>}
-      {f.verdict_reason && f.verdict_reason !== f.detail && <p className="quiet">Tier 1 review: {plain(f.verdict_reason)}</p>}
-      <div className="row small">
-        {f.steps.slice(0, 8).map((s) => <a key={s} href={`#step-${s}`} onClick={() => reveal(s)}>Event {s}</a>)}
-        {f.steps.length > 8 && <span className="quiet">and {f.steps.length - 8} more</span>}
-        {cost(f.cost) && <span className="quiet">Cost: {cost(f.cost)}</span>}
-        <button className="link" disabled={mark.isPending} onClick={() => mark.mutate(!f.marked_wrong)}>{f.marked_wrong ? "Marked wrong. Undo" : "This is wrong"}</button>
-      </div>
-      <Problem error={mark.error} />
-    </li>
-  );
-}
-
-function reveal(step: number) {
-  document.getElementById(`step-${step}`)?.querySelectorAll("details").forEach((d) => (d.open = true));
-}
-
 const WHAT: Record<string, string> = {
   user: "Person", say: "Agent", thinking: "Thinking", shell: "Command", read: "Read", edit: "Edit", search: "Search", tool: "Tool", skill: "Skill", note: "Note",
 };
 const LOADS: Record<string, string> = { always: "every time", on_match: "for matching files", on_description: "by its description", on_request: "only when named" };
 const SKILL = { never_loads: "can never load", not_loaded: "not loaded", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
-const NOTE: Record<string, string> = { guidance_loaded: "Guidance loaded", prompt: "", compaction: "The conversation was shortened to save space", rollback: "The person went back to an earlier point", steer: "Said while the agent worked" };
+const NOTE: Record<string, string> = { guidance_loaded: "Guidance loaded", prompt: "", compaction: "The conversation was shortened to save space", rollback: "The person went back to an earlier point", workflow_news: "News from the workflow", steer: "Said while the agent worked" };
 
 const Row = memo(function Row({ e, bad }: { e: Event; bad: boolean }) {
   const long = e.output || e.changes.length > 0;
   return (
-    <li id={`step-${e.step}`} className={`event ${e.kind === "user" ? "person" : ""} ${bad ? "flag" : ""}`}>
+    <li id={`step-${e.step}`} className={`event ${e.kind === "user" && !e.by_program ? "person" : ""} ${bad ? "flag" : ""}`}>
       <span className="no">{e.step}</span>
       <div>
         <div className="row small">
-          <b>{WHAT[e.kind] ?? (e.name || e.kind)}</b>
+          <b>{e.by_program ? "Instruction" : WHAT[e.kind] ?? (e.name || e.kind)}</b>
           {e.name && WHAT[e.kind] && <span className="quiet">{e.name}</span>}
           {NOTE[e.note] !== "" && e.note && <span className="quiet">{NOTE[e.note] ?? e.note.replace(/_/g, " ")}</span>}
           {e.test && <span className="chip">Test</span>}
@@ -140,17 +120,14 @@ export function Session({ id }: { id: string }) {
               <p className="quiet">{d.summary.outcome_reason} {d.summary.written_by === "ai" ? "Written by AI review." : d.ai === "waiting" ? "The AI review has not run yet." : "Written without AI."}</p>
               <p className="row small">{ran(d).map(([name, state]) => <span key={name} className={`chip ${state === "ran" ? "ok" : ""}`}>{name}: {state}</span>)}</p>
             </Panel>
+            <Run d={d} />
             <div className="kpis">
               <Kpi value={num(d.credits)} label="Credits" />
               <Kpi value={took(d.summary.duration_ms)} label="Agent time" sub={plural(d.turns, "turn")} />
-              <Kpi value={d.corrections} label="Corrections by you" />
+              {d.run.kind === "person" ? <Kpi value={d.corrections} label="Corrections by you" /> : <Kpi value={d.corrections} label="Corrections by a person" />}
               <Kpi value={d.failed_calls} label="Failed tool calls" sub={`of ${d.tool_calls}`} />
             </div>
-            <Panel title="What went wrong">
-              {d.findings.length === 0 ? <p className="quiet">The checks found nothing. {d.guidance === null && "The rules of that time are unknown, so rules were not checked."}</p>
-                : <ul className="list">{[...d.findings].sort((a, b) => +b.counts - +a.counts).map((f) => <FindingCard key={f.id} f={f} sid={id} />)}</ul>}
-              {d.summary.check_ideas.length > 0 && <><h3>Worth checking yourself</h3><ul className="bullets">{d.summary.check_ideas.map((c) => <li key={c}>{c}</li>)}</ul></>}
-            </Panel>
+            <Findings d={d} />
             <div className="grid-2">
               <Panel title="Files changed">
                 {d.summary.files_changed.length ? <ul className="files">{d.summary.files_changed.map((f) => <li key={f}><code>{f}</code></li>)}</ul> : <p className="quiet">None.</p>}

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from cli.git_info import GitError, get_repo_ref, get_repo_root
+from cli.kiro.worktrees import Worktrees, looks_like_worktree, main_repo, remote_in
 from cli.paths import state_dir
 
 _UNPACK_YML_CAPTURE_RE = re.compile(r"^\s*capture\s*:\s*(off|metadata|full)\s*$", re.IGNORECASE)
@@ -117,6 +118,8 @@ class Project:
     ref: dict[str, Any]  # owner, name, default_branch, remote_url; the owner is "local" without a known remote
     root: Path | None  # none when the folder is gone, or is no project folder at all
     kind: str  # "repo": opened in it. "inside": a repository below the folder that was opened. "folder": no git here. "gone". "none".
+    # "worktree": the repository of a worktree that was deleted, so what the agent had there is not known.
+    worktree: str = ""  # the name of the worktree the session was opened in
 
 
 def _git_root(place: Path) -> Path | None:
@@ -155,15 +158,35 @@ def _repos_worked_in(folder: Path, text: str) -> Counter[Path]:
     return found
 
 
-def find_project(places: list[str], text: Callable[[], str]) -> Project:
+def starter_places(folder: Path, meta: dict[str, Any]) -> list[str]:
+    """The folders of the session that started this one, as a workflow does with its steps."""
+    kiro = (meta.get("_meta") or {}).get("kiro") if isinstance(meta.get("_meta"), dict) else None
+    server = kiro.get("serverSession") if isinstance(kiro, dict) else None
+    for sid in ((server or {}).get("ownerSessionId") if isinstance(server, dict) else None, meta.get("parentSessionId"), meta.get("rootConversationId")):
+        if not isinstance(sid, str) or not re.fullmatch(r"[\w-]+", sid) or sid == folder.name:
+            continue
+        for other in folder.parent.parent.glob(f"*/{sid}/session.json"):
+            try:
+                places = json.loads(other.read_text(encoding="utf-8", errors="replace")).get("workspacePaths")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if places:
+                return [str(p) for p in places if p]
+    return []
+
+
+def find_project(places: list[str], text: Callable[[], str], worktrees: Worktrees | None = None,
+                 starter: Callable[[], list[str]] = list) -> Project:
     """The repository a session worked in, or else its folder. No session is dropped for having no repository.
 
-    `text` gives the session's log, and is asked only when the opened folders alone don't tell."""
+    `text` gives the session's log, and is asked only when the opened folders alone don't tell. `starter` gives the folders of
+    the session that started this one."""
     folders = [Path(p).expanduser() for p in places if p]
     home = Path.home()
 
-    def _repo(root: Path, kind: str) -> Project:
-        return Project(get_repo_ref(root), root, kind)
+    def _repo(root: Path, kind: str, worktree: str = "") -> Project:
+        main = main_repo(root)  # a worktree has files of its own, but belongs to the repository it was made from
+        return Project(get_repo_ref(main or root), root, kind, worktree or (root.name if main else ""))
 
     roots = list(dict.fromkeys(r for p in folders if p.exists() and (r := _git_root(p))))
     if roots:
@@ -178,7 +201,20 @@ def find_project(places: list[str], text: Callable[[], str]) -> Project:
         if not p.exists():
             up = next((q for q in p.parents if q.exists()), home)
             if (root := _git_root(up)) and root != home and root != Path(root.anchor):
-                return _repo(root, "inside")
+                return _repo(root, "inside", p.name if looks_like_worktree(p.relative_to(root)) else "")
+    trees = worktrees or Worktrees()
+    for p in folders:
+        if p == home or not p.name:
+            continue
+        if p.is_dir():
+            if root := trees.made_from(p):  # its link to the repository was removed, its folder was not
+                return _repo(root, "worktree", p.name)
+        elif root := trees.find(p, text(), starter()):
+            return _repo(root, "worktree", p.name)
+        elif remote := remote_in(text()):
+            return Project({"owner": remote[0], "name": remote[1], "remote_url": remote[2], "default_branch": "main"}, None, "worktree", p.name)
+        elif looks_like_worktree(p):
+            return Project({"owner": "local", "name": "unknown-repository", "remote_url": None, "default_branch": "main"}, None, "gone", p.name)
 
     def _plain(name: str, root: Path | None, kind: str) -> Project:
         return Project({"owner": "local", "name": re.sub(r"\s+", "-", name)[:100], "remote_url": None, "default_branch": "main"}, root, kind)

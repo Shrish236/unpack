@@ -1,6 +1,6 @@
 import { useEffect, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { useMutation, useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { api, ApiError, type Outcome } from "./api";
+import { api, ApiError, type Outcome, type SessionRow } from "./api";
 
 // Addresses: the browser's own history, without a library.
 
@@ -53,6 +53,13 @@ export function Gate<T>({ q, children }: { q: UseQueryResult<T, Error>; children
     </Panel>
   );
 }
+
+const RUN: Record<SessionRow["run"]["kind"], [string, string]> = {
+  person: ["", ""], workflow_step: ["Workflow", "One step of a workflow run, started by a program"],
+  subagent: ["Started by an agent", "Another agent started this session"], automated: ["Automated run", "Kiro ran from a script or command, with nobody there to answer"],
+};
+/** Who started a session, if it was no person. */
+export const RunChip = ({ run }: { run: SessionRow["run"] }) => RUN[run.kind][0] ? <span className="chip agent" title={RUN[run.kind][1]}>{RUN[run.kind][0]}{run.step && `: ${run.step}`}</span> : null;
 
 export function Panel({ title, aside, children, className = "" }: { title?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string }) {
   return (

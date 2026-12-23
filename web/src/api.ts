@@ -45,8 +45,10 @@ export interface Me {
 }
 export interface SessionRow {
   id: string; title: string; agent: string; model: string; repo: Ref; team: Ref; started_at: string; outcome: Outcome;
+  run: { kind: "person" | "workflow_step" | "subagent" | "automated"; workflow: string; step: string; worktree: string };
   credits: number | null; turns: number; problems: number; finished: boolean; imported: boolean; ai: string; capture_mode: string;
 }
+export interface RunSession { id: string; title: string; step: string; outcome: Outcome; credits: number | null; problems: number }
 export type FoundBy = "check" | "tier1" | "tier2";
 export interface Finding {
   id: string; type: string; title: string; detail: string; steps: number[]; turn: number | null; severity: string;
@@ -56,7 +58,7 @@ export interface Finding {
 }
 export interface Event {
   step: number; turn: number; kind: string; name: string; text: string; command: string; path: string; output: string; note: string;
-  paths: string[]; test: boolean; time: string | null; state: "ok" | "failed" | "denied" | "unfinished";
+  paths: string[]; test: boolean; by_program: boolean; time: string | null; state: "ok" | "failed" | "denied" | "unfinished";
   changes: { path: string; old: string; new: string; deleted: boolean }[];
 }
 export interface SessionDetail extends SessionRow {
@@ -64,6 +66,7 @@ export interface SessionDetail extends SessionRow {
   summary: { outcome_reason: string; goal: string; summary: string; main_cause: string; written_by: "code" | "ai"; duration_ms: number | null;
     files_changed: string[]; context_peak_pct: number | null; check_ideas: string[] };
   guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string }[] | null;
+  same_run: { parent: RunSession | null; steps: RunSession[] };
   tools: { name: string; calls: number; failed: number }[];
   timeline: { events: Event[]; skills: { name: string; why: string; state: "never_loads" | "not_loaded" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];
     start: { branch: string | null; commit: string | null }; turns: { turn: number; credits: number | null; duration_ms: number | null; context_pct: number | null; copied?: boolean }[] } | null;

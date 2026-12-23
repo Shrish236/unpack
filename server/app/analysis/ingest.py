@@ -18,6 +18,7 @@ from unpack_core.checks.skills import mcp_use
 from unpack_core.guidance import explain
 from unpack_core.kiro_transcript import sanitize_for_pg
 from unpack_core.schema import (
+    EXT,
     FINDING_FORMAT,
     Finding,
     SessionSummary,
@@ -131,6 +132,9 @@ def _parse(raw: bytes) -> Upload:
         raise ApiError(422, "invalid_upload", f"{where}: {first.get('msg', 'not valid')}") from exc  # never the value itself
 
 
+RUN_KINDS = ("person", "workflow_step", "subagent", "automated")
+
+
 def _figures(up: Upload) -> dict[str, Any]:
     """What is read from the session itself, and the check that results point at real events."""
     try:
@@ -175,10 +179,13 @@ def _figures(up: Upload) -> dict[str, Any]:
         tools = tools_used(up.session)
     except (KeyError, TypeError, AttributeError):
         tools = None
+    run = ((head.get("extensions") or {}).get(EXT) or {}).get("run")
+    run = run if isinstance(run, dict) and run.get("kind") in RUN_KINDS else {}
     started = min(_time(head.get("start_time")) or datetime.now(UTC), datetime.now(UTC) + timedelta(minutes=5))
     return {
         "title": head.get("title"), "model": str(((head.get("agent") or {}).get("model") or {}).get("name") or "unknown")[:200],
         "started_at": started, "ended_at": _time(head.get("end_time")) or _time(last), "tools": tools,
+        "run_kind": run.get("kind", "person"), "run_id": str(run["run_id"])[:200] if run.get("run_id") else None, "run": run or None,
     }
 
 

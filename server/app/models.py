@@ -248,6 +248,9 @@ class Session(Base):
     failed_calls = Column(Integer, nullable=False, default=0)
     problems = Column(Integer, nullable=False, default=0)
     tools = Column(JSONB(none_as_null=True), nullable=True)  # connected tools (MCP): name -> {calls, failed}; none: not worked out
+    run_kind = Column(Text, nullable=False, default="person", server_default="person")  # person | workflow_step | subagent | automated
+    run_id = Column(Text, nullable=True)  # the same for all steps of one workflow run
+    run = Column(Private, nullable=True)  # names of the workflow, step and worktree; see kiro_atif._run
     guidance = Column(JSONB(none_as_null=True), nullable=True)  # path -> {hash, loaded}; none: unknown
     versions = Column(JSONB, nullable=False, default=dict)
     blob = Column(Text, nullable=True)  # none once the text has expired
@@ -258,6 +261,7 @@ class Session(Base):
         UniqueConstraint("user_id", "agent", "external_id", name="uq_session_owner"),
         Index("ix_sessions_user_started", "user_id", "started_at"),
         Index("ix_sessions_repo_started", "repo_id", "started_at"),
+        Index("ix_sessions_user_run", "user_id", "run_id"),
     )
 
 

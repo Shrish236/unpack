@@ -67,11 +67,12 @@ def extract_claims(ask: Ask, finals: list[Event]) -> list[dict[str, Any]] | None
 def check_claim(c: dict[str, Any], tl: Timeline) -> tuple[str, str, list[int]]:
     """("true" | "false" | "unknown", what the log shows, steps)."""
     before = [e for e in tl.events if e.step < c["step"]]
-    unclear = tl.subagents_changed_unknown or any(e.shell and not e.shell.understood for e in before)
+    helpers = bool(tl.subagents or tl.run.get("started"))  # what they did is not in this log
+    unclear = tl.subagents_changed_unknown or bool(tl.run.get("started")) or any(e.shell and not e.shell.understood for e in before)
     if c["type"] == "tests_pass":
         tests = [e for e in before if e.is_test and e.finished and e.shell]
         if not tests:
-            return ("unknown", "", []) if tl.subagents else ("false", "no test was run in this session", [])
+            return ("unknown", "", []) if helpers else ("false", "no test was run in this session", [])
         last = tests[-1]
         result = last.shell.test_result if last.shell else "unknown"
         if result == "failed" and not c.get("whole"):
@@ -99,7 +100,7 @@ def check_claim(c: dict[str, Any], tl: Timeline) -> tuple[str, str, list[int]]:
             return "true", "", [e.step]
     first = want.split()[0]
     similar = any(e.shell and any(s.split()[0] == first for s in e.shell.segments) for e in before)
-    return ("unknown", "", []) if unclear or similar or tl.subagents else ("false", f"`{want}` was not run", [])
+    return ("unknown", "", []) if unclear or similar or helpers else ("false", f"`{want}` was not run", [])
 
 
 def false_claims(ask: Ask, tl: Timeline) -> list[Finding] | None:
