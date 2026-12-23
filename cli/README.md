@@ -20,6 +20,8 @@ In all of these, `.` stands for the repository of the current folder.
 A repository can decide for everyone with a file `.unpack.yml`: `capture: off` sends nothing, `capture: metadata` sends numbers and
 results without any text.
 
-On battery, sessions from before the installation wait until the machine has power, unless you run `unpack sync`. `unpack uninstall` lists what goes and asks first.
+The AI review reads up to four sessions at the same time, also of the same repository. The turns of one session are read in order.
+
+`unpack uninstall` lists what goes and asks first.
 
 Results wait on this machine while the server can't be reached. Passwords and keys are removed before anything is stored or sent.

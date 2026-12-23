@@ -19,9 +19,8 @@ from typing import Any
 
 from . import __version__, api, auth, local_server, paths, service, updater, uploader
 from .kiro import formats
-from .kiro.ai import daily_limit, kiro_binary
+from .kiro.ai import AT_ONCE, daily_limit, kiro_binary
 from .kiro.sessions import resolve_repo_for_workspace
-from .power import on_battery
 from .runner import IMPORT_DAYS, Runner
 from .store import Store
 
@@ -89,6 +88,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     settings_at = -SETTINGS_SECONDS
     own_at = 0.0
     quiet_until = 0.0
+    runner: Runner | None = None  # the same one all the time: it remembers what it has read, and its reviews go on between the rounds
     log.info("Unpack %s started", __version__)
     while not stop:
         now = time.monotonic()
@@ -98,10 +98,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             store.prune()
             if settings["auto_update"] and updater.wanted(settings.get("release"), store) and updater.update(server, settings["release"], store):
                 log.info("updated to %s; restarting", settings["release"]["version"])
+                if runner:
+                    runner.close()
                 return 0
-        runner = Runner(store, server=server, settings=settings)
+        runner = runner or Runner(store, server=server, settings=settings)
+        runner.settings = settings
         try:
-            runner.tick()
+            runner.tick(wait_for_ai=False)
         except Exception:
             log.exception("this round failed")
         if now >= quiet_until:
@@ -115,6 +118,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             if stop:
                 break
             time.sleep(1)
+    if runner:
+        runner.close()
     log.info("Unpack stopped")
     return 0
 
@@ -133,7 +138,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
     """One round in the foreground."""
     store, server = Store(), paths.server_url()
     settings = merged_settings(store, server)
-    runner = Runner(store, server=server, settings=settings, idle_seconds=0 if args.finish else 900, focus=args.repo, by_hand=True)
+    runner = Runner(store, server=server, settings=settings, idle_seconds=0 if args.finish else 900, focus=args.repo)
     if args.repo and (why := runner.left_out(args.repo)):
         print(f"{args.repo} is not watched: {why}. See `unpack only` and `unpack ignore`, or the settings on the website.", file=sys.stderr)
         return 1
@@ -222,11 +227,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"  AI review    on, {store.spent_today():.2f} of {limit:g} Kiro credits used today")
         backlog = store.rows("SELECT count(*) AS n FROM sessions WHERE ai = 'waiting' AND state = 'finished'")[0]["n"]
         if backlog:
-            print(f"               {backlog} sessions wait for AI ({store.note('ai_problem') or 'soon'})")
+            print(f"               {backlog} sessions wait for AI ({store.note('ai_problem') or f'up to {AT_ONCE} are read at the same time'})")
     else:
         print("  AI review    off")
-    if on_battery():
-        print("  On battery   sessions from before the installation wait for power. Start now: unpack sync")
     days = int(own.get("import_days", IMPORT_DAYS))
     to_do, too_old = Runner(store, server=server, settings=own).to_do()
     if to_do:

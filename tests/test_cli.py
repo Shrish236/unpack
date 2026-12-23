@@ -11,6 +11,7 @@ import os
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -408,38 +409,69 @@ def test_the_starting_commit_is_the_one_before_the_agents_own(home, repo, server
     assert (vcs["commit"], vcs["branch"]) == (began, "fix/stock")
 
 
-def test_old_sessions_wait_for_power_and_new_ones_do_not(home, repo, server, monkeypatch) -> None:
-    from cli import runner
+def _kiro_that(home: Path, monkeypatch, body: str) -> None:
+    """A made-up kiro-cli. `body` is shell code that ends with an answer."""
+    fake = home / "kiro-cli"
+    fake.write_text(f'#!/bin/bash\ncase "$*" in *--delete-session*) exit 0;; esac\ncat > /dev/null\ncd {home}\n{body}\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("UNPACK_KIRO_BIN", str(fake))
 
+
+def test_ai_reads_several_sessions_at_the_same_time(home, repo, server) -> None:
     store = Store()
-    write(home, repo, session(), "sess_old", age=90_000)
-    write(home, repo, session(), "sess_new")
-    monkeypatch.setattr(runner, "on_battery", lambda: True)
-    run = Runner(store, server=server.url, settings=OFF)
-    run.tick()
-    assert store.session("sess_new") and not store.session("sess_old")
-    monkeypatch.setattr(runner, "on_battery", lambda: False)
-    run.tick()
-    assert store.session("sess_old")["state"] == "finished"
+    for n in range(9):
+        write(home, repo, session(), f"sess_{n}", age=1000)
+    lock, now, most, order = threading.Lock(), set(), [0], []
+
+    def _ask(prompt: str) -> str:
+        me = threading.get_ident()
+        with lock:
+            now.add(me)
+            most[0] = max(most[0], len(now))
+            order.append(me)
+        time.sleep(0.02)
+        with lock:
+            now.discard(me)
+        return "{}"
+
+    assert Runner(store, server=server.url, settings={}, ask=_ask).tick(budget_s=60) == 18  # the checks, then AI
+    assert 2 <= most[0] <= 16 and {r["ai"] for r in store.rows("SELECT ai FROM sessions")} == {"done"}
 
 
-def test_reading_the_battery(tmp_path, monkeypatch) -> None:
-    from cli import power
+def test_reviews_go_on_while_new_sessions_are_checked(home, repo, server) -> None:
+    store, go = Store(), threading.Event()
+    write(home, repo, session(), "sess_a", age=1000)
+    run = Runner(store, server=server.url, settings={}, ask=lambda _: go.wait(20) and "{}")
+    assert run.tick(wait_for_ai=False) == 1 and list(run.reviews) == ["sess_a"]
+    write(home, repo, session(), "sess_b", age=1000)
+    assert run.tick(wait_for_ai=False) == 1 and store.session("sess_b")["state"] == "finished"
+    assert store.session("sess_a")["ai"] == "waiting"
+    paths.save_config(excluded_repos=["acme/shop"])  # chosen while AI reads: nothing may leave the machine any more
+    go.set()
+    run.close()
+    assert store.session("sess_a")["state"] == "skipped" and not store.rows("SELECT 1 FROM uploads WHERE session_id = 'sess_a'")
 
-    monkeypatch.setattr(power, "SUPPLIES", tmp_path)
-    monkeypatch.setattr(power.platform, "system", lambda: "Linux")
 
-    def _put(name: str, **files: str) -> None:
-        (tmp_path / name).mkdir(exist_ok=True)
-        for k, v in files.items():
-            (tmp_path / name / k).write_text(v + "\n")
+def test_no_more_than_four_questions_at_a_time(home, monkeypatch) -> None:
+    from cli.runner import at_once
 
-    assert not power._look()
-    _put("mouse", type="Battery", status="Discharging", scope="Device")
-    _put("BAT0", type="Battery", status="Charging")
-    assert not power._look()
-    _put("BAT0", status="Discharging")
-    assert power._look()
+    _kiro_that(home, monkeypatch, f"mkdir -p on; touch on/$$; ls on | wc -l >> most; sleep 0.2; rm on/$$; {ANSWER}")
+    ask = KiroAI(Store(), limit=50)
+    with ThreadPoolExecutor(3) as pool:  # as three sessions that each have six problems to judge
+        list(pool.map(lambda s: at_once(ask, [f"{s} {n}" for n in range(6)]), range(3)))
+    assert max(int(x) for x in (home / "most").read_text().split()) == 4
+
+
+def test_a_busy_kiro_is_asked_again_and_a_used_up_month_is_not(home, monkeypatch) -> None:
+    monkeypatch.setattr("cli.kiro.ai.WAITS", (0.01, 0.01))
+    fail = """echo x >> calls; if [ $(wc -l < calls) -lt 3 ]; then echo '{"type":"runError","data":{"message":"%s"}}'; else """ + ANSWER + "; fi"
+    _kiro_that(home, monkeypatch, fail % "You're sending requests faster than your rate limit allows.".replace("'", ""))
+    assert KiroAI(Store(), limit=50)("a") == '{"ok": true}'
+    (home / "calls").unlink()
+    _kiro_that(home, monkeypatch, fail % "You have reached your monthly usage limit.")
+    with pytest.raises(AIUnavailable, match="monthly"):
+        KiroAI(Store(), limit=50)("b")
+    assert (home / "calls").read_text() == "x\n"
 
 
 def test_turning_ai_on_reviews_what_was_checked_without_it(home, repo, server) -> None:
@@ -757,7 +789,6 @@ def test_sync_of_one_repository(home, repo, server, monkeypatch, capsys) -> None
     store.set_note("first_run", str(time.time()))
     write(home, repo, session(), "sess_shop", 5000)
     write(home, _other(home), session(), "sess_blog", 5000)
-    monkeypatch.setattr("cli.runner.on_battery", lambda: True)  # asked for by hand, so it doesn't wait for power
     assert main.main(["sync", "--repo", "acme/shop"]) == 0
     assert _states(store) == {"sess_shop": "finished"} and len(server.puts()) == 1
     assert main.main(["sync"]) == 0 and _states(store)["sess_blog"] == "finished"  # the same without a name

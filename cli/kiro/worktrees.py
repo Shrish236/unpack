@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -62,6 +63,7 @@ class Worktrees:
 
     def __init__(self, kiro_dir: Path | None = None) -> None:
         self.kiro_dir = kiro_dir
+        self._lock = threading.RLock()  # several sessions are checked at the same time
         self._read_at = 0.0
         self._repos: dict[Path, set[str] | None] = {}  # its files, once asked for
         self._made: dict[Path, Path] = {}  # worktree -> repository
@@ -118,8 +120,9 @@ class Worktrees:
 
     def made_from(self, folder: Path) -> Path | None:
         """The repository, by git's own notes or the command that made the worktree."""
-        self._read()
-        return next((self._made[p] for p in (folder, *folder.parents) if p in self._made), None)
+        with self._lock:
+            self._read()
+            return next((self._made[p] for p in (folder, *folder.parents) if p in self._made), None)
 
     def find(self, folder: Path, text: str, starter: list[str]) -> Path | None:
         """The repository of a deleted folder. `starter`: the folders of the session that started this one."""
@@ -138,14 +141,17 @@ class Worktrees:
 
     def named_in(self, text: str) -> Path | None:
         """The one known repository whose folder the session names again and again."""
-        self._read()
-        seen = Counter({r: n for r in self._repos if (n := len(re.findall(re.escape(str(r)) + r"(?![\w.-])", text))) >= 3}).most_common(2)
+        with self._lock:
+            self._read()
+            repos = list(self._repos)
+        seen = Counter({r: n for r in repos if (n := len(re.findall(re.escape(str(r)) + r"(?![\w.-])", text))) >= 3}).most_common(2)
         return seen[0][0] if seen and (len(seen) == 1 or seen[0][1] >= 2 * seen[1][1]) else None
 
     def _by_files(self, folder: Path, text: str) -> Path | None:
         """The one known repository that holds the files the session touched. None when that isn't clear."""
         touched = {m.rstrip(".") for m in re.findall(re.escape(str(folder)) + r"/([^\s\"'\\:*?<>|,;)]+)", text)}
-        files = {r: self._files(r) & touched for r in self._repos}
+        with self._lock:
+            files = {r: self._files(r) & touched for r in self._repos}
         score = {}
         for root, hit in files.items():
             own = {f for f in hit if sum(f in other for other in files.values()) == 1}  # a README is in every repository

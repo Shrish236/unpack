@@ -1,4 +1,4 @@
-"""Watches session logs, checks them, and queues the results. One session at a time, at low priority."""
+"""Watches session logs, checks them, and queues the results. Several sessions at a time, at low priority."""
 
 from __future__ import annotations
 
@@ -9,7 +9,10 @@ import logging
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
+from collections.abc import Callable, Iterable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -40,9 +43,9 @@ from unpack_core.strip import without_text
 from unpack_core.timeline import build_timeline
 from unpack_core.workspace import Workspace, read_repo_facts
 
-from . import __version__
+from . import __version__, paths
 from .git_info import commit_at, current_branch
-from .kiro.ai import DAILY_CREDITS, KiroAI
+from .kiro.ai import AT_ONCE, DAILY_CREDITS, KiroAI
 from .kiro.origins import Origins
 from .kiro.sessions import (
     Project,
@@ -54,7 +57,6 @@ from .kiro.sessions import (
     starter_places,
 )
 from .kiro.worktrees import Worktrees
-from .power import on_battery
 from .store import Store
 
 log = logging.getLogger("unpack.runner")
@@ -113,19 +115,33 @@ def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any
     return out
 
 
+def at_once[T, R](fn: Callable[[T], R], items: Iterable[T]) -> list[R]:
+    """The results in order. After a failure nothing new is begun, and the failure is raised."""
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        jobs = [pool.submit(fn, x) for x in items]
+        try:
+            return [j.result() for j in jobs]
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+
+
 class NotSendable(ValueError):
     """The converted session breaks the format, so the server would refuse it."""
 
 
 class Runner:
     def __init__(self, store: Store, *, server: str, settings: dict[str, Any] | None = None, kiro_dir: Path | None = None,
-                 idle_seconds: float = IDLE_SECONDS, ask: Any = None, focus: str | None = None, by_hand: bool = False) -> None:
+                 idle_seconds: float = IDLE_SECONDS, ask: Any = None, focus: str | None = None) -> None:
         self.store, self.server, self.kiro_dir, self.idle_seconds = store, server, kiro_dir, idle_seconds
         self.settings = settings or {}
         self.ask = ask
         self.focus = focus.lower() if focus else None  # look at this repository alone
         self.looked: set[str] = set()
-        self.by_hand = by_hand  # the user is waiting, so nothing waits for power
+        self.reviews: dict[str, Future[bool]] = {}  # sessions that AI reads now
+        self._pool = ThreadPoolExecutor(AT_ONCE, thread_name_prefix="review")
+        self._stop = threading.Event()
+        self._no_ai = False  # it could not be used in this round
         self._repo_of: dict[tuple[str, ...], str] = {}
         self.worktrees = Worktrees(kiro_dir)
         self.origins = Origins(kiro_dir)
@@ -151,14 +167,15 @@ class Runner:
         limit = float(self.settings.get("daily_credits", DAILY_CREDITS))
         # Old sessions may use half of the day's credits, so that today's work is always reviewed.
         if self.ask or not imported:
-            return self.ask or KiroAI(self.store, limit=limit)
-        return KiroAI(self.store, limit=limit / 2, at_limit="old sessions may use half of today's credits, and have")
+            return self.ask or KiroAI(self.store, limit=limit, stop=self._stop)
+        return KiroAI(self.store, limit=limit / 2, at_limit="old sessions may use half of today's credits, and have", stop=self._stop)
 
     def left_out(self, repo: str) -> str:
         """Why a repository is not looked at; empty if it is."""
-        if repo.lower() in {str(r).lower() for r in self.settings.get("excluded_repos", [])}:
+        own = paths.load_config()  # `unpack ignore` counts at once, also for a session that is being read
+        if repo.lower() in {str(r).lower() for r in (*self.settings.get("excluded_repos", []), *own.get("excluded_repos", []))}:
             return "repository opted out"
-        only = {str(r).lower() for r in self.settings.get("only_repos", [])}
+        only = {str(r).lower() for r in own.get("only_repos") or self.settings.get("only_repos", [])}
         return "repository not chosen" if only and repo.lower() not in only else ""
 
     def too_old(self, mtime: float) -> bool:
@@ -188,13 +205,20 @@ class Runner:
             self._repo_of[places] = name
         return self._repo_of[places] == self.focus
 
-    def tick(self, budget_s: float = 20.0) -> int:
-        """Look once. New work goes first, then old sessions with the fixed checks alone, which are quick, then all that waits for AI."""
+    def tick(self, budget_s: float = 20.0, wait_for_ai: bool = True) -> int:
+        """Look once. The fixed checks, which are quick, go through all sessions, the newest first. AI then reads several sessions at the same time.
+        Without `wait_for_ai` it goes on reading after this returns."""
         end = time.monotonic() + budget_s
+        self._no_ai = False
+        self._reap()
+        if not wait_for_ai:
+            self._begin_reviews()
         now = time.time()
         known = {r["dir"]: r for r in self.store.rows("SELECT id, dir, size, mtime, state, imported, ai FROM sessions")}
         live, old = [], []
         for folder, size, mtime in session_logs(self.kiro_dir):
+            if folder.name in self.reviews:
+                continue  # looked at again when that is done
             row = known.get(str(folder))
             changed = row is None or row["size"] != size
             finishing = row is not None and row["state"] == "open" and now - mtime >= self.idle_seconds
@@ -207,8 +231,6 @@ class Runner:
             imported = bool(row["imported"]) if row else mtime < self.started - self.idle_seconds
             (old if imported else live).append((mtime, folder, size, imported))
         done = 0
-        if old and not self.by_hand and on_battery():  # today's work is still checked; the import of old sessions can wait for power
-            old = []
         if self.settings.get("ai", True) is not False and self.store.rows("SELECT 1 FROM sessions WHERE ai = 'off' AND state = 'finished' LIMIT 1"):
             with self.store.tx() as db:  # AI was turned on again: what was checked without it gets its review
                 db.execute("UPDATE sessions SET ai = 'waiting' WHERE ai = 'off' AND state = 'finished'")
@@ -216,9 +238,27 @@ class Runner:
             for mtime, folder, size, imported in sorted(group, reverse=True, key=lambda x: x[0]):
                 if time.monotonic() > end:
                     return done
-                self._safely(folder, size, mtime, imported, later=group is old)
+                self._safely(folder, size, mtime, imported, later=True)
                 done += 1
-        return done + self._ai_backlog(end)
+                if not wait_for_ai:
+                    self._begin_reviews()
+        if not wait_for_ai:
+            self._begin_reviews()
+            return done
+        while (time.monotonic() <= end and self._begin_reviews()) or self.reviews:
+            wait(self.reviews.values(), return_when=FIRST_COMPLETED)
+            done += self._reap()
+        return done
+
+    def close(self) -> None:
+        """Ends the reviews at their next question. What was answered is kept, so they go on from there later."""
+        self._stop.set()
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+    def _reap(self) -> int:
+        """Forgets the reviews that have ended. Returns how many of them got through."""
+        ended = [self.reviews.pop(sid) for sid, job in list(self.reviews.items()) if job.done()]
+        return sum(not j.cancelled() and j.result() for j in ended)
 
     def _safely(self, folder: Path, size: int, mtime: float, imported: bool, later: bool = False) -> None:
         try:
@@ -229,28 +269,35 @@ class Runner:
             self.store.save_session(folder.name, dir=str(folder), size=size, mtime=mtime, state="failed", why=why,
                                     imported=int(imported))
 
-    def _ai_backlog(self, end: float) -> int:
-        """Finished sessions still waiting for AI, those with the most measured problems first."""
-        done = 0
-        rest = f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)}"  # a new day or a new limit ends the rest
+    def _rest(self) -> str:
+        return f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)}"  # a new day or a new limit ends the rest
+
+    def _begin_reviews(self) -> bool:
+        """Gives AI finished sessions that wait for it, live ones and those with the most measured problems first. Whether any review is going on."""
         until, _, why = self.store.note("ai_rest").partition(" ")
-        if self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == rest and time.time() < float(until):
-            return 0
-        for r in self.store.rows("SELECT dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR lower(repo) = ?) "
+        resting = self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == self._rest() and time.time() < float(until)
+        if self._no_ai or resting or self._stop.is_set() or len(self.reviews) >= AT_ONCE:
+            return bool(self.reviews)
+        for r in self.store.rows("SELECT id, dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR lower(repo) = ?) "
                                  "ORDER BY imported, priority DESC, mtime DESC LIMIT 200", self.focus, self.focus):
-            if time.monotonic() > end:
+            if len(self.reviews) >= AT_ONCE:
                 break
-            folder = Path(r["dir"])
-            row = self.store.session(folder.name)
-            if row is None:
-                continue
-            self._safely(folder, row["size"], row["mtime"], bool(row["imported"]))
-            after = self.store.session(folder.name)
-            if after is not None and after["ai"] == "waiting":
-                self.store.set_note("ai_rest", f"{time.time() + AI_REST_SECONDS} {rest}")
-                break  # no credits or no Kiro now; the rest would fare no better
-            done += 1
-        return done
+            if r["id"] not in self.reviews:
+                self.reviews[r["id"]] = self._pool.submit(self._review_one, Path(r["dir"]))
+        return bool(self.reviews)
+
+    def _review_one(self, folder: Path) -> bool:
+        row = self.store.session(folder.name)
+        if row is None or self._no_ai or self._stop.is_set():
+            return False
+        self._safely(folder, row["size"], row["mtime"], bool(row["imported"]))
+        after = self.store.session(folder.name)
+        if after is None or after["ai"] != "waiting":
+            return True
+        if not self._stop.is_set():  # no credits or no Kiro now; the rest would fare no better
+            self._no_ai = True
+            self.store.set_note("ai_rest", f"{time.time() + AI_REST_SECONDS} {self._rest()}")
+        return False
 
     def process(self, folder: Path, size: int, mtime: float, imported: bool = False, later: bool = False) -> str:
         """Analyse one session as far as it has got, `later` without AI for now. Returns its new state."""
@@ -351,6 +398,8 @@ class Runner:
             sid, **base, state=state, why="", repo=repo, turns=turns, ai=ai, priority=priority, revision=revision,
             snapshot=_pack(guidance),
         )
+        if why := self.left_out(repo):  # chosen while AI was reading
+            return _skip(why)
         return state
 
     def _guidance(self, row: Any, project: Project, imported: bool, meta: dict[str, Any]) -> dict[str, Any] | None:
@@ -392,8 +441,10 @@ class Runner:
             notes = read_turns(ask, tl, list(reports.values()))
             findings = take_answers(ask, findings, reports, tl, ws, notes)
             summary = without_misread(summary, findings, tl).model_copy(update={"turn_notes": notes})
-            for f in worth_reviewing(findings):
-                findings[findings.index(f)] = review_finding(ask, f, tl, ws, notes)
+            todo = worth_reviewing(findings)
+            places = [next(n for n, x in enumerate(findings) if x is f) for f in todo]
+            for n, judged in zip(places, at_once(lambda f: review_finding(ask, f, tl, ws, notes), todo), strict=True):
+                findings[n] = judged
             findings = findings + wrong_results(notes)
             answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes)
             if answer is not None:
@@ -401,7 +452,8 @@ class Runner:
                 findings = findings + extra
         except AIUnavailable as exc:
             log.info("AI review is waiting: %s", exc)
-            self.store.set_note("ai_problem", str(exc)[:200])
+            if not self._stop.is_set():
+                self.store.set_note("ai_problem", str(exc)[:200])
             return findings, summary, "waiting"
         self.store.set_note("ai_problem", "")
         return findings, summary, "done"

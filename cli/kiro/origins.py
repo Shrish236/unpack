@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -55,6 +56,7 @@ def in_crew_home(path: Path) -> bool:
 class Origins:
     def __init__(self, kiro_dir: Path | None = None) -> None:
         self.kiro_dir = kiro_dir
+        self._lock = threading.Lock()  # several sessions are checked at the same time
         self._read_at = 0.0
         self._sessions: dict[str, _Session] = {}
         self._crew_runs: set[str] = set()
@@ -98,17 +100,19 @@ class Origins:
 
     def of(self, sid: str, meta: dict[str, Any]) -> dict[str, Any]:
         """{"tool": "Kiro Crew", "tool_run": True, "same_instructions": 5, "right_after": 3, "at_once": 2}, each only where it was seen."""
-        self._read()
+        with self._lock:
+            self._read()
+            sessions, crew_runs = self._sessions, self._crew_runs
         out: dict[str, Any] = {}
         places = [Path(str(p)).expanduser() for p in meta.get("workspacePaths") or [] if p]
-        if sid in self._crew_runs:
+        if sid in crew_runs:
             out |= {"tool": "Kiro Crew", "tool_run": True}
         elif str(meta.get("agentMode") or "").lower().startswith("kirocrew") or any(in_crew_home(p) for p in places):
             out["tool"] = "Kiro Crew"
-        me = self._sessions.get(sid)
+        me = sessions.get(sid)
         if me is None:
             return out
-        others = [s for k, s in self._sessions.items() if k != sid]
+        others = [s for k, s in sessions.items() if k != sid]
         if len(me.opening) >= SHORT and (same := [s for s in others if s.opening == me.opening]):
             out["same_instructions"] = len(same)
         near = [s for s in others if s.places == me.places or (len(me.opening) >= SHORT and s.opening == me.opening)]
