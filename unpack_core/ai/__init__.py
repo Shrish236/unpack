@@ -9,7 +9,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from datetime import datetime
+from itertools import pairwise
 from typing import Any
+
+from ..timeline import Timeline
 
 Ask = Callable[[str], str]
 PROMPT_VERSION = 4
@@ -95,3 +99,33 @@ def run_facts(run: dict[str, Any]) -> str:
              ("Works in the git worktree", run.get("worktree")), ("What the person asked the workflow for", run.get("original_request"))]
     parts += [("Started the workflow", w.get("workflow") or "without a name") for w in (run.get("started") or [])[:5]]
     return "\n".join(f"{k}: {as_data(str(v), 1500)}" for k, v in parts if v)
+
+
+def how_it_ran(tl: Timeline) -> str:
+    """Measured signs of who ran the session: a person at the keyboard, or a program."""
+    run, turns = tl.run, [t for t in tl.turns if not t.get("copied")]
+    if run.get("kind") in _WHO:
+        return f"{_WHO[run['kind']]} This is certain."
+    said = [e for e in tl.users() if e.turn not in tl.copied_turns]
+    out = [f"{len(said)} message{'' if len(said) == 1 else 's'} to the agent"]
+    waits = []
+    for a, b in pairwise(turns):
+        try:
+            waits.append((datetime.fromisoformat(b["started_at"]) - datetime.fromisoformat(a["ended_at"])).total_seconds())
+        except (KeyError, TypeError, ValueError):
+            continue
+    if waits:
+        out.append("seconds between an answer and the next message: " + ", ".join(str(max(0, round(w))) for w in waits[:12]))
+    if acts := tl.person_acts():
+        out.append("a person " + " and ".join(acts))
+    if run.get("tool"):
+        out.append(f"opened by {run['tool']}, a program that runs agents but also has a chat for people")
+    if n := run.get("same_instructions"):
+        out.append(f"{n} other session{'' if n == 1 else 's'} on this machine began with the same instructions, apart from names and numbers")
+    if n := run.get("right_after"):
+        out.append(f"began {n} s after another session in the same place, or with the same instructions, ended")
+    if n := run.get("at_once"):
+        out.append(f"{n} such session{'' if n == 1 else 's'} ran at the same time")
+    if run.get("worktree"):
+        out.append("worked in a git worktree")
+    return "; ".join(out)

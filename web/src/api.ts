@@ -45,7 +45,8 @@ export interface Me {
 }
 export interface SessionRow {
   id: string; title: string; agent: string; model: string; repo: Ref; team: Ref; started_at: string; outcome: Outcome;
-  run: { kind: "person" | "workflow_step" | "subagent" | "automated"; workflow: string; step: string; worktree: string };
+  run: { kind: "person" | "workflow_step" | "subagent" | "automated" | "likely_program"; workflow: string; step: string; worktree: string; tool: string;
+    same_instructions: number | null; right_after: number | null; at_once: number | null };
   credits: number | null; turns: number; problems: number; finished: boolean; imported: boolean; ai: string; capture_mode: string;
 }
 export interface RunSession { id: string; title: string; step: string; outcome: Outcome; credits: number | null; problems: number }
@@ -64,7 +65,7 @@ export interface Event {
 export interface SessionDetail extends SessionRow {
   ended_at: string | null; corrections: number; tool_calls: number; failed_calls: number; findings: Finding[]; text_expires: string;
   summary: { outcome_reason: string; goal: string; summary: string; main_cause: string; written_by: "code" | "ai"; duration_ms: number | null;
-    files_changed: string[]; context_peak_pct: number | null; check_ideas: string[] };
+    files_changed: string[]; context_peak_pct: number | null; check_ideas: string[]; started_by?: "person" | "program" | "unclear" | ""; started_by_why?: string };
   guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string }[] | null;
   same_run: { parent: RunSession | null; steps: RunSession[] };
   tools: { name: string; calls: number; failed: number }[];

@@ -268,7 +268,7 @@ async def test_workflow_steps_are_linked_and_can_be_filtered(ana, ben) -> None:
     assert await _list("program") == ["fix", "test"] and await _list("person") == ["", ""]
     rows = (await ana.web.get("/api/sessions?started_by=program")).json()["sessions"]
     fix = next(r for r in rows if r["run"]["step"] == "fix")
-    assert fix["run"] == {"kind": "workflow_step", "workflow": "nightly", "step": "fix", "worktree": "w1"}
+    assert {k: v for k, v in fix["run"].items() if v} == {"kind": "workflow_step", "workflow": "nightly", "step": "fix", "worktree": "w1"}
     detail = (await ana.web.get(f"/api/sessions/{fix['id']}")).json()
     assert [s["step"] for s in detail["same_run"]["steps"]] == ["fix", "test"]
     assert detail["timeline"]["events"][0]["by_program"]
@@ -281,3 +281,12 @@ async def test_an_emptied_folder_is_no_longer_a_repository(ana) -> None:
     await send(laptop, upload(clean(), owner="local", repo="fix-1"))
     await send(laptop, upload(clean()))
     assert [r["name"] for r in (await ana.web.get("/api/repos")).json()] == ["acme/shop"]
+
+
+async def test_what_the_summary_says_about_who_ran_it_is_a_guess(ana) -> None:
+    laptop = await ana.laptop()
+    body = upload(clean())
+    body["summary"] |= {"started_by": "program", "started_by_why": "One message that says everything."}
+    await send(laptop, body)
+    row = (await ana.web.get("/api/sessions?started_by=program")).json()["sessions"][0]
+    assert row["run"]["kind"] == "likely_program"

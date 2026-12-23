@@ -18,7 +18,7 @@ Works with [Kiro](https://kiro.dev) today. Other agents need only a converter to
 What was measured and what an AI judged is always marked. What is not known is shown as unknown, never as zero.
 The checks count as new, and the session page says so, until they are at least 90% right on a labelled set (`scripts/score.py`).
 
-Steps of a Kiro workflow, sessions started by another agent and runs from a script are analysed too, and marked as such. Their instructions don't count as a person's words. A session in a git worktree belongs to the repository the worktree was made from, also after the worktree is deleted; where nothing tells which one it was, it is listed under `local/unknown-repository`.
+Steps of a Kiro workflow, sessions started by another agent and runs from a script are analysed too, and marked as such. Their instructions don't count as a person's words. So are runs of Kiro Crew. Where Kiro notes nothing, for example when your own script starts sessions one by one, the AI summary judges who ran the session. It sees how many messages there were, how long the waits were, and how many other sessions began with the same instructions. The website marks that as a guess. A session in a git worktree belongs to the repository the worktree was made from, also after the worktree is deleted; where nothing tells which one it was, it is listed under `local/unknown-repository`.
 
 ## Privacy
 

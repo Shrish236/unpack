@@ -86,6 +86,8 @@ class SessionSummary(BaseModel):
     files_changed: list[str] = Field(default_factory=list, max_length=500)
     context_peak_pct: float | None = None
     check_ideas: list[str] = Field(default_factory=list, max_length=5)
+    started_by: Literal["person", "program", "unclear", ""] = ""  # empty: neither the log nor AI has said
+    started_by_why: str = Field(default="", max_length=400)
 
 
 class UnsupportedFormat(ValueError):

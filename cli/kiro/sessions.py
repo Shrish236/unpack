@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from cli.git_info import GitError, get_repo_ref, get_repo_root
+from cli.kiro.origins import in_crew_home
 from cli.kiro.worktrees import Worktrees, looks_like_worktree, main_repo, remote_in
 from cli.paths import state_dir
 
@@ -209,6 +210,8 @@ def find_project(places: list[str], text: Callable[[], str], worktrees: Worktree
         if p.is_dir():
             if root := trees.made_from(p):  # its link to the repository was removed, its folder was not
                 return _repo(root, "worktree", p.name)
+            if in_crew_home(p) and (root := trees.named_in(text())):  # Kiro Crew gives a run an empty folder; the work is elsewhere
+                return _repo(root, "inside")
         elif root := trees.find(p, text(), starter()):
             return _repo(root, "worktree", p.name)
         elif remote := remote_in(text()):

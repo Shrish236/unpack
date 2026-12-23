@@ -90,6 +90,15 @@ class Timeline:
         """Started by a workflow, another agent or a script."""
         return self.run.get("kind", "person") != "person"
 
+    def person_acts(self) -> list[str]:
+        """What only a person can have done here: a program that starts sessions does none of it."""
+        own = [e for e in self.events if e.turn not in self.copied_turns]
+        return [what for what, seen in (
+            ("said something while the agent worked", any(e.kind == "user" and e.note == "mid_turn_message" for e in own)),
+            ("refused an action", any(e.denied and e.denied_by == "user" for e in own)),
+            ("went back to an earlier point", any(e.note == "rollback" or e.ext.get("after_rewind") for e in own)),
+        ) if seen]
+
     @property
     def copied_turns(self) -> set[int]:
         return {t["turn"] for t in self.turns if t.get("copied")}

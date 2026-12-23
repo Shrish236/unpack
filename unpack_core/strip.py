@@ -11,7 +11,7 @@ HIDDEN = "[not collected]"
 _TURN = ("turn", "started_at", "ended_at", "complete", "first_step", "last_step", "context_pct", "credits", "duration_ms", "stop_reason",
          "copied")
 _STEP_EXT = ("turn", "kind", "credits_so_far", "after_rewind")
-_RUN = ("kind", "run_id", "iteration", "started_by")
+_RUN = ("kind", "run_id", "iteration", "started_by", "tool", "same_instructions", "right_after", "at_once")
 _ACTION_EXT = ("finished", "cancelled", "approved_by")
 
 

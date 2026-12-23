@@ -9,7 +9,7 @@ from typing import Any
 from ..checks.rework import CORRECTION
 from ..schema import Finding, SessionSummary
 from ..timeline import REPORT, Timeline
-from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, run_facts, run_note
+from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, how_it_ran, run_facts, run_note
 from .review import describe
 
 MAX_TIMELINE = 12_000
@@ -33,6 +33,10 @@ def code_summary(tl: Timeline, findings: list[Finding]) -> SessionSummary:
         context_peak_pct=max(peaks) if peaks else None,
         goal=first.text[:600] if first else "",
     )
+    if tl.automatic:
+        s.started_by, s.started_by_why = "program", "Kiro noted it." if tl.run.get("kind") != "automated" or not tl.run.get("tool") else f"{tl.run['tool']} noted it."
+    elif acts := tl.person_acts():
+        s.started_by, s.started_by_why = "person", f"Someone {' and '.join(acts)}."
     problems = list(dict.fromkeys(f.title for f in findings if f.severity == "problem"))[:3]
     done = f"{len(s.files_changed)} files changed" if s.files_changed else "no files changed"
     s.summary = f"{s.turns} turn{"" if s.turns == 1 else "s"}, {done}. {reason}" + (f" Problems: {'; '.join(problems)}." if problems else "")
@@ -88,6 +92,8 @@ Reply with only this JSON object:
  "match_why": "one sentence",
  "likely_reason": "why the work strayed, one sentence, or empty",
  "corrections": [E numbers of PERSON messages that tell the agent its work was wrong or not wanted],
+ "started_by": "person" | "program" | "unclear",
+ "started_by_why": "the sign that shows it, one sentence",
  "missed": ["a kind of problem visible here that the measured problems below don't cover"]}}
 
 - "match" compares the final work with the person's latest wishes. "done": it does what was asked. "partly": some of the request is
@@ -95,6 +101,12 @@ Reply with only this JSON object:
 - If the person changed the request, compare with the changed request; that is not straying. Tests, imports, or a small helper that the
   request needs are not "extra". If the agent plainly said what it left out or did another way, and why, that is "done". If the
   person asked to undo the work, undone is "done". A tool that failed is not straying if the agent said so.
+- "started_by" says who ran the session. "program": a workflow, a script or another agent gave it complete instructions and let it run from
+  start to end. "person": someone sat there and led it. Signs of a program: one message that says everything, wording made for a machine (a
+  role, fixed steps, a required output format, slots filled in), the same instructions in other sessions, sessions right after each other or at
+  the same time. Signs of a person: messages that react to the agent's work, a casual or unfinished request, irregular waits, stepping in.
+  One message alone proves nothing, as people also ask for one thing and leave: say "unclear" if nothing else points either way.
+  PERSON lines carry that name in both cases. If you answer "program", write "the instructions" and not "the person" in your sentences.
 - Failing tests alone are not "partly". They count only if the person asked to make those tests pass, or the agent's own change broke them.
 - Polite wording can still be a correction ("Hmm, it should be a percentage"). A new or next request is not a correction.
 - Don't state numbers that aren't in the text below. Don't call the work verified or tested unless a test run below passed.
@@ -106,6 +118,7 @@ Reply with only this JSON object:
 Outcome decided by code: {outcome} ({reason})
 Files changed: {files}
 Measured problems: {problems}
+How it was run: {how}
 </facts>
 <evidence>
 {timeline}
@@ -151,7 +164,7 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
     problems = "; ".join(f.title for f in findings if f.severity != "question")[:1500] or "none"
     prompt = PROMPT.format(
         data_note=DATA_NOTE + run_note(tl.run), outcome=base.outcome, reason=base.outcome_reason,
-        files=", ".join(base.files_changed[:30]) or "none", problems=as_data(problems, 1500), timeline=timeline,
+        files=", ".join(base.files_changed[:30]) or "none", problems=as_data(problems, 1500), timeline=timeline, how=how_it_ran(tl),
     )
     if tl.run:
         prompt = prompt.replace("<facts>\n", f"<facts>\n{run_facts(tl.run)}\n", 1)
@@ -164,6 +177,10 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
 
     def _check(d: dict[str, Any]) -> dict[str, Any]:
         texts = {k: str(d.get(k) or "").strip() for k in ("goal", "summary", "main_cause", "match_why", "likely_reason")}
+        by = str(d.get("started_by") or "unclear")
+        if by not in ("person", "program", "unclear"):
+            raise BadAnswer("started_by has an unknown value")
+        texts["started_by_why"] = str(d.get("started_by_why") or "").strip()[:400]
         if not texts["goal"] or not texts["summary"]:
             raise BadAnswer("goal and summary must not be empty")
         invented = set(re.findall(r"\d+", " ".join(texts.values()))) - known_numbers
@@ -175,7 +192,7 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
         if not set(events) <= shown or (d["match"] in ("partly", "different", "extra") and not events):
             raise BadAnswer("match_events must be numbers of E-lines that are shown")
         missed = [str(m)[:300] for m in d.get("missed") or [] if str(m).strip()][:2]
-        return {**texts, "match": d["match"], "events": events, "missed": missed,
+        return {**texts, "started_by": by, "match": d["match"], "events": events, "missed": missed,
                 "corrections": [s for s in _ids(d.get("corrections")) if s in users and s != opening]}
 
     ans = ask_checked(ask, prompt, _check)
@@ -185,6 +202,8 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
         "goal": ans["goal"][:600], "summary": ans["summary"][:2000], "main_cause": ans["main_cause"][:600], "written_by": "ai",
         "check_ideas": ans["missed"],
     })
+    if not base.started_by:  # what code knows is not up for judgement
+        out.started_by, out.started_by_why = ans["started_by"], ans["started_by_why"]
     extra: list[Finding] = []
     if ans["match"] in ("partly", "different", "extra"):
         title = {"partly": "Part of the request was left undone", "different": "The work strayed from the request",

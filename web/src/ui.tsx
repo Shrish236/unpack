@@ -57,9 +57,10 @@ export function Gate<T>({ q, children }: { q: UseQueryResult<T, Error>; children
 const RUN: Record<SessionRow["run"]["kind"], [string, string]> = {
   person: ["", ""], workflow_step: ["Workflow", "One step of a workflow run, started by a program"],
   subagent: ["Started by an agent", "Another agent started this session"], automated: ["Automated run", "Kiro ran from a script or command, with nobody there to answer"],
+  likely_program: ["Probably automated", "Kiro noted nothing, but the AI summary (Tier 2) thinks that a program ran this session"],
 };
 /** Who started a session, if it was no person. */
-export const RunChip = ({ run }: { run: SessionRow["run"] }) => RUN[run.kind][0] ? <span className="chip agent" title={RUN[run.kind][1]}>{RUN[run.kind][0]}{run.step && `: ${run.step}`}</span> : null;
+export const RunChip = ({ run }: { run: SessionRow["run"] }) => RUN[run.kind][0] ? <span className="chip agent" title={RUN[run.kind][1]}>{run.tool && run.kind === "automated" ? run.tool : RUN[run.kind][0]}{run.step && `: ${run.step}`}</span> : null;
 
 export function Panel({ title, aside, children, className = "" }: { title?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string }) {
   return (

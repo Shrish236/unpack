@@ -185,7 +185,7 @@ def _figures(up: Upload) -> dict[str, Any]:
     return {
         "title": head.get("title"), "model": str(((head.get("agent") or {}).get("model") or {}).get("name") or "unknown")[:200],
         "started_at": started, "ended_at": _time(head.get("end_time")) or _time(last), "tools": tools,
-        "run_kind": run.get("kind", "person"), "run_id": str(run["run_id"])[:200] if run.get("run_id") else None, "run": run or None,
+        "run_kind": "likely_program" if run.get("kind", "person") == "person" and up.summary.started_by == "program" else run.get("kind", "person"), "run_id": str(run["run_id"])[:200] if run.get("run_id") else None, "run": run or None,
     }
 
 

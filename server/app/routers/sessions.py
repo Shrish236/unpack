@@ -85,7 +85,8 @@ def _row(s: Session, repo: Repo, team: Team) -> dict[str, Any]:
         "id": s.public_id, "title": s.title or s.summary.get("goal") or "Untitled session", "agent": s.agent, "model": s.model,
         "repo": {"id": repo.public_id, "name": f"{repo.owner}/{repo.name}"}, "team": {"id": team.public_id, "name": team.name},
         "started_at": s.started_at, "outcome": s.outcome, "credits": s.credits, "turns": s.turns, "problems": s.problems,
-        "run": {"kind": s.run_kind} | {k: str((s.run or {}).get(k) or "") for k in ("workflow", "step", "worktree")},
+        "run": {"kind": s.run_kind} | {k: str((s.run or {}).get(k) or "") for k in ("workflow", "step", "worktree", "tool")}
+        | {k: (s.run or {}).get(k) for k in ("same_instructions", "right_after", "at_once")},
         "finished": s.finished, "imported": s.imported, "ai": s.ai, "capture_mode": s.capture_mode,
     }
 

@@ -30,7 +30,7 @@ from .kiro_transcript import (
 )
 from .schema import ATIF_VERSION, EXT, UNKNOWN
 
-CONVERTER_VERSION = 4
+CONVERTER_VERSION = 5
 MAX_TEXT = 200_000  # characters kept per message or tool output; longer ones are marked as cut
 
 # Kiro tool name -> ATIF shared action name. Names from CLI 2.x, 3.x and the desktop app.
@@ -522,11 +522,24 @@ def _mark_copied(traj: _Trajectory, created_at: str) -> None:
     traj.credits = {}
 
 
-def _run(meta: dict[str, Any], lines: list[str], main: _Trajectory, worktree: str) -> dict[str, Any]:
+def first_message(lines: Iterable[str]) -> str:
+    """The first thing said to the agent, by whoever started it."""
+    for line in lines:
+        try:
+            kind, _, p = _unwrap_record(json.loads(line))
+        except (ValueError, AttributeError):
+            continue
+        if kind == "user" and (text := _flatten_text(p.get("content")).strip()):
+            return text
+    return ""
+
+
+def _run(meta: dict[str, Any], lines: list[str], main: _Trajectory, worktree: str, origin: dict[str, Any]) -> dict[str, Any]:
     """Who started the session, and which workflow and worktree it is part of. Empty for a plain session of a person.
 
     `kind`: "workflow_step" (one step of a workflow), "subagent" (started by another agent), "automated" (Kiro ran without a
-    window to answer in, as scripts do) or "person"."""
+    window to answer in, as scripts do) or "person", which only means that Kiro noted nothing else. `origin` is what the machine shows
+    besides (see cli/kiro/origins.py)."""
     kiro = (meta.get("_meta") or {}).get("kiro") if isinstance(meta.get("_meta"), dict) else None
     kiro = kiro if isinstance(kiro, dict) else {}
     server = kiro.get("serverSession") if isinstance(kiro.get("serverSession"), dict) else {}
@@ -538,11 +551,12 @@ def _run(meta: dict[str, Any], lines: list[str], main: _Trajectory, worktree: st
                "iteration": flow.get("iteration") if isinstance(flow.get("iteration"), int) else None}
     elif server.get("role") == "subagent" or meta.get("createdReason") == "subagent":
         out = {"kind": "subagent", "step": server.get("agentId")}
-    elif kiro.get("nonInteractive") is True:
+    elif kiro.get("nonInteractive") is True or origin.get("tool_run"):
         out = {"kind": "automated"}
     if out["kind"] in ("workflow_step", "subagent"):
         out["started_by"] = server.get("ownerSessionId") or meta.get("parentSessionId") or meta.get("rootConversationId")
         out["original_request"] = _original_request(lines)
+    out |= {k: origin.get(k) for k in ("tool", "same_instructions", "right_after", "at_once")}
     if worktree:
         out["worktree"] = worktree
     if main.workflows:
@@ -640,7 +654,7 @@ def convert_kiro_session(
             "capture_mode": capture_mode,
             "agent_mode": meta.agent_mode or UNKNOWN,
             "forked_from": parent or None,
-            **({"run": run} if (run := _run(raw_meta, lines, main, str((repo or {}).get("worktree") or ""))) else {}),
+            **({"run": run} if (run := _run(raw_meta, lines, main, str((repo or {}).get("worktree") or ""), (repo or {}).get("origin") or {})) else {}),
             "guidance_available": guidance_ext,
             "turns": main.turns,
             "credits": {k: round(v, 6) for k, v in main.credits.items()} or UNKNOWN,

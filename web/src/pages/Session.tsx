@@ -13,7 +13,8 @@ export const cause = (c: string) => CAUSE[c] ?? c.replace(/_/g, " ").replace(/^.
 function Run({ d }: { d: SessionDetail }) {
   const { parent, steps } = d.same_run;
   const { kind, workflow, step, worktree } = d.run;
-  if (kind === "person" && !steps.length && !worktree) return null;
+  const { tool, same_instructions: same, right_after: after, at_once: once } = d.run;
+  if (kind === "person" && !steps.length && !worktree && !tool) return null;
   const others = steps.filter((s) => s.id !== d.id);
   const row = (s: RunSession) => (
     <li key={s.id}><Link href={`/sessions/${s.id}`} className="item">
@@ -22,10 +23,14 @@ function Run({ d }: { d: SessionDetail }) {
     </Link></li>
   );
   return (
-    <Panel title={kind === "person" ? (steps.length ? "Workflow started here" : "Worktree") : kind === "workflow_step" ? "Part of a workflow run" : "Not started by a person"} aside={<RunChip run={d.run} />}>
+    <Panel title={kind === "person" ? (steps.length ? "Workflow started here" : worktree ? "Worktree" : tool) : kind === "likely_program" ? "Probably not started by a person" : kind === "workflow_step" ? "Part of a workflow run" : "Not started by a person"} aside={<RunChip run={d.run} />}>
       {kind === "workflow_step" && <p>This is {step ? <>the step <b>{step}</b></> : "one step"} of the workflow{workflow && <> <b>{workflow}</b></>}. Its instructions were written by the workflow, not typed by a person, and it is judged by those.</p>}
       {kind === "subagent" && <p>Another agent started this session and wrote its instructions.</p>}
-      {kind === "automated" && <p>Kiro ran from a script or command, with nobody there to answer.</p>}
+      {kind === "likely_program" && <p>{plain(d.summary.started_by_why ?? "") || "The AI summary (Tier 2) thinks that a program ran this session."} <span className="quiet">Judged by the AI summary (Tier 2), so it can be wrong.</span></p>}
+      {tool && <p>It was run by {tool}.</p>}
+      {kind !== "person" && (same || after || once) ? <p className="quiet">{[same && `${plural(same, "other session")} on this machine began with the same instructions`, after && `it began ${after} s after a similar one ended`,
+        once && `${plural(once, "similar session")} ran at the same time`].filter(Boolean).join("; ").replace(/^./, (x) => x.toUpperCase())}.</p> : null}
+      {kind === "automated" && !tool && <p>Kiro ran from a script or command, with nobody there to answer.</p>}
       {worktree && <p>It worked in the git worktree <code>{worktree}</code>{d.repo.name === "local/unknown-repository" ? ". That folder is gone, and the session doesn't tell which repository it belonged to." : <> of <Link href={`/repos/${d.repo.id}`}>{d.repo.name}</Link>.</>}</p>}
       {parent && <p>Started from <Link href={`/sessions/${parent.id}`}>{parent.title}</Link>.</p>}
       {others.length > 0 && <><h3>{kind === "workflow_step" ? "Other steps of this run" : "Its steps"}</h3><ul className="list">{others.map(row)}</ul></>}
@@ -117,6 +122,7 @@ export function Session({ id }: { id: string }) {
               {d.summary.goal && <p><b>Goal:</b> {d.summary.goal}</p>}
               <p>{plain(d.summary.summary)}</p>
               {d.summary.main_cause && <p><b>Main cause:</b> {plain(d.summary.main_cause)}</p>}
+              {d.run.kind === "person" && d.summary.started_by && <p><b>Started by:</b> {d.summary.started_by === "unclear" ? "not clear" : d.summary.started_by === "person" ? "a person" : "a program"}.{d.summary.started_by_why && ` ${plain(d.summary.started_by_why)}`}</p>}
               <p className="quiet">{d.summary.outcome_reason} {d.summary.written_by === "ai" ? "Written by AI review." : d.ai === "waiting" ? "The AI review has not run yet." : "Written without AI."}</p>
               <p className="row small">{ran(d).map(([name, state]) => <span key={name} className={`chip ${state === "ran" ? "ok" : ""}`}>{name}: {state}</span>)}</p>
             </Panel>

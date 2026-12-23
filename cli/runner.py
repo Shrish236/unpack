@@ -36,6 +36,7 @@ from unpack_core.workspace import Workspace, read_repo_facts
 from . import __version__
 from .git_info import commit_at, current_branch
 from .kiro.ai import DAILY_CREDITS, KiroAI
+from .kiro.origins import Origins
 from .kiro.sessions import (
     Project,
     find_project,
@@ -63,7 +64,7 @@ def strip_text(findings: list[Finding], summary: SessionSummary) -> None:
         f.title = f.type.replace("_", " ").capitalize()
         f.target = ""
         f.data = {k: v for k, v in f.data.items() if isinstance(v, (int, float, bool))}
-    summary.goal = summary.summary = summary.main_cause = summary.outcome_reason = ""
+    summary.goal = summary.summary = summary.main_cause = summary.outcome_reason = summary.started_by_why = ""
     summary.files_changed, summary.check_ideas = [], []
 
 
@@ -116,6 +117,7 @@ class Runner:
         self.by_hand = by_hand  # the user is waiting, so nothing waits for power
         self._repo_of: dict[tuple[str, ...], str] = {}
         self.worktrees = Worktrees(kiro_dir)
+        self.origins = Origins(kiro_dir)
         self.started = float(store.note("first_run") or 0)
         if not self.started:
             self.started = time.time()
@@ -296,7 +298,7 @@ class Runner:
         git = (guidance or {}).get("git") or {}
         repo_info = {"remote_url": _public_url(ref.get("remote_url")), "commit": git.get("commit"),
                      "branch": scanner.redact_value(git.get("branch"), {})[0] if git.get("branch") else None,
-                     "worktree": project.worktree}
+                     "worktree": project.worktree, "origin": self.origins.of(sid, meta)}
 
         text = convert_kiro_session(session_meta=meta, lines=lines, sub_executions=subs, guidance=clean_guidance, repo=repo_info)
         tl = build_timeline(text)

@@ -134,7 +134,13 @@ class Worktrees:
             place = Path(p).expanduser()
             if place.is_dir() and (root := _git_root(place)) and root != Path.home():
                 return main_repo(root) or root
-        return self._by_files(folder, text)
+        return self.named_in(text) or self._by_files(folder, text)
+
+    def named_in(self, text: str) -> Path | None:
+        """The one known repository whose folder the session names again and again."""
+        self._read()
+        seen = Counter({r: n for r in self._repos if (n := len(re.findall(re.escape(str(r)) + r"(?![\w.-])", text))) >= 3}).most_common(2)
+        return seen[0][0] if seen and (len(seen) == 1 or seen[0][1] >= 2 * seen[1][1]) else None
 
     def _by_files(self, folder: Path, text: str) -> Path | None:
         """The one known repository that holds the files the session touched. None when that isn't clear."""
