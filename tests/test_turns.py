@@ -156,3 +156,17 @@ def test_a_case_shows_the_whole_turn_and_the_notes_before() -> None:
     prompt, shown = build_case(f, tl, ws, turns.read_turns(Reader(), tl))
     turn = next(e.turn for e in tl.events if e.step == f.steps[0])
     assert {e.step for e in tl.events if e.turn == turn} <= shown and "did-" in prompt and "events not shown" in prompt
+
+
+def test_a_look_up_shows_reads_in_full_and_keeps_what_matters_from_the_middle() -> None:
+    def noise(n: int) -> str:
+        return "\n".join(f"row {i} " + "x" * 60 for i in range(n))
+
+    tl = Log().user("What is the limit?").tool("read_file", {"path": "a.txt"}, f"{noise(200)}\nMIDDLE\n{noise(200)}").sh(
+        "cat big.log", f"{noise(1000)}\nretry_budget is 7\n{noise(1000)}").say("The retry_budget is 9.").end().timeline()
+    read, big = (e.step for e in tl.events if e.output)
+    text = turns.look_up([{"event": read}], tl)
+    assert "MIDDLE" in text and "[…]" not in text
+    text = turns.look_up([{"event": big}], tl)
+    assert "retry_budget is 7" in text and len(text) < turns.FULL + 10_000
+    assert len(turns.look_up([{"event": big}] * 5, tl)) < turns.FULL_ALL + 30_000

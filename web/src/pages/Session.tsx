@@ -1,6 +1,6 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { api, type Event, type RunSession, type SessionDetail } from "../api";
-import { Danger, day, Gate, go, Head, Kpi, Link, num, OutcomeChip, Panel, plural, Problem, RunChip, took, useApi, useChange, when } from "../ui";
+import { bringIntoView, Danger, day, eventInAddress, EventLink, Gate, go, Head, Kpi, Link, num, OutcomeChip, Panel, plural, Problem, RunChip, took, useApi, useChange, when } from "../ui";
 import { Findings, plain } from "./Findings";
 
 export const CAUSE: Record<string, string> = {
@@ -51,10 +51,10 @@ const LOADS: Record<string, string> = { always: "every time", on_match: "for mat
 const SKILL = { never_loads: "can never load", not_loaded: "not loaded", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
 const NOTE: Record<string, string> = { guidance_loaded: "Guidance loaded", prompt: "", compaction: "The conversation was shortened to save space", rollback: "The person went back to an earlier point", workflow_news: "News from the workflow", steer: "Said while the agent worked" };
 
-const Row = memo(function Row({ e, bad }: { e: Event; bad: boolean }) {
+const Row = memo(function Row({ e, bad, at }: { e: Event; bad: boolean; at: boolean }) {
   const long = e.output || e.changes.length > 0;
   return (
-    <li id={`step-${e.step}`} className={`event ${e.kind === "user" && !e.by_program ? "person" : ""} ${bad ? "flag" : ""}`}>
+    <li id={`step-${e.step}`} className={`event ${e.kind === "user" && !e.by_program ? "person" : ""} ${bad ? "flag" : ""} ${at ? "at" : ""}`} aria-current={at || undefined}>
       <span className="no">{e.step}</span>
       <div>
         <div className="row small">
@@ -85,20 +85,34 @@ const Row = memo(function Row({ e, bad }: { e: Event; bad: boolean }) {
 function Timeline({ d }: { d: SessionDetail }) {
   const flagged = useMemo(() => new Set(d.findings.filter((f) => f.counts).flatMap((f) => f.steps)), [d.findings]);
   const [only, set] = useState(false);
+  const [at, go] = useState(() => ({ step: eventInAddress() }));  // a new object each time, so that a second click scrolls again
+  useEffect(() => {
+    const f = () => go({ step: eventInAddress() });
+    addEventListener("show-event", f);
+    addEventListener("popstate", f);
+    return () => { removeEventListener("show-event", f); removeEventListener("popstate", f); };
+  }, []);
+  useEffect(() => {
+    if (!at.step) return;
+    const el = document.getElementById(`step-${at.step}`);
+    if (!el) { set(false); return; }  // hidden by the filter; this runs again once all events are shown
+    el.querySelectorAll("details").forEach((x) => (x.open = true));
+    return bringIntoView(el);
+  }, [at, only]);
   if (!d.timeline) return <Panel title="Timeline"><p className="quiet">{d.capture_mode === "metadata" ? "This repository sends no text, so there is no timeline." : "The full text of this session has expired. Its results stay."}</p></Panel>;
   const events = only ? d.timeline.events.filter((e) => flagged.has(e.step) || e.kind === "user") : d.timeline.events;
   const turns = new Map(d.timeline.turns.map((t) => [t.turn, t]));
   let last = 0;
   return (
-    <Panel title="Timeline" aside={<label className="check"><input type="checkbox" checked={only} onChange={(e) => set(e.target.checked)} /> Only problems and messages</label>}>
+    <Panel title="Timeline" aside={<label className="check"><input type="checkbox" checked={only} onChange={(e) => { go({ step: 0 }); set(e.target.checked); }} /> Only problems and messages</label>}>
       <ol className="events">
         {events.map((e) => {
           const t = turns.get(e.turn);
           const head = e.turn !== last && e.turn > 0;
           last = e.turn;
           return [
-            head && <li key={`t${e.turn}-${e.step}`} className="turn">Turn {e.turn}{t && <span> {t.copied ? "copied from an earlier session" : <>{num(t.credits, 3)} credits · {took(t.duration_ms)}{t.context_pct !== null && ` · ${num(t.context_pct, 0)}% of the context used`}</>}</span>}</li>,
-            <Row key={e.step} e={e} bad={flagged.has(e.step)} />,
+            head && <li key={`t${e.turn}-${e.step}`} className="turn">Turn {e.turn}{t && <span> {t.copied ? "copied from an earlier session" : <>{num(t.credits, 3)} credits · {took(t.duration_ms)}{t.context_pct != null && ` · ${num(t.context_pct, 0)}% of the context used`}</>}</span>}</li>,
+            <Row key={e.step} e={e} bad={flagged.has(e.step)} at={e.step === at.step} />,
           ];
         })}
       </ol>
@@ -157,7 +171,7 @@ export function Session({ id }: { id: string }) {
               </Panel>
               <Panel title="Loaded by description">
                 {!d.timeline ? <p className="quiet">Unknown for this session.</p> : d.timeline.skills.length === 0 ? <p className="quiet">No skills, and no steering with a description.</p> :
-                  <ul className="files">{d.timeline.skills.map((s) => <li key={s.name}><code>{s.name}</code> <span className="quiet">{SKILL[s.state]}</span>{s.step !== null && <> <a href={`#step-${s.step}`}>Event {s.step}</a></>}
+                  <ul className="files">{d.timeline.skills.map((s) => <li key={s.name}><code>{s.name}</code> <span className="quiet">{SKILL[s.state]}</span>{s.step !== null && <> <EventLink step={s.step} /></>}
                     {s.why && <div className="small error">{s.why}</div>}
                     {s.missing.length > 0 && <div className="quiet small">Not done: {s.missing.join("; ")}</div>}</li>)}</ul>}
               </Panel>

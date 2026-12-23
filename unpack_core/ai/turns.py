@@ -23,9 +23,10 @@ OVERVIEW = 80_000
 LEVELS = ((6000, 1500, 1500), (4000, 800, 600), (3000, 500, 250), (1500, 250, 100), (700, 120, 0))
 
 
-def describe(e: Event, limit: int = 500, change: int = 300, output: int | None = None, words: frozenset[str] = frozenset()) -> str:
+def describe(e: Event, limit: int = 500, change: int = 300, output: int | None = None, words: frozenset[str] = frozenset(),
+             full: bool = False) -> str:
     """One event as one line, or a few. `output`: how much of any tool's output; none: only of what failed, and of tests.
-    `words`: what people talk about in this turn; lines of the output about it are kept."""
+    `words`: what people talk about in this turn; lines of the output about it are kept. `full`: also for reads and searches."""
     who = {"user": "PERSON", "say": "AGENT", "thinking": "AGENT THOUGHT"}.get(e.kind)
     if e.by_program:
         who = "INSTRUCTION"
@@ -44,7 +45,7 @@ def describe(e: Event, limit: int = 500, change: int = 300, output: int | None =
         line += f"\n    new text: {as_data(e.changes[0].new, change)}"
     important = e.failed or e.is_test
     if e.output and (important or output):
-        most = 300 if output is None else max(output, 200) if important else min(output, 400) if e.kind in ("read", "search") else output
+        most = 300 if output is None else max(output, 200) if important else min(output, 400) if e.kind in ("read", "search") and not full else output
         text = cut_output(e.output, most, words)
         line += f"\n    output: {as_data(text, len(text))}"
     return line
@@ -63,7 +64,7 @@ def cut_output(text: str, most: int, words: frozenset[str] = frozenset()) -> str
     often = Counter(w for f in found for w in f)
     # A word that is in many lines, such as the name of the module, says nothing about which line matters.
     score = [sum(1 / often[w] for w in f if often[w] <= 3) for f in found]
-    best = sorted(sorted((n for n, s in enumerate(score) if s), key=lambda n: -score[n])[:4])
+    best = sorted(sorted((n for n, s in enumerate(score) if s), key=lambda n: -score[n])[:4 if most < 5000 else 20])
     kept = "".join(f" […] {middle[n].strip()[:200]}" for n in best)
     return f"{text[:head]}{kept} […] {text[-tail:]}"
 
@@ -303,6 +304,8 @@ def overview(tl: Timeline, notes: list[TurnNote], findings: list[Finding]) -> st
 
 
 LOOK_ROUNDS = 2
+FULL = 50_000  # characters of one output that was asked for
+FULL_ALL = 120_000  # of all outputs in one look-up
 LOOK = """
 - The evidence is shortened: "[…]" marks where an output was cut{notes}. "look" asks for the full text of what you need: {{"event": 31}}, {{"turn": 4}}
   or {{"find": "words in the session"}}, at most 5. You then get it and answer again. Use it when the agent states a result, a number or a cause and
@@ -314,17 +317,19 @@ def look_up(wanted: Any, tl: Timeline) -> str:
     if not isinstance(wanted, list):
         raise BadAnswer("look must be a list")
     turns, out = turns_of(tl), []
+    words_of = talked_about(tl.events)
+    size = min(FULL, FULL_ALL // max(1, len(wanted[:5])))
     for w in wanted[:5]:
         if not isinstance(w, dict):
             continue
         if "turn" in w:
             events = turns.get(int(w["turn"]), [])
-            lines = fit(events, 14_000) or [describe(e, *LEVELS[-1]) for e in events]
-            text = as_data("\n".join(lines), 20_000) if lines else "no such turn"
+            lines = fit(events, size) or [describe(e, *LEVELS[-1]) for e in events]
+            text = as_data("\n".join(lines), size + 10_000) if lines else "no such turn"
             out.append(f"--- turn {int(w['turn'])} ---\n{text}")
         elif "event" in w:
             step = int(str(w["event"]).lstrip("E"))
-            hit = [describe(e, 8000, 8000, 12_000) for e in tl.events if e.step == step]
+            hit = [describe(e, 8000, 8000, size, words_of.get(e.turn, frozenset()), full=True) for e in tl.events if e.step == step]
             out.append(f"--- event {step} ---\n" + ("\n".join(hit) or "no such event"))
         elif w.get("find"):
             words = str(w["find"])[:200]

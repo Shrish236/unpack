@@ -1,5 +1,5 @@
 import { api, type FoundBy, type Finding, type SessionDetail } from "../api";
-import { num, Panel, plural, Problem, useChange } from "../ui";
+import { EventLink, num, Panel, plural, Problem, useChange } from "../ui";
 
 export function cost(c: { credits: number | null; basis: string }) {
   if (c.credits === null) return null;
@@ -46,13 +46,9 @@ export const WHY: Record<string, string> = {
 const judged = (f: Finding) => f.found_by !== "check" ? "" : { real_problem: ", confirmed by AI review (Tier 1)", justified: ", AI review (Tier 1) says it had a good reason",
   not_enough_evidence: ", AI review (Tier 1) could not tell" }[f.judged_by ? f.verdict : ""] ?? "";
 
-function reveal(step: number) {
-  document.getElementById(`step-${step}`)?.querySelectorAll("details").forEach((d) => (d.open = true));
-}
-
 const Events = ({ f }: { f: Finding }) => (
   <>
-    {f.steps.slice(0, 5).map((s) => <a key={s} href={`#step-${s}`} onClick={() => reveal(s)}>Event {s}</a>)}
+    {f.steps.slice(0, 5).map((s) => <EventLink key={s} step={s} />)}
     {f.steps.length > 5 && <span className="quiet">and {f.steps.length - 5} more</span>}
   </>
 );

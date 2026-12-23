@@ -10,6 +10,36 @@ export function go(to: string) {
   scrollTo(0, 0);
 }
 
+/** The event that the address points at, as in #step-31. */
+export const eventInAddress = () => Number(/^#step-(\d+)$/.exec(location.hash)?.[1] ?? 0);
+
+/** Goes to an event of the timeline, which scrolls to it and marks it. */
+export function EventLink({ step }: { step: number }) {
+  return (
+    <a href={`#step-${step}`} onClick={(e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+      e.preventDefault();
+      if (eventInAddress() !== step) history.pushState(null, "", `#step-${step}`);
+      dispatchEvent(new Event("show-event"));
+    }}>Event {step}</a>
+  );
+}
+
+/** Puts an element below the page's header. Rows that were never drawn have only a guessed height, so one jump lands in the wrong place:
+ * it is repeated until the element stays where it is. */
+export function bringIntoView(el: HTMLElement) {
+  let still = 0, last = NaN, frames = 0;
+  const step = () => {
+    el.scrollIntoView({ behavior: "instant", block: "start" });
+    const top = el.getBoundingClientRect().top;
+    still = Math.abs(top - last) < 1 ? still + 1 : 0;
+    last = top;
+    if (still < 5 && ++frames < 60) id = requestAnimationFrame(step);
+  };
+  let id = requestAnimationFrame(step);
+  return () => cancelAnimationFrame(id);
+}
+
 export function useAddress() {
   const [, set] = useState(0);
   useEffect(() => {
