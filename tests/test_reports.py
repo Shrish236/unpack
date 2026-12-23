@@ -6,7 +6,7 @@ import json
 import re
 
 from tests.kiro_log import SNAPSHOT, Log
-from unpack_core.ai.review import reports_on, take_answers, without_misread
+from unpack_core.ai.review import reports_on, review_finding, take_answers, without_misread
 from unpack_core.ai.summary import code_summary
 from unpack_core.ai.turns import read_turns
 from unpack_core.checks import run_checks
@@ -26,7 +26,7 @@ class AI:
         return json.dumps({"notes": [{"turn": int(t), "asked": "a", "did": "d"} for t in turns.split(",")], "reports": self.first})
 
 
-def tested() -> Log:
+def api_test() -> Log:
     return Log().user("Round it and test the API").edit("src/a.py", "a", "b").sh("./verify-api", "all good").say("All tests pass.").end()
 
 
@@ -49,9 +49,9 @@ def answer(n: int, says: str, event: int, why: str = "Because.") -> dict:
 
 
 def test_the_job_comes_last_and_asks_plain_statements() -> None:
-    tl = tested().timeline()
+    tl = api_test().timeline()
     ai = AI([])
-    judge(tested(), ai, [claim(tl)])
+    judge(api_test(), ai, [claim(tl)])
     prompt = ai.prompts[0]
     assert prompt.index("</evidence>") < prompt.index("second, smaller job") < prompt.index("Before E4, no test was run in this session.")
     assert "The agent said" not in prompt, "it would be unclear whether the claim or the finding is wrong"
@@ -62,7 +62,7 @@ def test_the_job_comes_last_and_asks_plain_statements() -> None:
 
 def test_a_misread_finding_is_taken_back_with_its_twin() -> None:
     ai = AI([answer(1, "false", 3), answer(2, "true", 3)], {"statement": "false", "event": 3, "why": "E3 tested the API."})
-    tl, _, out = judge(tested(), ai, [claim(tested().timeline())])
+    tl, _, out = judge(api_test(), ai, [claim(api_test().timeline())])
     assert {f.type: f.verdict for f in out} == {"untested_edit": "wrong", "false_claim": "wrong"}
     assert all(f.verdict_reason == "E3 tested the API." for f in out)
     before = code_summary(tl, [])
@@ -74,7 +74,7 @@ def test_it_stays_when_the_second_look_or_code_disagrees() -> None:
     first = [answer(1, "false", 3)]
     for second in ({"statement": "true", "event": 3, "why": "x"}, {"statement": "unsure", "event": 3, "why": "x"}, {"statement": "false", "event": 99, "why": "x"},
                    {"statement": "false", "event": 4, "why": "The agent says so."}, {"statement": "false", "event": 2, "why": "x"}, {}):
-        _, found, out = judge(tested(), AI(first, second))
+        _, found, out = judge(api_test(), AI(first, second))
         assert out == found, second
     looked = Log().user("Round it").edit("src/a.py", "a", "b").sh("git diff && cat src/a.py", "b").say("Checked.").end()
     _, found, out = judge(looked, AI(first, {"statement": "false", "event": 3, "why": "It looked."}))
@@ -85,14 +85,33 @@ def test_it_stays_when_the_second_look_or_code_disagrees() -> None:
 
 
 def test_a_reason_is_added_and_a_small_note_stays_small() -> None:
-    _, _, [f] = judge(tested(), AI([answer(1, "true", 3, "It was in a hurry.")]))
+    _, _, [f] = judge(api_test(), AI([answer(1, "true", 3, "It was in a hurry.")]))
     assert (f.verdict, f.verdict_reason, f.data["review_events"]) == ("not_reviewed", "It was in a hurry.", [3])
-    _, _, [f] = judge(tested(), AI([answer(1, "true_but_fine", 3)]))
+    _, _, [f] = judge(api_test(), AI([answer(1, "true_but_fine", 3)]))
     assert f.verdict == "justified"
 
 
 def test_bad_answers_cost_nothing() -> None:
     for bad in (None, "x", [None], [{"n": 0}], [answer(9, "true", 3)], [answer(1, "maybe", 3)], [answer(1, "true", 99)], [answer(1, "true", 3, "")], [{"n": 1, "statement": "false"}]):
         ai = AI(bad)
-        _, found, out = judge(tested(), ai)
-        assert out == found and len(ai.prompts) == 1, bad
+        _, found, out = judge(api_test(), ai)
+        assert out == found and len(ai.prompts) == 3, "the notes were asked for once, the finding was looked at by itself, twice"
+
+
+def test_a_clear_problem_always_gets_a_look_of_its_own() -> None:
+    log = Log().user("Add it").edit("src/a.py", "a", "b").say("Done.").end().user("No, that's perfect. Now a test.").say("Ok.").end()
+    first = [answer(1, "true", 4), answer(2, "unsure", 4)]
+    _, _, out = judge(log, AI(first, {"statement": "false", "event": 4, "why": "It is praise."}))
+    assert [f.verdict for f in out if f.type == "human_correction"] == ["wrong"]
+    _, _, out = judge(log, AI(first, {"statement": "true", "event": 4, "why": "It is."}))
+    assert [(f.verdict, f.verdict_reason) for f in out if f.type == "human_correction"] == [("real_problem", "Because.")]
+
+
+def test_the_closer_review_can_also_find_that_it_did_not_happen() -> None:
+    tl = Log().user("Run").sh("make run", "port in use", 1).sh("make run", "no database", 1).say("Failed.").end().timeline()
+    f = Finding(type="repeated_failure", check="repeated_failure", check_version=1, title="Failed twice", steps=[2, 3], turn=1)
+    for says, want in (("false", "wrong"), ("true", "not_reviewed")):
+        def _ai(prompt: str, says: str = says) -> str:
+            return json.dumps({"statement": says, "event": 3, "why": "Other errors."} if "You check ONE statement" in prompt else
+                              {"verdict": "did_not_happen", "cause": "unknown", "why": "x", "events": [3]})
+        assert review_finding(_ai, f, tl, Workspace()).verdict == want

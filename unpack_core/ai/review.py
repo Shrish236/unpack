@@ -15,7 +15,7 @@ from .summary import UNTESTED, code_summary
 from .turns import LEVELS, Report, describe, fit, notes_text
 
 MAX_CASE = 30_000
-VERDICTS = ("real_problem", "justified", "not_enough_evidence")
+VERDICTS = ("real_problem", "justified", "did_not_happen", "not_enough_evidence")
 CAUSES = (
     "agent_mistake", "guidance_not_loaded", "guidance_not_followed", "guidance_unclear", "user_asked", "user_changed_mind",
     "environment", "unknown",
@@ -42,19 +42,21 @@ QUESTIONS = {
                              "person misled, or does the answer make clear that it doesn't exist yet?",
 }
 
-PROMPT = """You check ONE question about a recorded AI coding session. Code already measured the facts below; don't question them.
+PROMPT = """You check ONE question about a recorded AI coding session. A fixed rule in code found what the facts say.
 {data_note}
 
 Question: {question}
 
 Reply with only this JSON object:
-{{"verdict": "real_problem" | "justified" | "not_enough_evidence",
+{{"verdict": "real_problem" | "justified" | "did_not_happen" | "not_enough_evidence",
  "cause": {causes},
  "why": "one plain sentence of at most 30 words",
  "events": [numbers of the E-lines that support your verdict]}}
 
 Rules:
 - If the person asked for the very thing in question, the verdict is "justified". Asking for the task itself is not enough.
+- Use "did_not_happen" only if an event shows that the fixed rule misread the session: the thing it reports is not there. It is not for things that
+  happened for a good reason.
 - Use "not_enough_evidence" when the evidence doesn't settle it. Don't guess.
 - "events" may hold only numbers shown as E<number> below, and at least one.
 
@@ -91,6 +93,12 @@ def _statement(f: Finding) -> str:
         return f"Before E{f.steps[-1]}, {f.data['log_shows']}."
     if f.type == "untested_edit":
         return f"The code change in E{f.steps[-1]} ({f.target}) was not tested or tried out afterwards."
+    if f.type == "human_correction" and f.steps:
+        return f"In E{f.steps[0]} the person says that the agent's work was wrong or not wanted. Praise, a new request or a plain \"no\" to a question is none of that."
+    if f.type == "rule_broken" and f.steps:
+        return f"What the agent did in E{f.steps[0]} is something that the rule below forbids."
+    if f.type == "repeated_failure" and f.steps:
+        return f"In {', '.join(f'E{x}' for x in f.steps[:8])} the same command failed with the same error, and nothing was changed in between that could help."
     return f.title
 
 
@@ -239,21 +247,26 @@ def misread(ask: Ask, f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnN
     return ask_checked(ask, prompt, _check) or None
 
 
+def _taken_back(f: Finding, why: str, event: int) -> Finding:
+    return f.model_copy(update={"verdict": "wrong", "verdict_reason": why, "data": {**f.data, "review_events": [event]}})
+
+
 def take_answers(ask: Ask, findings: list[Finding], reports: dict[str, Report], tl: Timeline, ws: Workspace, notes: list[TurnNote]) -> list[Finding]:
     """The findings with what the readers said about them."""
     out = []
     for f in findings:
         r = reports.get(f.key)
-        if r is None or r.verdict in ("", "unsure"):
+        if r is None or r.verdict == "unsure":
             out.append(f)
             continue
         new: dict[str, Any] = {}
-        if r.verdict == "false":
-            if sure := misread(ask, f, tl, ws, notes):
-                new = {"verdict": "wrong", "verdict_reason": sure[0], "data": {**f.data, "review_events": [sure[1]]}}
-        elif f in worth_reviewing([f]):
-            pass  # it gets a review of its own, with a closer question
-        else:
+        own = f in worth_reviewing([f])  # it gets a review of its own, with a closer question
+        # Also without a usable answer, and for a clear problem that nobody else would look at: the first reader has other work to do.
+        doubt = r.verdict in ("false", "") or (r.verdict == "true" and f.severity == "problem" and not own)
+        if doubt and (sure := misread(ask, f, tl, ws, notes)):
+            out.append(_taken_back(f, *sure))
+            continue
+        if not own and r.verdict in ("true", "true_but_fine"):
             new = {"verdict_reason": r.why, "data": {**f.data, "review_events": [r.event]}}
             if r.verdict == "true_but_fine" and f.confidence == "measured":
                 new["verdict"] = "justified"
@@ -299,6 +312,9 @@ def review_finding(ask: Ask, f: Finding, tl: Timeline, ws: Workspace, notes: lis
     ans = ask_checked(ask, prompt, _check)
     if ans is None:
         return f
+    if ans["verdict"] == "did_not_happen":
+        sure = misread(ask, f, tl, ws, notes or [])
+        return _taken_back(f, *sure) if sure else f
     cause = ans["cause"]
     # The log says whether the rule was loaded, so the AI may not claim otherwise.
     loaded = f.data.get("loaded")

@@ -16,7 +16,7 @@ from typing import Any
 from ..timeline import Timeline
 
 Ask = Callable[[str], str]
-PROMPT_VERSION = 6
+PROMPT_VERSION = 7
 
 
 class AIUnavailable(Exception):

@@ -168,16 +168,18 @@ export function Repo({ id }: { id: string }) {
               <Panel title="What keeps going wrong" aside={d.issues.length > shown.length || all ? <button className="link" onClick={() => setAll(!all)}>{all ? "Hide closed ones" : `Show ${d.issues.length - shown.length} closed`}</button> : undefined}>
                 {problems.length === 0 && <p className="quiet">{d.enough ? `No clear problem right now. One is listed once it was seen in ${d.needed} sessions.` : `Not enough data yet. This needs at least ${d.needed} sessions.`}</p>}
                 <Rows list={problems} d={d} />
+                {maybe.length > 0 && <details className="fold">
+                  <summary>Maybe a problem, not confirmed ({maybe.length})</summary>
+                  <p className="quiet">A fixed check asks these questions, and no AI review has answered them yet.</p>
+                  <Rows list={maybe} d={d} />
+                </details>}
                 <Tiers d={d} />
               </Panel>
-              {habits.length > 0 && <Panel title="Small things that add up">
-                <p className="quiet">None of these is a problem by itself. They are listed because they happen in at least {d.needed} sessions and in a tenth of all sessions.</p>
+              <Panel title="Small things that add up">
+                <p className="quiet">{habits.length > 0 ? `None of these is a problem by itself. They are listed because they happen in at least ${d.needed} sessions and in a tenth of all sessions.`
+                  : d.enough ? `Nothing right now. A small thing is listed once it happens in at least ${d.needed} sessions and in a tenth of all sessions.` : `Not enough data yet. This needs at least ${d.needed} sessions.`}</p>
                 <Rows list={habits} d={d} />
-              </Panel>}
-              {maybe.length > 0 && <Panel title="Maybe a problem">
-                <p className="quiet">A fixed check asks these questions, and no AI review has answered them yet.</p>
-                <Rows list={maybe} d={d} />
-              </Panel>}
+              </Panel>
               <Overview d={d} />
               <Panel title="Credits per completed task, by week">{d.weeks.length > 1 ? <Trend weeks={d.weeks} need={d.figures_need} /> : <p className="quiet">Not enough data yet. The trend starts with the second week.</p>}</Panel>
               <Panel title="Rules and skills in this repository">
