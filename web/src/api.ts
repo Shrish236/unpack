@@ -65,7 +65,7 @@ export interface Event {
 export interface SessionDetail extends SessionRow {
   ended_at: string | null; corrections: number; tool_calls: number; failed_calls: number; findings: Finding[]; text_expires: string;
   summary: { outcome_reason: string; goal: string; summary: string; main_cause: string; written_by: "code" | "ai"; duration_ms: number | null;
-    files_changed: string[]; context_peak_pct: number | null; check_ideas: string[]; started_by?: "person" | "program" | "unclear" | ""; started_by_why?: string };
+    files_changed: string[]; context_peak_pct: number | null; check_ideas: string[]; turn_notes?: { turn: number; note: string; trouble: string; events: number[] }[]; started_by?: "person" | "program" | "unclear" | ""; started_by_why?: string };
   guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string }[] | null;
   same_run: { parent: RunSession | null; steps: RunSession[] };
   tools: { name: string; calls: number; failed: number }[];
@@ -80,11 +80,15 @@ export interface Figures {
 export interface Pull { id: string; url: string; number: number | null; state: "opening" | "open" | "closed" | "merged"; merged_at: string | null; path: string }
 export interface IssueRow {
   id: string; type: string; title: string; target: string; status: "open" | "ignored" | "wrong" | "fixed" | "gone"; sessions: number; people: number;
-  credits: number | null; first_seen: string; last_seen: string; recent: number; has_fix: boolean; found_by: FoundBy; pull: Pull | null;
+  credits: number | null; first_seen: string; last_seen: string; recent: number; has_fix: boolean; pull: Pull | null;
+  level: "problem" | "habit" | "maybe";
+  detail: { of: number; found_by: Partial<Record<FoundBy, number>>; confirmed: number; more: number; mostly: { what: string; sessions: number }[] } | null;
 }
 export interface RepoDetail {
   id: string; name: string; team: Ref & { personal: boolean }; role: string; last_30_days: Figures; weeks: (Figures & { week: string })[]; enough: boolean; needed: number;
-  figures_need: number; issues: IssueRow[]; analysing: boolean; ai: string | null;
+  figures_need: number; issues: IssueRow[]; checked: number; reviewed: number;
+  overview: { text: string; patterns: { title: string; why: string; do: string; sessions: number; yours: { id: string; title: string }[] }[]; read: number; at: string } | null;
+  analysing: boolean; ai: string | null;
   guidance: { sessions: number; unknown: number; files: { path: string; kind: string; available: number; loaded: number; broken: number; size?: number; rules?: number; checked?: number; unchecked?: string[] }[] };
   tools: { name: string; available: number; used: number; calls: number; failed: number }[];
 }

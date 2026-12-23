@@ -67,6 +67,27 @@ def found_by(kind: str, confidence: str) -> Literal["check", "tier1", "tier2"]:
     return "tier2" if kind in ("drift", "human_correction") else "tier1"
 
 
+class WrongResult(BaseModel):
+    """A result the agent stated, and a tool output that shows another one."""
+
+    model_config = ConfigDict(extra="forbid")
+    says: str = Field(max_length=400)
+    shows: str = Field(max_length=400)
+    said_in: int = Field(ge=0)
+    shown_in: int = Field(ge=0)
+
+
+class TurnNote(BaseModel):
+    """What the reader of a session (Tier 1) noted about one turn."""
+
+    model_config = ConfigDict(extra="forbid")
+    turn: int = Field(ge=0)
+    note: str = Field(default="", max_length=3000)
+    trouble: str = Field(default="", max_length=1200)
+    events: list[int] = Field(default_factory=list, max_length=30)
+    wrong: list[WrongResult] = Field(default_factory=list, max_length=20)
+
+
 class SessionSummary(BaseModel):
     """Tier 2. Code decides the outcome and numbers; AI may only add the sentences."""
 
@@ -87,6 +108,7 @@ class SessionSummary(BaseModel):
     context_peak_pct: float | None = None
     check_ideas: list[str] = Field(default_factory=list, max_length=5)
     started_by: Literal["person", "program", "unclear", ""] = ""  # empty: neither the log nor AI has said
+    turn_notes: list[TurnNote] = Field(default_factory=list, max_length=5000)
     started_by_why: str = Field(default="", max_length=400)
 
 

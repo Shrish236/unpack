@@ -22,7 +22,7 @@ from ..db import session_scope
 from ..models import Fix, GuidanceFile, Issue, PullRequest, Repo, Session, SessionFinding
 from ..security import new_id
 from . import llm
-from .ingest import counts
+from .ingest import belongs
 
 log = logging.getLogger("unpack.fix")
 ALLOWED = re.compile(r"(?:\.kiro/steering/(?:[\w-]+/)*[\w.-]+\.md|\.(?:kiro|agents)/skills/[\w.-]+/SKILL\.md|AGENTS\.md|CLAUDE\.md)")
@@ -187,11 +187,12 @@ async def _load(issue_id: int) -> dict[str, Any] | None:
             .where(Session.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
             .order_by(Session.started_at.desc())
         )).all()
-        hit = {sid: g or {} for b, sid, g in rows if counts(Finding.model_validate(b))}
+        cases = [(f, sid, g) for b, sid, g in rows if belongs(issue.level, (f := Finding.model_validate(b)).type, f.severity, f.verdict)]
+        hit = {sid: g or {} for _, sid, g in cases}
         return {
             "loaded": {p for g in hit.values() for p in g if 2 * sum(bool((o.get(p) or {}).get("loaded")) for o in hit.values()) >= len(hit)},
             "issue": issue, "repo": repo, "files": await latest_guidance(db, issue.repo_id),
-            "findings": [(f, sid) for b, sid, _ in rows if counts(f := Finding.model_validate(b))],
+            "findings": [(f, sid) for f, sid, _ in cases],
             "last": (await db.execute(select(Fix).where(Fix.issue_id == issue.id).order_by(Fix.id.desc()).limit(1))).scalar_one_or_none(),
         }
 
@@ -273,7 +274,7 @@ async def suggest_fix(issue_id: int, force: bool = False, fresh: bool = False) -
         size += len(body)
         texts.append(f"=== {p} ===\n{as_data(body, 6000)}")
     prompt = PROMPT.format(
-        title=issue.title, target=as_data(issue.target or "nothing specific", 600), sessions=issue.sessions,
+        title=issue.title, target=as_data(issue.target or "; ".join(m["what"] for m in (issue.detail or {}).get("mostly", [])) or "nothing specific", 600), sessions=issue.sessions,
         causes=", ".join(f"{c.replace('_', ' ')} ({n})" for c, n in causes.most_common(4)), examples=as_data(examples, 2500),
         commands=", ".join(names) or "not known", guidance="\n\n".join(texts),
     )

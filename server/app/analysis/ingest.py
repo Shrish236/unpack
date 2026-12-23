@@ -103,6 +103,12 @@ def group_key(repo_id: int, f: Finding) -> str:
     return keyed_hash(str(repo_id), f.type, target_of(f))
 
 
+HABITS = {
+    "human_correction", "rewritten_later", "untested_edit", "ends_with_failing_tests", "outside_limits", "impossible_suggestion", "repeated_read",
+    "repeated_failure", "missing_tool", "blocked_by_settings", "drift",
+}
+
+
 def target_of(f: Finding) -> str:
     """What the problem is about, without details that differ from session to session."""
     rule = f.data.get("rule")
@@ -110,10 +116,8 @@ def target_of(f: Finding) -> str:
         return f"{rule.get('path', '')}: {' '.join(str(rule['text']).split())}"
     if f.type == "false_claim":
         return str(f.data.get("claim", ""))
-    if f.type in ("human_correction", "rewritten_later", "untested_edit", "ends_with_failing_tests", "outside_limits", "impossible_suggestion"):
-        return ""  # the habit is the problem, not the one file
-    if f.type == "repeated_read":
-        return ""
+    if f.type in HABITS:
+        return ""  # the habit is the problem, not the one file or command
     return " ".join(f.target.split())[:500]
 
 
@@ -312,9 +316,27 @@ async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, 
     return row, True
 
 
+def level_of(kind: str, severity: str, verdict: str) -> str | None:
+    """How much a result says. "problem": something went wrong. "habit": small by itself, but it adds up when it happens again and again.
+    "maybe": a question that no review has answered. None: it was fine, nobody can tell, or it isn't the repository's business."""
+    if verdict in ("justified", "not_enough_evidence"):
+        return None
+    if severity == "problem" or verdict == "real_problem":
+        return "problem"
+    if kind == "rule_broken" or kind.startswith("guidance_"):
+        return None  # asked for by the person, or about a personal file
+    return "habit" if severity == "info" else "maybe"
+
+
 def counts(f: Finding) -> bool:
     """A result that says something went wrong, as far as anyone can tell."""
-    return f.severity == "problem" and f.verdict not in ("justified", "not_enough_evidence")
+    return level_of(f.type, f.severity, f.verdict) == "problem"
+
+
+def belongs(issue_level: str, kind: str, severity: str, verdict: str) -> bool:
+    """Whether a result is one of the cases that a repeated problem of this level is made of."""
+    level = level_of(kind, severity, verdict)
+    return level == "problem" if issue_level == "problem" else level is not None
 
 
 async def save_findings(db: AsyncSession, row: Session, findings: list[Finding]) -> None:

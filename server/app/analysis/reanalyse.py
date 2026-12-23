@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db import session_scope
 from ..jobs.queue import enqueue
 from ..models import Issue, Job, PullRequest, Session
-from .group import group_repo
+from .group import NO_FIX_UNASKED, group_repo
 from .ingest import recheck
 
 BATCH = 20  # so that one job never runs into the time limit
@@ -19,7 +19,7 @@ BATCH = 20  # so that one job never runs into the time limit
 async def running(db: AsyncSession, repo_id: int) -> bool:
     return (await db.execute(select(Job.id).where(
         Job.status.in_(("queued", "running")), Job.payload["repo_id"].as_integer() == repo_id,
-        or_(Job.type == "analyse_repo", (Job.type == "suggest_fix") & Job.payload.has_key("fresh")),
+        or_(Job.type.in_(("analyse_repo", "repo_overview")), (Job.type == "suggest_fix") & Job.payload.has_key("fresh")),
     ).limit(1))).first() is not None
 
 
@@ -43,8 +43,10 @@ async def analyse_repo_job(payload: dict[str, Any]) -> None:
             await start(db, repo_id, ids[-1])
             return
         await group_repo(db, repo_id)
+        await enqueue(db, "repo_overview", {"repo_id": repo_id}, dedupe_key=f"overview:{repo_id}", max_attempts=2)
         # A fix that already became a pull request is in people's hands.
         in_use = exists().where(PullRequest.issue_id == Issue.id, PullRequest.state != "closed")
-        for issue_id in (await db.execute(select(Issue.id).where(Issue.repo_id == repo_id, Issue.status == "open", ~in_use))).scalars():
+        for issue_id in (await db.execute(select(Issue.id).where(Issue.repo_id == repo_id, Issue.status == "open", Issue.level != "maybe",
+                                                              Issue.type.not_in(NO_FIX_UNASKED), ~in_use))).scalars():
             await enqueue(db, "suggest_fix", {"issue_id": issue_id, "repo_id": repo_id, "force": True, "fresh": True},
                           dedupe_key=f"fresh:{issue_id}", max_attempts=2)

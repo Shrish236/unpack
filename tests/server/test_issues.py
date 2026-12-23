@@ -471,7 +471,7 @@ async def test_analyse_again_redoes_one_repository(ana, ben, ai, monkeypatch) ->
         return (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]
 
     ai.reply = GOOD | {"text": "Never call pytest directly. Use `make test` for a single test as well."}
-    assert await again() == ["analyse_repo", "analyse_repo", "suggest_fix"]
+    assert await again() == ["analyse_repo", "analyse_repo", "repo_overview", "suggest_fix"]
     better = await fix()
     assert "single test as well" in better["text"]
     ai.reply = {"kind": "none", "why": "no idea"}  # a worse answer doesn't replace a good one
@@ -545,3 +545,100 @@ async def test_narrow_pattern_gets_a_wider_one(ana, ai) -> None:
     iid, _ = await _header_issue(ana, ".kiro/steering/m.md", raw, "steering", log)
     assert await fixes.suggest_fix(1) == "created" and ai.prompts == []
     assert '+fileMatchPattern: "**/*.py"' in (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]["diff"]
+
+
+def _add(body: dict, kind: str, target: str = "", severity: str = "problem", **more) -> None:
+    from unpack_core.schema import Finding
+
+    n = len(body["findings"]) + 1
+    body["findings"].append(Finding(type=kind, check=kind, check_version=1, title=f"{kind} {target}", target=target, severity=severity, steps=[n], **more).model_dump())
+
+
+async def _many(ana, n: int, fill, **kw) -> dict:
+    laptop = await ana.laptop(await make_team("Shop", ana))
+    for i in range(n):
+        body = upload(clean(f"2026-12-{i % 27 + 1:02}T10:00:00Z"), sid=f"sess_{i}", **kw)
+        body["findings"] = []
+        fill(i, body)
+        assert (await send(laptop, body, f"sess_{i}")).status_code == 200
+    async with session_scope() as db:
+        await group_repo(db, 1)
+    return await _repo(ana)
+
+
+async def test_small_things_are_collated_when_they_are_common(ana) -> None:
+    def fill(i: int, body: dict) -> None:
+        _add(body, "untested_edit", f"src/{i}.py", "info")
+        if i < 4:
+            _add(body, "repeated_failure", f"npm test -- {i // 2}")  # another command each time, the same habit
+            _add(body, "repeated_read", "a.py", "info")  # 4 of 50 sessions is chance
+        if i < 3:
+            _add(body, "skill_partly_followed", "release", "question", verdict="real_problem", verdict_reason="Steps are missing.")
+        if 10 <= i < 16:
+            _add(body, "skill_not_loaded", "deploy", "question")
+        if 20 <= i < 40:
+            _add(body, "rewritten_later", "x.py", "info", verdict="justified")
+        if i == 45:
+            _add(body, "outside_limits", "once.py")
+
+    repo = await _many(ana, 50, fill)
+    got = {i["type"]: i for i in repo["issues"]}
+    assert {k: (i["level"], i["sessions"]) for k, i in got.items()} == {
+        "repeated_failure": ("problem", 4), "skill_partly_followed": ("problem", 3), "untested_edit": ("habit", 50), "skill_not_loaded": ("maybe", 6)}
+    assert [i["level"] for i in repo["issues"]] == ["problem", "problem", "habit", "maybe"]
+    assert got["skill_partly_followed"]["detail"]["confirmed"] == 3 and got["untested_edit"]["detail"]["of"] == 50
+    assert got["repeated_failure"]["detail"]["mostly"] == [{"what": "npm test -- 0", "sessions": 2}, {"what": "npm test -- 1", "sessions": 2}]
+    assert (await ana.web.get("/api/repos")).json()[0]["issues"] == 3
+    issue = (await ana.web.get(f"/api/issues/{got['untested_edit']['id']}")).json()
+    assert len(issue["evidence"]) == 50, "the page of a habit shows its cases"
+
+
+async def test_all_tiers_are_collated_and_dismissed_results_are_not(ana) -> None:
+    def fill(i: int, body: dict) -> None:
+        kind = ("partly", "different", "extra")[i % 3]
+        _add(body, "drift", kind, confidence="ai_review", verdict="real_problem", data={"kind": kind})
+        _add(body, "false_claim", "tests_pass", confidence="ai_review", verdict="real_problem", data={"claim": "tests_pass"})
+        _add(body, "rule_broken", "x", "info")  # the person asked for it
+        _add(body, "guidance_never_loads", "~/.kiro/steering/mine.md", "info")  # a personal file
+
+    repo = await _many(ana, 3, fill)
+    assert {i["type"]: i["detail"]["found_by"] for i in repo["issues"]} == {"drift": {"tier2": 3}, "false_claim": {"tier1": 3}}
+
+
+async def test_what_was_said_about_one_command_does_not_hide_the_habit(ana) -> None:
+    from server.app.models import SessionFinding
+
+    await _many(ana, 3, lambda i, body: _add(body, "repeated_failure", "ls x"))
+    async with session_scope() as db:  # as an older version stored it
+        issue = (await db.execute(select(Issue))).scalar_one()
+        issue.group_key, issue.target, issue.status = "old", "ls x", "wrong"
+        for f in (await db.execute(select(SessionFinding))).scalars():
+            f.group_key = "old"
+    async with session_scope() as db:
+        await group_repo(db, 1)
+    [issue] = (await _repo(ana))["issues"]
+    assert issue["status"] == "open" and issue["target"] == ""
+
+
+async def test_overview_names_only_patterns_with_enough_sessions(ana, ben, ai) -> None:
+    from server.app.analysis import overview
+
+    def fill(i: int, body: dict) -> None:
+        body["summary"] |= {"goal": f"Change invoice {i}", "main_cause": "The tax table was not known.", "written_by": "ai"}
+
+    ai.reply = {"overview": "Mostly invoices.", "patterns": [
+        {"title": "Tax rules are guessed", "why": "Nobody wrote them down.", "do": "Add a rule file.", "sessions": ["S1", "S2", 3, "S99"]},
+        {"title": "Seen twice", "why": "Chance.", "do": "", "sessions": ["S1", "S1", "S2"]}]}
+    await _many(ana, 4, fill, ai="done")
+    async with session_scope() as db:
+        await overview.queue_overview(db, 1)
+    assert "repo_overview" in await _work()
+    got = (await _repo(ana))["overview"]
+    assert [(p["title"], p["sessions"], len(p["yours"])) for p in got["patterns"]] == [("Tax rules are guessed", 3, 3)] and got["read"] == 4
+    assert "Change invoice 3" in ai.prompts[-1] and "The tax table" in ai.prompts[-1]
+    async with session_scope() as db:
+        await overview.queue_overview(db, 1)  # nothing new since
+    assert await _work() == []
+    sid = got["patterns"][0]["yours"][0]["id"]
+    await ana.web.delete(f"/api/sessions/{sid}")
+    assert (await _repo(ana))["overview"]["patterns"] == [], "it rested on a session that is gone"

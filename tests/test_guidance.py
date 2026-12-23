@@ -176,12 +176,12 @@ def test_check_command(tmp_path, monkeypatch, capsys) -> None:
 
 
 def test_summary_is_told_what_was_loaded_and_read() -> None:
-    from unpack_core.ai.summary import short_timeline
+    from unpack_core.ai.summary import evidence
 
     uri = {"_meta": {"kiro": {"disclosedContext": {"type": "steering", "uri": f"file://{ROOT}/{AUTO['path']}"}}}}
     log = Log().user("What are the rules?").tool("load_resource", {"id": "steering::database-moves"}, "Text", **uri).read("src/a.py").say("Two.").end()
-    text, _ = short_timeline(log.timeline())
-    assert "SKILL" in text and "1 file reads" in text and AUTO["path"] in text
+    text = evidence(log.timeline(), [], [])
+    assert "SKILL" in text and "READ src/a.py -> ok" in text and AUTO["path"] in text
 
 
 @pytest.mark.parametrize(("text", "kind", "value"), [

@@ -5,12 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from ..rules import split_rules
-from ..schema import Finding
+from ..schema import Finding, TurnNote
 from ..timeline import Event, Timeline
 from ..workspace import Workspace
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, run_facts, run_note
+from .turns import LEVELS, describe, fit, notes_text
 
-MAX_CASE = 9_000
+MAX_CASE = 30_000
 VERDICTS = ("real_problem", "justified", "not_enough_evidence")
 CAUSES = (
     "agent_mistake", "guidance_not_loaded", "guidance_not_followed", "guidance_unclear", "user_asked", "user_changed_mind",
@@ -60,29 +61,6 @@ Rules:
 <evidence>
 {evidence}
 </evidence>"""
-
-
-def describe(e: Event, limit: int = 500) -> str:
-    """One event as one line of a case file."""
-    who = {"user": "PERSON", "say": "AGENT", "thinking": "AGENT THOUGHT"}.get(e.kind)
-    if e.by_program:
-        who = "INSTRUCTION"
-    if who:
-        return f"E{e.step} {who}: {as_data(e.text, limit)}"
-    if e.kind == "note":
-        extra = ", ".join(e.ext.get("paths", [])) or as_data(e.text, 200)
-        return f"E{e.step} [{e.note.replace('_', ' ')}] {extra}".rstrip()
-    state = "DENIED BY PERSON" if e.denied and e.denied_by == "user" else "BLOCKED" if e.denied else (
-        "NOT FINISHED" if not e.finished else "FAILED" if e.failed else "ok")
-    what = e.command or e.path or ", ".join(c.path for c in e.changes) or e.name
-    line = f"E{e.step} {e.kind.upper()} {as_data(what, 300)} -> {state}"
-    if e.text:
-        line += f"\n    text: {as_data(e.text, 300)}"
-    if e.changes and e.changes[0].new is not None:
-        line += f"\n    new text: {as_data(e.changes[0].new, 300)}"
-    if e.output and (e.failed or e.is_test):
-        line += f"\n    output: {as_data(e.output[-600:], 300)}"
-    return line
 
 
 def _facts(f: Finding, tl: Timeline, ws: Workspace) -> str:
@@ -137,40 +115,46 @@ def case_events(f: Finding, tl: Timeline) -> list[Event]:
     return out
 
 
-def build_case(f: Finding, tl: Timeline, ws: Workspace) -> tuple[str, set[int]]:
-    """The full prompt and the event numbers it shows."""
-    chosen: list[tuple[int, str]] = []
-    size = 0
-    order = {id(e): n for n, e in enumerate(tl.events)}
-    wanted = case_events(f, tl)
-    for e in wanted:
-        line = describe(e, 900 if e.kind in ("user", "say") else 500)
-        if size + len(line) > MAX_CASE:
-            continue
-        chosen.append((order[id(e)], line))
-        size += len(line)
-    chosen.sort()
-    lines: list[str] = []
+def build_case(f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | None = None) -> tuple[str, set[int]]:
+    """The full prompt and the event numbers it shows: every event of the turns the problem is in, what the reviewer needs from
+    other turns, and what happened before."""
+    wanted = {id(e) for e in case_events(f, tl)}
+    turns = {e.turn for e in tl.events if e.step in f.steps} or {f.turn}
+    events = [e for e in tl.events if id(e) in wanted or e.turn in turns]
+    lines = fit(events, MAX_CASE)
+    if lines is None:  # a very long turn: the events around the problem
+        near = {n for n, e in enumerate(tl.events) if id(e) in wanted}
+        for reach in (40, 20, 10, 5, 2, 0):
+            events = [e for n, e in enumerate(tl.events) if any(abs(n - m) <= reach for m in near)]
+            if (lines := fit(events, MAX_CASE)) is not None:
+                break
+        else:
+            lines = [describe(e, *LEVELS[-1]) for e in events][:60]
+    at = {e.step: n for n, e in enumerate(tl.events)}
+    out: list[str] = []
     prev = -1
-    for n, line in chosen:
+    for line in lines:
+        n = at[int(line[1:].split(" ", 1)[0])]
         if n > prev + 1:
-            lines.append(f"[{n - prev - 1} events not shown]")
-        lines.append(line)
+            out.append(f"[{n - prev - 1} events not shown]")
+        out.append(line)
         prev = n
     if prev < len(tl.events) - 1:
-        lines.append(f"[{len(tl.events) - 1 - prev} events not shown]")
-    shown = {tl.events[n].step for n, _ in chosen}
+        out.append(f"[{len(tl.events) - 1 - prev} events not shown]")
+    shown = {int(line[1:].split(" ", 1)[0]) for line in lines}
+    before = [n for n in notes or [] if n.turn < min(t or 0 for t in turns)]
     facts = "\n".join(x for x in (_facts(f, tl, ws), run_facts(tl.run)) if x)
     prompt = PROMPT.format(
         data_note=DATA_NOTE + run_note(tl.run), question=QUESTIONS[f.type], causes=" | ".join(f'"{c}"' for c in CAUSES),
-        facts=as_data(facts, 3000), evidence="\n".join(lines),
+        facts=as_data(facts, 5000) + (f"\nWhat happened in the turns before:\n{as_data(notes_text(before, 8000), 9000)}" if before else ""),
+        evidence="\n".join(out),
     )
     return prompt, shown
 
 
-def review_finding(ask: Ask, f: Finding, tl: Timeline, ws: Workspace) -> Finding:
+def review_finding(ask: Ask, f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | None = None) -> Finding:
     """The finding with a verdict, or unchanged ("not reviewed") when no valid answer came."""
-    prompt, shown = build_case(f, tl, ws)
+    prompt, shown = build_case(f, tl, ws, notes)
 
     def _check(d: dict[str, Any]) -> dict[str, Any]:
         if d["verdict"] not in VERDICTS:
@@ -205,7 +189,7 @@ _PRIORITY = [
 ]
 
 
-def worth_reviewing(findings: list[Finding], limit: int = 5) -> list[Finding]:
+def worth_reviewing(findings: list[Finding], limit: int = 15) -> list[Finding]:
     """The findings to spend AI on, most important first. Facts that need no judgement are left out."""
     todo = [
         f for f in findings

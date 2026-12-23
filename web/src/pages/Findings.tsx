@@ -18,7 +18,7 @@ const SOURCE: Record<FoundBy, [string, string, string]> = {
 export const FoundByChip = ({ by }: { by: FoundBy }) => <span className={`chip ${SOURCE[by][1]}`} title={SOURCE[by][2]}>{SOURCE[by][0]}</span>;
 
 /** Why a kind of problem matters, for someone who never heard of the check behind it. */
-const WHY: Record<string, string> = {
+export const WHY: Record<string, string> = {
   rule_broken: "Your written rules forbid this. If it keeps happening, the rule may be unclear or not loaded.",
   repeated_failure: "Running the same failing command again without a change costs time and credits and can't succeed.",
   ends_with_failing_tests: "The work was handed over while tests fail.",

@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import Any
 
 from unpack_core.ai import PROMPT_VERSION, AIUnavailable
-from unpack_core.ai.claims import false_claims
+from unpack_core.ai.claims import false_claims, wrong_results
 from unpack_core.ai.review import review_finding, worth_reviewing
 from unpack_core.ai.summary import ai_summary, code_summary
+from unpack_core.ai.turns import read_turns
 from unpack_core.checks import check_versions, run_checks
 from unpack_core.kiro_atif import CONVERTER_VERSION, convert_kiro_session, rfc3339
 from unpack_core.schema import (
@@ -65,7 +66,7 @@ def strip_text(findings: list[Finding], summary: SessionSummary) -> None:
         f.target = ""
         f.data = {k: v for k, v in f.data.items() if isinstance(v, (int, float, bool))}
     summary.goal = summary.summary = summary.main_cause = summary.outcome_reason = summary.started_by_why = ""
-    summary.files_changed, summary.check_ideas = [], []
+    summary.files_changed, summary.check_ideas, summary.turn_notes = [], [], []
 
 
 def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
@@ -376,10 +377,12 @@ class Runner:
         if later:
             return findings, summary, "waiting"
         try:
+            notes = read_turns(ask, tl)
+            summary = summary.model_copy(update={"turn_notes": notes})
             for f in worth_reviewing(findings):
-                findings[findings.index(f)] = review_finding(ask, f, tl, ws)
-            findings = findings + (false_claims(ask, tl) or [])
-            answer = ai_summary(ask, tl, findings, summary)
+                findings[findings.index(f)] = review_finding(ask, f, tl, ws, notes)
+            findings = findings + wrong_results(notes) + (false_claims(ask, tl) or [])
+            answer = ai_summary(ask, tl, findings, summary, notes)
             if answer is not None:
                 summary, extra = answer
                 findings = findings + extra

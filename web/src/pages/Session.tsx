@@ -106,6 +106,14 @@ function Timeline({ d }: { d: SessionDetail }) {
   );
 }
 
+const Note = ({ n }: { n: { turn: number; note: string; trouble: string; events: number[] } }) => (
+  <div className="case">
+    <b>Turn {n.turn}</b>
+    <p>{plain(n.note)}</p>
+    {n.trouble && <p><span className="chip warn">Trouble</span> {plain(n.trouble)}</p>}
+  </div>
+);
+
 export function Session({ id }: { id: string }) {
   const q = useApi<SessionDetail>(`/api/sessions/${id}`);
   const del = useChange(() => api(`/api/sessions/${id}`, "DELETE"), () => go("/"));
@@ -134,6 +142,10 @@ export function Session({ id }: { id: string }) {
               <Kpi value={d.failed_calls} label="Failed tool calls" sub={`of ${d.tool_calls}`} />
             </div>
             <Findings d={d} />
+            {(d.summary.turn_notes?.length ?? 0) > 0 && <Panel title="Turn by turn" aside={<span className="chip agent" title="Written by the AI that reads the session turn by turn, so it can be wrong">AI review · Tier 1</span>}>
+              {d.summary.turn_notes!.slice(0, 3).map((n) => <Note key={n.turn} n={n} />)}
+              {d.summary.turn_notes!.length > 3 && <details className="fold"><summary>Show {plural(d.summary.turn_notes!.length - 3, "more turn")}</summary>{d.summary.turn_notes!.slice(3).map((n) => <Note key={n.turn} n={n} />)}</details>}
+            </Panel>}
             <div className="grid-2">
               <Panel title="Files changed">
                 {d.summary.files_changed.length ? <ul className="files">{d.summary.files_changed.map((f) => <li key={f}><code>{f}</code></li>)}</ul> : <p className="quiet">None.</p>}

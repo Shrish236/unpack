@@ -1,6 +1,6 @@
 """Narrow questions to an AI model, with every answer checked by code.
 
-The AI never sees a whole session and never decides facts. If it is off, out of budget or wrong
+Tier 1 judges single problems and reads long sessions turn by turn (turns.py); Tier 2 sums up. AI never decides facts. If it is off, out of budget or wrong
 twice, the code results stand on their own and are marked "not reviewed".
 """
 
@@ -16,7 +16,7 @@ from typing import Any
 from ..timeline import Timeline
 
 Ask = Callable[[str], str]
-PROMPT_VERSION = 4
+PROMPT_VERSION = 5
 
 
 class AIUnavailable(Exception):

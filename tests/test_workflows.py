@@ -14,8 +14,8 @@ from cli.store import Store
 from tests.kiro_log import Log
 from tests.test_cli import home, write  # noqa: F401  (home is a fixture)
 from unpack_core.ai.claims import check_claim
-from unpack_core.ai.review import describe
-from unpack_core.ai.summary import ai_summary, code_summary, short_timeline
+from unpack_core.ai.summary import ai_summary, code_summary, evidence
+from unpack_core.ai.turns import describe
 from unpack_core.checks import run_checks
 from unpack_core.kiro_atif import convert_kiro_session
 from unpack_core.strip import without_text
@@ -142,7 +142,7 @@ def test_a_report_to_the_workflow_does_not_hide_the_answer() -> None:
     log = Log().user("Review add()").say("It is right.")
     log.rec("tool_call", toolCallId="t9", toolName="send_message", args={"sessionId": "parent", "message": "All good"}).rec("tool_result", toolCallId="t9", content="Message sent.")
     tl = step(log.end())
-    assert (answer := tl.final_answer()) and answer.text == "It is right." and "text: All good" in short_timeline(tl)[0]
+    assert (answer := tl.final_answer()) and answer.text == "It is right." and "text: All good" in evidence(tl, [], [])
 
 
 def test_a_person_can_step_in() -> None:
@@ -162,7 +162,7 @@ def test_the_session_that_starts_a_workflow_is_a_persons() -> None:
     assert len(tl.users()) == 1 and len(tl.turns) == 1 and run_checks(tl)[0] == []
     claim = {"step": 99, "type": "tests_pass", "target": "", "whole": True}
     assert check_claim(claim, tl)[0] == "unknown"  # a step may have run them
-    assert "fix: completed" in short_timeline(tl)[0]
+    assert "fix: completed" in evidence(tl, [], [])
     assert [e.text for e in tl.events if e.note == "workflow_news"] == ["Workflow: run start", "fix: completed\nNo, that's wrong"]
 
 

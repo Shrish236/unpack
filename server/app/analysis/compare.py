@@ -12,6 +12,7 @@ from unpack_core.rules import split_rules
 
 from ..config import settings
 from ..models import GuidanceFile, Issue, PullRequest, Session, SessionFinding
+from .ingest import belongs
 
 Z = 1.96
 DONE = ("verified", "likely_done")
@@ -121,11 +122,11 @@ async def effect(db: AsyncSession, pr: PullRequest) -> dict[str, Any]:
     issue = await db.get(Issue, pr.issue_id)
     assert issue is not None
     sessions = (await db.execute(select(Session).where(Session.repo_id == issue.repo_id, Session.finished.is_(True)))).scalars().all()
-    hits = set((await db.execute(
-        select(SessionFinding.session_id).join(Session, Session.id == SessionFinding.session_id)
-        .where(Session.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False),
-               SessionFinding.severity == "problem", SessionFinding.verdict.not_in(("justified", "not_enough_evidence")))
-    )).scalars())
+    hits = {f.session_id for f in (await db.execute(
+        select(SessionFinding.session_id, SessionFinding.type, SessionFinding.severity, SessionFinding.verdict)
+        .join(Session, Session.id == SessionFinding.session_id)
+        .where(Session.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
+    )) if belongs(issue.level, f.type, f.severity, f.verdict)}
     versions = {h: at for h, at in (await db.execute(select(GuidanceFile.content_hash, GuidanceFile.seen_at).where(
         GuidanceFile.repo_id == issue.repo_id, GuidanceFile.path == pr.path)))}
     new_seen = versions.get(pr.new_hash)

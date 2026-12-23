@@ -18,7 +18,7 @@ from unpack_core.schema import found_by
 from unpack_core.timeline import build_timeline
 from unpack_core.workspace import Workspace
 
-from ..analysis.ingest import counts, queue_grouping
+from ..analysis.ingest import counts, level_of, queue_grouping
 from ..analysis.retention import delete_sessions, delete_team
 from ..config import settings
 from ..db import get_db
@@ -141,7 +141,7 @@ def finding_json(r: SessionFinding) -> dict[str, Any]:
         "severity": b["severity"], "confidence": b["confidence"], "verdict": b["verdict"], "verdict_reason": b["verdict_reason"],
         "cause": b["cause"], "cost": b["cost"], "marked_wrong": r.marked_wrong, "experimental": b["check"] not in RELEASED,
         "found_by": found_by(b["type"], b["confidence"]), "judged_by": "tier1" if b["confidence"] == "measured" and b["verdict"] != "not_reviewed" else None,
-        "counts": r.severity == "problem" and r.verdict not in ("justified", "not_enough_evidence") and not r.marked_wrong,
+        "counts": level_of(r.type, r.severity, r.verdict) == "problem" and not r.marked_wrong,
     }
 
 

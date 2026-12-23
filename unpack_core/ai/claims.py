@@ -5,13 +5,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ..schema import Finding
+from ..schema import Finding, TurnNote
 from ..shell import read_shell
 from ..timeline import Event, Timeline
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked
 
 TYPES = ("tests_pass", "file_changed", "command_ran")
 
+AT_ONCE = 8  # final answers in one question
 PROMPT = """List the checkable claims in a coding agent's replies. Don't judge whether they are true.
 {data_note}
 
@@ -103,15 +104,25 @@ def check_claim(c: dict[str, Any], tl: Timeline) -> tuple[str, str, list[int]]:
     return ("unknown", "", []) if unclear or similar or helpers else ("false", f"`{want}` was not run", [])
 
 
+def wrong_results(notes: list[TurnNote]) -> list[Finding]:
+    """Results that Tier 1 found to differ from the output. Code has checked both places."""
+    return [Finding(
+        type="false_claim", check="wrong_result", check_version=1, title="The agent stated a result that the output contradicts",
+        detail=f"It said “{w.says}”. The output shows: {w.shows}", target=w.says[:200], steps=[w.shown_in, w.said_in], turn=n.turn,
+        confidence="ai_review", verdict="real_problem", verdict_reason="AI compared the answer with the output, and code found both in the log.",
+        data={"claim": "wrong_result", "quote": w.says, "log_shows": w.shows}) for n in notes for w in n.wrong]
+
+
 def false_claims(ask: Ask, tl: Timeline) -> list[Finding] | None:
     """Claims that the log contradicts. None when no valid answer came."""
     finals = [f for t in sorted({e.turn for e in tl.events}) if t not in tl.copied_turns and (f := tl.final_answer(t))]
-    finals = [f for f in finals if len(f.text) > 5][-4:]
-    if not finals:
-        return []
-    claims = extract_claims(ask, finals)
-    if claims is None:
-        return None
+    finals = [f for f in finals if len(f.text) > 5]
+    claims: list[dict[str, Any]] = []
+    for i in range(0, len(finals), AT_ONCE):
+        found = extract_claims(ask, finals[i:i + AT_ONCE])
+        if found is None:
+            return None
+        claims += found
     out: dict[tuple[str, str, int], Finding] = {}
     for c in claims:
         verdict, shows, steps = check_claim(c, tl)

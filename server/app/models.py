@@ -211,6 +211,7 @@ class Repo(Base):
     remote_url = Column(Text, nullable=True)
     default_branch = Column(Text, nullable=False, default="main")
     installation_id = Column(BigInteger, nullable=True)
+    overview = Column(Private, nullable=True)  # what AI found across the sessions: see overview.py
     commands = Column(JSONB, nullable=True)  # make targets and package scripts; none: unknown
     created_at = _now()
 
@@ -316,6 +317,8 @@ class Issue(Base):
     ignored_until_sessions = Column(Integer, nullable=True)  # an ignored issue comes back above this count
     sessions = Column(Integer, nullable=False, default=0)
     people = Column(Integer, nullable=False, default=0)
+    level = Column(Text, nullable=False, default="problem", server_default="problem")  # problem | habit | maybe
+    detail = Column(Private, nullable=True)  # what it is made of: see group.py
     credits = Column(Float, nullable=True)
     first_seen = Column(DateTime(timezone=True), nullable=False)
     last_seen = Column(DateTime(timezone=True), nullable=False)

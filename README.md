@@ -9,9 +9,13 @@ Works with [Kiro](https://kiro.dev) today. Other agents need only a converter to
 
 1. **Checks each session on your machine.** Fixed code measures facts: rules that were broken, skills that were not loaded, commands that
    failed again and again, work that ended with failing tests, corrections you had to make.
-2. **Lets a small AI review the results**, through your own Kiro sign-in and inside a daily credit limit. It judges whether a problem had a
-   good reason, and finds claims that are not true ("all tests pass") and work that drifted from the request. Code checks its answers.
-3. **Finds what keeps coming back** across the sessions of a repository, on the server.
+2. **Lets a small AI review each session**, through your own Kiro sign-in and inside a daily credit limit.
+   - *Tier 1* reads the session turn by turn and hands its notes on to the next turn. It also judges whether a problem had a good reason, and
+     finds claims that are not true ("all tests pass"). Long tool output is shortened; no turn and no tool call is left out.
+   - *Tier 2* compares the whole session with the request. For a long session it starts from an overview of every turn.
+   - Code checks the answers of both.
+3. **Finds what keeps coming back** across the sessions of a repository, on the server. A clear problem is listed from 3 sessions on; small things
+   and open questions also need a tenth of all sessions. *Tier 3* describes what the sessions have in common.
 4. **Suggests one small change** to your steering or skill files. You can edit it and open a pull request from the website; Unpack never merges.
 5. **Compares sessions before and after** the change, and says so when there is not enough data.
 

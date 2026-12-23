@@ -104,7 +104,7 @@ def run_kiro(binary: str, prompt: str, model: str, timeout: float) -> tuple[str,
 class KiroAI:
     """`ask(prompt)` for unpack_core.ai. Raises AIUnavailable when no call may or can be made."""
 
-    def __init__(self, store: Store, *, limit: float = DAILY_CREDITS, model: str = MODEL, timeout: float = 90,
+    def __init__(self, store: Store, *, limit: float = DAILY_CREDITS, model: str = MODEL, timeout: float = 150,
                  at_limit: str = "today's credit limit is reached") -> None:
         self.at_limit = at_limit
         self.store, self.limit, self.model, self.timeout = store, limit, model, timeout

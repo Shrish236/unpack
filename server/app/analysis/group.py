@@ -1,21 +1,26 @@
-"""Finds problems that repeat across a repo's sessions. Counting is done by code alone."""
+"""Finds problems that repeat across a repo's sessions. Counting is done by code alone.
+
+All results count: fixed checks, the reviews of Tier 1 and the summaries of Tier 2. A clear problem is listed from 3 sessions on. Small
+things and unanswered questions also need a tenth of all sessions, because in a large repository a few of them are chance."""
 
 from __future__ import annotations
 
-from collections import defaultdict
+import math
+from collections import Counter, defaultdict
 from typing import Any
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from unpack_core.schema import Finding
+from unpack_core.schema import Finding, found_by
 
 from ..config import settings
 from ..jobs.queue import enqueue
 from ..models import Issue, PullRequest, Session, SessionFinding
 from ..security import new_id
 from .compare import effect
-from .ingest import counts, group_key, target_of
+from .ingest import HABITS, group_key, level_of, target_of
+from .overview import queue_overview
 
 TITLES = {
     "rule_broken": "A written rule is not followed",
@@ -41,18 +46,47 @@ TITLES = {
     "false_claim": "The agent says something was done that the log contradicts",
     "drift": "The result differs from the request",
 }
+SHARE = 0.1  # of a repository's sessions, for what is not a clear problem
+NO_FIX_UNASKED = {"repeated_read"}  # guidance rarely helps, so a suggestion is written only when someone asks
+
+
+def _personal(f: Finding, guidance: dict[str, Any] | None) -> bool:
+    """A skill from someone's own folder. The team has no part in it."""
+    if not f.type.startswith("skill_"):
+        return False
+    scopes = {g.get("scope") for p, g in (guidance or {}).items() if f"/skills/{f.target}/" in p}
+    return "global" in scopes and "workspace" not in scopes
+
+
+def _detail(items: list[Any], total: int, more: int) -> dict[str, Any]:
+    """What a repeated problem is made of, in sessions. `items`: (finding, row)."""
+    by: dict[str, set[int]] = defaultdict(set)
+    what: dict[str, set[int]] = defaultdict(set)
+    confirmed = set()
+    for f, r in items:
+        by[found_by(f.type, f.confidence)].add(r.id)
+        if f.verdict == "real_problem" and f.confidence == "measured":
+            confirmed.add(r.id)
+        name = f.data.get("kind") if f.type == "drift" else f.target if f.type in HABITS and f.type != "human_correction" else ""
+        if name:
+            what[" ".join(str(name).split())[:200]].add(r.id)
+    mostly = Counter({k: len(v) for k, v in what.items()})
+    return {"of": total, "found_by": {k: len(v) for k, v in by.items()}, "confirmed": len(confirmed), "more": more,
+            "mostly": [{"what": k, "sessions": n} for k, n in mostly.most_common(3) if n > 1]}
 
 
 async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
     """Bring a repo's issues in line with its sessions. Returns the issues that need a suggested fix."""
     await db.execute(text("SELECT pg_advisory_xact_lock(7002, :r)"), {"r": repo_id % 2**31})
     rows = (await db.execute(
-        select(SessionFinding.id.label("finding_id"), SessionFinding.group_key, SessionFinding.body, Session.id, Session.user_id, Session.started_at, Session.credits)
+        select(SessionFinding.id.label("finding_id"), SessionFinding.group_key, SessionFinding.body, Session.id, Session.user_id, Session.started_at, Session.credits,
+               Session.guidance)
         .join(Session, Session.id == SessionFinding.session_id)
-        .where(Session.repo_id == repo_id, SessionFinding.marked_wrong.is_(False), SessionFinding.severity == "problem",
-               SessionFinding.verdict.not_in(("justified", "not_enough_evidence")))
+        .where(Session.repo_id == repo_id, SessionFinding.marked_wrong.is_(False))
         .order_by(Session.started_at, SessionFinding.id)
     )).all()
+    total = (await db.execute(select(func.count()).select_from(Session).where(Session.repo_id == repo_id, Session.finished.is_(True)))).scalar_one()
+    often = max(settings.ISSUE_MIN_SESSIONS, math.ceil(total * SHARE))
     known = {i.group_key: i for i in (await db.execute(select(Issue).where(Issue.repo_id == repo_id))).scalars()}
     groups: dict[str, list[Any]] = defaultdict(list)
     for r in rows:
@@ -60,19 +94,37 @@ async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
         key = group_key(repo_id, f)
         if key != r.group_key:  # stored by an older version, which told problems apart in another way
             await db.execute(update(SessionFinding).where(SessionFinding.id == r.finding_id).values(group_key=key))
-            if r.group_key in known and key not in known:
+            old = known.get(r.group_key)
+            # Several older problems may now be one. What was said about one command must not hide the whole habit.
+            if old is not None and key not in known and not (f.type in HABITS and old.target and old.status in ("ignored", "wrong")):
                 known[key] = known.pop(r.group_key)
                 known[key].group_key = key
-        if counts(f):
+        if level_of(f.type, f.severity, f.verdict) and not _personal(f, r.guidance):
             groups[key].append((f, r))
 
     want_fix = []
-    for key, items in groups.items():
+    for key, everything in groups.items():
+        clear = [(f, r) for f, r in everything if level_of(f.type, f.severity, f.verdict) == "problem"]
+        issue = known.pop(key, None)
+        everyone = {r.id for _, r in everything}
+        sure = len({r.id for _, r in clear})
+        level = "problem"
+        if sure < settings.ISSUE_MIN_SESSIONS and len(everyone) >= often and len(everyone) > sure:
+            level = "habit" if any(level_of(f.type, f.severity, f.verdict) == "habit" for f, _ in everything) else "maybe"
+        elif not clear:
+            level = issue.level if issue is not None else "habit"
+        if issue is not None and issue.status == "fixed":
+            level = issue.level  # before and after are compared by the same measure
+        items = clear if level == "problem" else everything
         sessions = {r.id for _, r in items}
+        if not items:
+            if issue is not None:
+                known[key] = issue
+            continue
         cost = _cost(items)
         costly = cost is not None and cost >= settings.ISSUE_COSTLY_CREDITS
-        issue = known.pop(key, None)
-        enough = len(sessions) >= settings.ISSUE_MIN_SESSIONS or (len(sessions) >= settings.ISSUE_MIN_SESSIONS_COSTLY and costly)
+        enough = len(sessions) >= often if level != "problem" else (
+            len(sessions) >= settings.ISSUE_MIN_SESSIONS or (len(sessions) >= settings.ISSUE_MIN_SESSIONS_COSTLY and costly))
         if issue is None:
             if not enough:
                 continue
@@ -84,6 +136,7 @@ async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
         issue.target = target_of(f)
         grew = len(sessions) > (issue.sessions or 0)
         issue.sessions, issue.people, issue.credits = len(sessions), len({r.user_id for _, r in items}), cost
+        issue.level, issue.detail = level, _detail(items, total, len(everyone) - len(sessions))
         issue.first_seen, issue.last_seen = items[0][1].started_at, items[-1][1].started_at
         if issue.status == "ignored" and issue.ignored_until_sessions is not None and len(sessions) >= issue.ignored_until_sessions:
             issue.status, issue.ignored_until_sessions = "open", None  # it kept coming back
@@ -99,7 +152,7 @@ async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
                 result = await effect(db, pr)
                 if result["result"] in ("still_happens", "got_worse") and result["after"]["with_problem"] >= settings.ISSUE_MIN_SESSIONS:
                     issue.status = "open"  # the merged change did not solve it
-        if issue.status == "open" and grew:
+        if issue.status == "open" and grew and level != "maybe" and f.type not in NO_FIX_UNASKED:
             want_fix.append(issue.id)
     for issue in known.values():  # nothing left of it: its sessions were deleted, expired or judged fine
         linked = (await db.execute(select(PullRequest.id).where(PullRequest.issue_id == issue.id).limit(1))).first()
@@ -133,3 +186,4 @@ async def group_repo_job(payload: dict[str, Any]) -> None:
         want = await group_repo(db, int(payload["repo_id"]))
         for issue_id in want:
             await enqueue(db, "suggest_fix", {"issue_id": issue_id}, dedupe_key=f"fix:{issue_id}", max_attempts=2)
+        await queue_overview(db, int(payload["repo_id"]))
