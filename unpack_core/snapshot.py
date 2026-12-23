@@ -7,6 +7,7 @@ and skills were *available* in the workspace, not only those that loaded in `mes
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 from pathlib import Path
@@ -16,6 +17,7 @@ MAX_FILE_BYTES = 32_000
 MAX_FILES_PER_KIND = 40
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+_BLOCK_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:\s*(?:[>|][+-]?)?\s*$")
 _KV_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*:\s*(.+?)\s*$")
 
 
@@ -25,9 +27,15 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
     if not match:
         return {}, text
     meta: dict[str, str] = {}
-    for line in match.group(1).splitlines():
+    lines = match.group(1).splitlines()
+    for n, line in enumerate(lines):
+        if (block := _BLOCK_RE.match(line)) and block.group(1) not in meta:  # the value is on the indented lines below
+            below = itertools.takewhile(lambda x: not x.strip() or x[0] in " \t", lines[n + 1 :])
+            if text_below := " ".join(x.strip() for x in below if x.strip()):
+                meta[block.group(1)] = text_below
+            continue
         kv = _KV_RE.match(line)
-        if kv:
+        if kv and not (line[0] in " \t" and kv.group(1) in meta):
             val = kv.group(2).strip().strip("'\"")
             meta[kv.group(1).strip()] = val
     return meta, text[match.end() :]

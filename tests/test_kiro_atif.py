@@ -5,10 +5,20 @@ from __future__ import annotations
 import json
 
 import atif
+import pytest
 
-from tests.kiro_log import ROOT, Log
-from unpack_core.kiro_atif import MAX_TEXT
-from unpack_core.schema import EXT, UnsupportedFormat, load_session, validation_errors
+from tests.kiro_log import ROOT, SKILL, SNAPSHOT, Log
+from unpack_core.kiro_atif import MAX_TEXT, convert_kiro_session, rfc3339
+from unpack_core.schema import (
+    EXT,
+    UnsupportedFormat,
+    load_session,
+    problem_place,
+    validation_errors,
+)
+from unpack_core.snapshot import parse_frontmatter
+from unpack_core.strip import without_text
+from unpack_core.timeline import build_timeline
 
 
 def _steps(text: str) -> list[dict]:
@@ -140,3 +150,71 @@ def test_unknown_version_is_refused() -> None:
 def test_paths_are_seen_from_the_workspace() -> None:
     tl = Log().user("x").read("src/a.py").sh(f"cd {ROOT}/src && cat b.py").end().timeline()
     assert [e.reads for e in tl.events if e.reads] == [["src/a.py"], ["src/b.py"]]
+
+
+def _call(tool: str = "shell", args: dict | None = None, **result: object) -> Log:
+    log = Log().user("x")
+    log.rec("tool_call", toolCallId="k1", name=tool, args=args or {"command": "ls"})
+    return log.rec("tool_result", **{"toolCallId": "k1", "content": "ok", "success": True} | result).end()
+
+
+def _twice(second: str) -> Log:
+    log = Log().user("x")
+    for command in ("a", second):
+        log.rec("tool_call", toolCallId="k1", name="shell", args={"command": command})
+    return log.rec("tool_result", toolCallId="k1", content="ok", success=True).end()
+
+
+@pytest.mark.parametrize("log", [
+    _call("read", {"path": "a", "offset": 0, "limit": 20}), _call("read", {"path": "a", "start_line": True}),
+    _call("read", {"path": "a", "start_line": 0, "end_line": -1}), _call(args={"command": "ls", "timeout": float("inf")}),
+    _call(exitCode=2**40), _call(content="bad \ud800 half"), _call(content="a\u2028b\x85c\x00"), _twice("a"), _twice("b"),
+    Log().user("x").rec("sub_agent_start", subSessionId="sess_test").end(),
+    Log().user("x").rec("session_metadata", key="creditSplit", value={"main": float("nan")}).end(),
+    Log().user("x").rec("tombstone", kind="compaction", metadata={"compaction": {"tokensBefore": -1}}).rec("assistant", content="s", operationType="Summary").end(),
+])
+def test_odd_records_still_give_a_valid_session(log) -> None:
+    text = log.atif()
+    assert validation_errors(text) == []
+    load_session(text)
+    assert build_timeline(text).events
+    assert validation_errors(without_text(text)) == []
+
+
+def test_a_call_written_twice_counts_once() -> None:
+    assert sum(len(s.get("actions", [])) for s in _steps(_twice("a").atif())) == 1
+    ids = [a["action_id"] for s in _steps(_twice("b").atif()) for a in s.get("actions", [])]
+    assert len(set(ids)) == 2
+
+
+@pytest.mark.parametrize("skill", [{"description": ""}, {"description": None}, {"name": ""}])
+def test_skill_without_description_or_name(skill) -> None:
+    log = Log().user("x").end()
+    snap = SNAPSHOT | {"skills": [SKILL | skill], "mcp_servers": [{"name": ""}, {"name": "jira"}]}
+    text = convert_kiro_session(session_meta=log.meta, lines=log.lines, guidance=snap)
+    assert validation_errors(text) == []
+    assert _head(text)["agent"]["mcp_servers"] == [{"name": "jira"}]
+
+
+@pytest.mark.parametrize(("raw", "want"), [
+    ("2026-12-01T10:00:00.000Z", "2026-12-01T10:00:00.000Z"), ("2026-12-01T10:00:00", "2026-12-01T10:00:00Z"),
+    (1764583200000, "2025-12-01T10:00:00Z"), ("1764583200", "2025-12-01T10:00:00Z"), ("2026-12-01 10:00:00+0530", "2026-12-01T10:00:00+05:30"),
+    ("soon", ""), (None, ""), ("9" * 16, ""),
+])
+def test_times(raw, want) -> None:
+    assert rfc3339(raw) == want
+    log = Log().user("x").end()
+    log.meta["createdAt"] = raw
+    lines = [json.dumps(json.loads(ln) | {"timestamp": raw}) for ln in log.lines]
+    assert validation_errors(convert_kiro_session(session_meta=log.meta, lines=lines)) == []
+
+
+def test_error_names_the_place_and_not_the_value() -> None:
+    bad = Log().user("x").end().atif().replace("2026-12-01T10:00:01.000Z", "secret words")
+    assert problem_place(validation_errors(bad)[0]) in ("schema-violation at trajectory.start_time", "schema-violation at step.start_time")
+
+
+def test_description_on_the_lines_below() -> None:
+    meta, body = parse_frontmatter("---\nname: a\ndescription: >-\n  Use when: one\n  two\ninclusion: auto\n---\nText")
+    assert meta["description"] == "Use when: one two" and meta["inclusion"] == "auto" and meta["name"] == "a" and body == "Text"
+    assert parse_frontmatter("---\ndescription:\nname: b\n---\n")[0] == {"name": "b"}

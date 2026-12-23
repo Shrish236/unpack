@@ -446,6 +446,46 @@ def test_ai_failure_leaves_the_checks_and_waits(home, repo, server) -> None:
     assert store.session("sess_1")["ai"] == "off"
 
 
+def test_waiting_session_is_not_sent_again_and_again(home, repo, server) -> None:
+    _fake_kiro(home, "echo broken; exit 1")
+    store = Store()
+    store.set_note("first_run", "1")
+    write(home, repo, session(), age=1000)
+    for _ in range(4):
+        Runner(store, server=server.url, settings={}).tick()
+        uploader.send_waiting(store, server.url)
+    assert len(server.puts()) == 1
+    asked = (home / "asked").read_text().count("x")
+    Runner(store, server=server.url, settings={}).tick()
+    assert (home / "asked").read_text().count("x") == asked  # rests before it asks Kiro again
+    Runner(store, server=server.url, settings={"daily_credits": 5}).tick()
+    assert (home / "asked").read_text().count("x") > asked  # a new limit counts at once
+
+
+def test_new_version_sends_refused_sessions_again(home, repo, server) -> None:
+    store = Store()
+    write(home, repo, session(), age=1000)
+    server.answers["/api/v1/sessions"] = [(422, {"error": {"code": "invalid_session", "message": "at trajectory.x"}}), (200, {})]
+    Runner(store, server=server.url, settings=OFF).tick()
+    uploader.send_waiting(store, server.url)
+    assert "trajectory.x" in store.rows("SELECT error FROM uploads WHERE dead = 1")[0]["error"]
+    assert Runner(store, server=server.url, settings=OFF).tick() == 0
+    store.set_note("version", "0.0.1")
+    assert Runner(store, server=server.url, settings=OFF).tick() == 1
+    assert uploader.send_waiting(store, server.url) == (1, "")
+
+
+def test_session_the_server_would_refuse_is_named_not_sent(home, repo, server, monkeypatch, capsys) -> None:
+    from cli import main, runner
+    monkeypatch.setattr(runner, "validation_errors", lambda text: ["schema-violation Bad 'x' at 'step.actions[0].name'"])
+    store = Store()
+    write(home, repo, session(), age=1000)
+    Runner(store, server=server.url, settings=OFF).tick()
+    assert store.session("sess_1")["state"] == "failed" and not store.rows("SELECT 1 FROM uploads")
+    main.main(["status"])
+    assert "1 sessions: not valid: schema-violation at step.actions[0].name" in capsys.readouterr().out
+
+
 # updates
 
 

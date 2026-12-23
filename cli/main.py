@@ -220,8 +220,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("  AI review    off")
     if on_battery():
         print("  On battery   old sessions are imported once the machine has power")
+    for r in store.rows("SELECT why, count(*) AS n FROM sessions WHERE state = 'failed' GROUP BY why ORDER BY n DESC LIMIT 5"):
+        print(f"  Failed       {r['n']} sessions: {r['why'][:150]}")
     for d in dead[:5]:
-        print(f"  Not accepted {d['session_id'][:20]}: {d['error'][:100]}")
+        print(f"  Not accepted {d['session_id'][:20]}: {d['error'][:200]}")
     return 0
 
 

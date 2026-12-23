@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +19,14 @@ from unpack_core.ai.claims import false_claims
 from unpack_core.ai.review import review_finding, worth_reviewing
 from unpack_core.ai.summary import ai_summary, code_summary
 from unpack_core.checks import check_versions, run_checks
-from unpack_core.kiro_atif import CONVERTER_VERSION, convert_kiro_session
-from unpack_core.schema import FINDING_FORMAT, Finding, SessionSummary
+from unpack_core.kiro_atif import CONVERTER_VERSION, convert_kiro_session, rfc3339
+from unpack_core.schema import (
+    FINDING_FORMAT,
+    Finding,
+    SessionSummary,
+    problem_place,
+    validation_errors,
+)
 from unpack_core.secrets import SecretScanner
 from unpack_core.snapshot import capture_workspace_snapshot
 from unpack_core.strip import without_text
@@ -43,6 +49,7 @@ from .store import Store
 log = logging.getLogger("unpack.runner")
 IDLE_SECONDS = 15 * 60
 IMPORT_DAYS = 90
+AI_REST_SECONDS = 10 * 60
 KINDS = ("steering", "skills", "repo_docs")
 
 
@@ -88,6 +95,10 @@ def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any
     return out
 
 
+class NotSendable(ValueError):
+    """The converted session breaks the format, so the server would refuse it."""
+
+
 class Runner:
     def __init__(self, store: Store, *, server: str, settings: dict[str, Any] | None = None, kiro_dir: Path | None = None,
                  idle_seconds: float = IDLE_SECONDS, ask: Any = None, focus: str | None = None) -> None:
@@ -102,7 +113,7 @@ class Runner:
             store.set_note("first_run", str(self.started))
         if store.note("version") != __version__:  # a new version may manage what the last one could not
             with store.tx() as db:
-                db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed'")
+                db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed' OR id IN (SELECT session_id FROM uploads WHERE dead = 1)")
             store.set_note("version", __version__)
 
     # settings: the user's own file wins over the server's
@@ -171,13 +182,18 @@ class Runner:
         try:
             self.process(folder, size, mtime, imported)
         except Exception as exc:  # one broken session must not stop the others
-            log.warning("session %s could not be analysed: %s", folder.name, type(exc).__name__)
-            self.store.save_session(folder.name, dir=str(folder), size=size, mtime=mtime, state="failed", why=type(exc).__name__,
+            why = f"not valid: {exc}" if isinstance(exc, NotSendable) else type(exc).__name__
+            log.warning("session %s could not be analysed: %s", folder.name, why)
+            self.store.save_session(folder.name, dir=str(folder), size=size, mtime=mtime, state="failed", why=why,
                                     imported=int(imported))
 
     def _ai_backlog(self, end: float) -> int:
         """Finished sessions still waiting for AI, those with the most measured problems first."""
         done = 0
+        rest = f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)}"  # a new day or a new limit ends the rest
+        until, _, why = self.store.note("ai_rest").partition(" ")
+        if self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == rest and time.time() < float(until):
+            return 0
         for r in self.store.rows("SELECT dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR lower(repo) = ?) "
                                  "ORDER BY imported, priority DESC, mtime DESC LIMIT 20", self.focus, self.focus):
             if time.monotonic() > end:
@@ -189,6 +205,7 @@ class Runner:
             self._safely(folder, row["size"], row["mtime"], bool(row["imported"]))
             after = self.store.session(folder.name)
             if after is not None and after["ai"] == "waiting":
+                self.store.set_note("ai_rest", f"{time.time() + AI_REST_SECONDS} {rest}")
                 break  # no credits or no Kiro now; the rest would fare no better
             done += 1
         return done
@@ -257,7 +274,10 @@ class Runner:
 
         state, ai = ("finished" if idle else "open"), ""
         if idle:
+            answers = self.store.answers()
             findings, summary, ai = self._review(tl, ws, findings, summary, imported)
+            if ai == "waiting" and row is not None and (row["state"], row["ai"], row["size"]) == (state, ai, size) and self.store.answers() == answers:
+                return state  # still no AI, so there is nothing new to send
         priority = sum(f.severity == "problem" for f in findings) + (summary.credits or 0) / 100
 
         # Text from the AI passes the scanner too.
@@ -267,6 +287,8 @@ class Runner:
             strip_text(findings, summary)
             text = without_text(text)
             clean_guidance = None
+        if errors_found := validation_errors(text):
+            raise NotSendable(problem_place(errors_found[0]))
         revision = max(int(time.time() * 1000), (row["revision"] if row else 0) + 1)
         self.store.queue_upload(sid, self.server, {
             "format": FINDING_FORMAT, "agent": "kiro", "revision": revision, "repo": {
@@ -292,7 +314,7 @@ class Runner:
         git: dict[str, str | None] = {}
         began = None
         try:
-            began = datetime.fromisoformat(str(meta.get("createdAt"))).timestamp()
+            began = datetime.fromisoformat(rfc3339(meta.get("createdAt"))).timestamp()
             if kept is None:
                 git = {"commit": commit_at(root, began), "branch": None if imported else current_branch(root)}
         except (ValueError, OSError, subprocess.SubprocessError):

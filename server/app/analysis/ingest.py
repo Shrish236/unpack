@@ -20,7 +20,9 @@ from unpack_core.schema import (
     Finding,
     SessionSummary,
     UnsupportedFormat,
+    check_version,
     load_session,
+    problem_place,
     validation_errors,
 )
 from unpack_core.secrets import SecretScanner
@@ -120,18 +122,24 @@ def _parse(raw: bytes) -> Upload:
 def _figures(up: Upload) -> dict[str, Any]:
     """What is read from the session itself, and the check that results point at real events."""
     try:
-        load_session(up.session)
+        errors = validation_errors(up.session)
+        if not errors:
+            load_session(up.session)
+        else:
+            check_version(up.session)
     except UnsupportedFormat as exc:
         raise ApiError(422, "unsupported_format", str(exc)) from exc
     except Exception as exc:
         raise ApiError(422, "invalid_session", "the session is not valid ATIF") from exc
-    if validation_errors(up.session):
-        raise ApiError(422, "invalid_session", "the session breaks the ATIF rules")
+    if errors:
+        raise ApiError(422, "invalid_session", f"the session breaks the ATIF rules: {problem_place(errors[0])}")
     head: dict[str, Any] = {}
     steps: set[int] = set()
     main_id = None
     last = None
-    for line in up.session.splitlines():
+    for line in up.session.split("\n"):
+        if not line.strip():
+            continue
         r = json.loads(line)
         if r["type"] == "trajectory" and main_id is None:
             main_id, head = r["trajectory_id"], r["trajectory"]
@@ -165,7 +173,7 @@ def _figures(up: Upload) -> dict[str, Any]:
 def tools_used(atif_text: str) -> dict[str, dict[str, int]]:
     """Connected tools (MCP) the session had, and how their calls went."""
     out: dict[str, dict[str, int]] = {}
-    for line in atif_text.splitlines()[:2]:
+    for line in atif_text.split("\n")[:2]:
         r = json.loads(line)
         if r["type"] == "trajectory":
             out = {str(m.get("name"))[:200]: {"calls": 0, "failed": 0} for m in (r["trajectory"].get("agent") or {}).get("mcp_servers") or []}

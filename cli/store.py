@@ -131,6 +131,10 @@ class Store:
             db.execute("INSERT OR REPLACE INTO ai_answers VALUES (?, ?, ?)", (key, answer, time.time()))
             db.execute("DELETE FROM ai_answers WHERE at < ?", (time.time() - 30 * 86400,))
 
+    def answers(self) -> int:
+        """Changes whenever the AI has answered something new."""
+        return int(self.rows("SELECT coalesce(max(rowid), 0) AS n FROM ai_answers")[0]["n"])
+
     # uploads
 
     def queue_upload(self, sid: str, server: str, payload: dict[str, Any]) -> None:

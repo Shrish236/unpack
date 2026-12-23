@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any, Literal
 
 import atif
@@ -84,8 +85,8 @@ class UnsupportedFormat(ValueError):
     """The session was written in a format this version can't read."""
 
 
-def load_session(text: str) -> Any:
-    """Read an ATIF session, refusing versions we don't know."""
+def check_version(text: str) -> None:
+    """Refuse sessions in a format we don't know."""
     first = text.split("\n", 1)[0]
     try:
         version = json.loads(first)["meta"]["schema_version"]
@@ -93,7 +94,19 @@ def load_session(text: str) -> Any:
         raise UnsupportedFormat("not an ATIF session: the first line has no schema_version") from exc
     if version != ATIF_VERSION:
         raise UnsupportedFormat(f"{version} is not supported by this version of Unpack ({ATIF_VERSION})")
+
+
+def load_session(text: str) -> Any:
+    """Read an ATIF session, refusing versions we don't know."""
+    check_version(text)
     return atif.loads(text)
+
+
+def problem_place(error: str) -> str:
+    """Which field a validator message is about, without any value from the session."""
+    rule = error.split(" ", 1)[0]
+    m = re.search(r"\b(?:trajectory|step)(?:\.[a-z_]+|\[\d+\])+", error)
+    return f"{rule} at {m[0]}" if m else rule
 
 
 def validation_errors(text: str) -> list[str]:

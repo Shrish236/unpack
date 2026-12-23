@@ -230,7 +230,7 @@ def build_timeline(atif_text: str) -> Timeline:
     """Flatten an ATIF document (NDJSON text). The first trajectory is the session itself."""
     heads: dict[str, dict[str, Any]] = {}
     steps: dict[str, list[dict[str, Any]]] = {}
-    for line in atif_text.splitlines():
+    for line in atif_text.split("\n"):
         if not line.strip():
             continue
         rec = json.loads(line)

@@ -45,7 +45,7 @@ def send_waiting(store: Store, server: str, limit: int = 50) -> tuple[int, str]:
         except api.ApiError as exc:
             if exc.code == "cli_too_old":
                 return sent, "cli_too_old"
-            log.warning("the server refused session %s: %s %s", sid, exc.status, exc.code)
+            log.warning("the server refused session %s: %s %s: %s", sid, exc.status, exc.code, exc)
             _mark(store, sid, row["created"], f"{exc.status} {exc.code}: {exc}", dead=True)
             continue
         with store.tx() as db:  # a newer result may have been queued while this one was sent

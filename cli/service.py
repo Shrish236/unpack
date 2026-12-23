@@ -6,6 +6,7 @@ import os
 import platform
 import subprocess
 import sys
+import time
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -100,7 +101,11 @@ def install() -> tuple[bool, str]:
         path.write_text(plist(), encoding="utf-8")
         domain = f"gui/{os.getuid()}"
         _run("launchctl", "bootout", f"{domain}/{LABEL}")
-        ok, note = _run("launchctl", "bootstrap", domain, str(path))
+        for wait in (0, 1, 2, 4):  # macOS needs a moment to end the old one
+            time.sleep(wait)
+            ok, note = _run("launchctl", "bootstrap", domain, str(path))
+            if ok:
+                break
     else:
         path.write_text(unit(), encoding="utf-8")
         _run("systemctl", "--user", "daemon-reload")
