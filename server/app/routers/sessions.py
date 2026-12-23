@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -24,7 +25,7 @@ from ..config import settings
 from ..db import get_db
 from ..deps import audit, not_found, own_session, personal_team, signed_in
 from ..errors import ApiError
-from ..models import Device, Member, Repo, Session, SessionFinding, Team, User
+from ..models import Device, Fix, Issue, Member, Repo, Session, SessionFinding, Team, User
 from ..storage.blobs import blobs
 
 router = APIRouter()
@@ -134,14 +135,22 @@ async def same_run(db: AsyncSession, row: Session) -> dict[str, Any]:
     return {"parent": _short(parent) if parent else None, "steps": [_short(s) for s in steps]}
 
 
-def finding_json(r: SessionFinding) -> dict[str, Any]:
+async def repeated(db: AsyncSession, repo_id: int, findings: Sequence[SessionFinding]) -> dict[str, dict[str, Any]]:
+    """The repository's repeated problems that these findings are cases of, by their group."""
+    rows = (await db.execute(select(Issue).where(Issue.repo_id == repo_id, Issue.status == "open", Issue.group_key.in_({f.group_key for f in findings})))).scalars().all()
+    fixes = set((await db.execute(select(Fix.issue_id).where(Fix.issue_id.in_([i.id for i in rows]), Fix.kind != "none"))).scalars())
+    return {i.group_key: {"id": i.public_id, "sessions": i.sessions, "has_fix": i.id in fixes} for i in rows}
+
+
+def finding_json(r: SessionFinding, known: dict[str, dict[str, Any]]) -> dict[str, Any]:
     b = r.body
+    counted = level_of(r.type, r.severity, r.verdict) == "problem" and not r.marked_wrong
     return {
         "id": r.public_id, "type": b["type"], "title": b["title"], "detail": b["detail"], "steps": b["steps"], "turn": b["turn"],
         "severity": b["severity"], "confidence": b["confidence"], "verdict": b["verdict"], "verdict_reason": b["verdict_reason"],
         "cause": b["cause"], "cost": b["cost"], "marked_wrong": r.marked_wrong, "experimental": b["check"] not in RELEASED,
         "found_by": found_by(b["type"], b["confidence"]), "judged_by": "tier1" if b["confidence"] == "measured" and b["verdict"] != "not_reviewed" else None,
-        "counts": level_of(r.type, r.severity, r.verdict) == "problem" and not r.marked_wrong,
+        "counts": counted, "repeated": known.get(r.group_key) if counted else None,
     }
 
 
@@ -171,9 +180,10 @@ async def one_session(row: Session = Depends(own_session), user: User = Depends(
     repo, team = await db.get(Repo, row.repo_id), await db.get(Team, row.team_id)
     assert repo and team
     findings = (await db.execute(select(SessionFinding).where(SessionFinding.session_id == row.id).order_by(SessionFinding.id))).scalars().all()
+    known = await repeated(db, row.repo_id, findings) if findings else {}
     out = _row(row, repo, team) | {
         "ended_at": row.ended_at, "summary": row.summary, "corrections": row.corrections, "tool_calls": row.tool_calls,
-        "failed_calls": row.failed_calls, "versions": row.versions, "findings": [finding_json(f) for f in findings],
+        "failed_calls": row.failed_calls, "versions": row.versions, "findings": [finding_json(f, known) for f in findings],
         "guidance": [{"path": p, **g} for p, g in (row.guidance or {}).items()] if row.guidance is not None else None,
         "same_run": await same_run(db, row),
         "tools": [{"name": n, **t} for n, t in sorted((row.tools or {}).items())], "timeline": None, "text_expires": row.updated_at + timedelta(days=team.session_days),

@@ -1,5 +1,5 @@
 import { api, type FoundBy, type Finding, type SessionDetail } from "../api";
-import { EventLink, num, Panel, plural, Problem, useChange } from "../ui";
+import { EventLink, Link, num, Panel, plural, Problem, useChange } from "../ui";
 
 export function cost(c: { credits: number | null; basis: string }) {
   if (c.credits === null) return null;
@@ -43,6 +43,28 @@ export const WHY: Record<string, string> = {
   mcp_failing: "The agent can't rely on this tool until it is repaired.",
 };
 
+/** What a person can do about a kind of problem, so that it doesn't happen in the next session. */
+const NEXT: Record<string, string> = {
+  rule_broken: "Say the rule more plainly in its file, with the command to use instead.",
+  repeated_failure: "Write down what this command needs, for example a running service or a variable. Ask the agent to stop and report after the same error twice.",
+  ends_with_failing_tests: "Ask the agent to run the tests at the end and to list plainly what still fails.",
+  outside_limits: "Put lasting limits in a steering file, so that they hold in every session and not only in this request.",
+  human_correction: "If you would say the same thing again, write it into a steering file.",
+  rewritten_later: "Give the details that were missing at the start, or ask for a short plan before the work begins.",
+  untested_edit: "Name the test command in a steering file and ask for a run after each change.",
+  missing_tool: "Remove the mention of this tool from your rules, or connect it.",
+  blocked_by_settings: "Allow it in the settings if it is safe, or tell the agent what to use instead.",
+  impossible_suggestion: "Ask the agent to check that a command or file exists before it suggests it.",
+  false_claim: "Ask for the output that proves a result, not only for the result. Check this one yourself.",
+  drift: "Put the most important condition first in the request, and ask the agent to list at the end what it left out.",
+  guidance_never_loads: "Correct the header of the file, or move the file to a folder that Kiro reads.",
+  guidance_load_failed: "Check the name and the place of the file.",
+  skill_not_loaded: "Name the kind of request in the skill's description, in the words that you use, or name the skill in the request.",
+  skill_partly_followed: "Make the skill shorter and number its steps.",
+  mcp_failing: "Repair or disconnect this tool.",
+};
+const next = (f: Finding) => f.type === "rule_broken" && f.cause === "guidance_not_loaded" ? "The agent did not have this rule. Make its file load every time, or for the files that it is about." : NEXT[f.type];
+
 const judged = (f: Finding) => f.found_by !== "check" ? "" : { real_problem: ", confirmed by AI review (Tier 1)", justified: ", AI review (Tier 1) says it had a good reason",
   not_enough_evidence: ", AI review (Tier 1) could not tell" }[f.judged_by ? f.verdict : ""] ?? "";
 
@@ -53,14 +75,10 @@ const Events = ({ f }: { f: Finding }) => (
   </>
 );
 
-function One({ f, sid, title }: { f: Finding; sid: string; title: boolean }) {
+function Buttons({ f, sid }: { f: Finding; sid: string }) {
   const mark = useChange((wrong: boolean) => api(`/api/sessions/${sid}/findings/${f.id}`, "PATCH", { wrong }));
-  const why = f.verdict_reason && f.verdict_reason !== f.detail ? f.verdict_reason : "";
   return (
-    <div className="case">
-      {title && <b>{f.title}</b>}
-      {f.detail && <p>{plain(f.detail)}</p>}
-      {why && <p>AI review: {plain(why)}</p>}
+    <>
       <div className="row small">
         <Events f={f} />
         {cost(f.cost) && <span className="quiet">Cost: {cost(f.cost)}</span>}
@@ -69,19 +87,40 @@ function One({ f, sid, title }: { f: Finding; sid: string; title: boolean }) {
           onClick={() => mark.mutate(!f.marked_wrong)}>{f.marked_wrong ? "Dismissed. Undo" : "Not a problem"}</button>
       </div>
       <Problem error={mark.error} />
-    </div>
+    </>
   );
 }
 
-/** All cases of one kind of problem, as one entry. */
-function Kind({ all, sid }: { all: Finding[]; sid: string }) {
-  const [first, ...rest] = all;
+const reason = (f: Finding) => f.verdict_reason && f.verdict_reason !== f.detail ? f.verdict_reason : "";
+
+/** A further case of a problem, or a small note. */
+const One = ({ f, sid }: { f: Finding; sid: string }) => (
+  <div className="case">
+    <b>{f.title}</b>
+    {f.detail && <p>{plain(f.detail)}</p>}
+    {reason(f) && <p>AI review: {plain(reason(f))}</p>}
+    <Buttons f={f} sid={sid} />
+  </div>
+);
+
+/** One problem: what happened, why, and what to do about it. */
+function Case({ all, n, sid }: { all: Finding[]; n: number; sid: string }) {
+  const [f, ...rest] = all;
+  const again = all.find((x) => x.repeated)?.repeated;
   return (
-    <li className="finding">
-      <div className="row"><b>{first.title}</b>{rest.length > 0 && <span className="chip warn">{all.length} times</span>}</div>
-      {WHY[first.type] && <p className="quiet">{WHY[first.type]}</p>}
-      <One f={first} sid={sid} title={false} />
-      {rest.length > 0 && <details><summary>Show {rest.length} more</summary>{rest.map((f) => <One key={f.id} f={f} sid={sid} title />)}</details>}
+    <li className="problem">
+      <span className="problem-no" aria-hidden="true">{n}</span>
+      <div className="stack">
+        <div className="row"><h3>{f.title}</h3>{rest.length > 0 && <span className="chip warn">{all.length} times</span>}</div>
+        <dl className="facts">
+          {f.detail && <><dt>What happened</dt><dd>{plain(f.type === "rule_broken" ? f.detail.replace(" What happened: ", " The agent did: ") : f.detail)}</dd></>}
+          {reason(f) && <><dt>Why</dt><dd>{plain(reason(f))}</dd></>}
+          {!reason(f) && WHY[f.type] && <><dt>Why it matters</dt><dd>{WHY[f.type]}</dd></>}
+          {(next(f) || again) && <><dt>Next time</dt><dd>{next(f)} {again && <>This was seen in {plural(again.sessions, "session")} of the repository. <Link href={`/issues/${again.id}`}>{again.has_fix ? "See the suggested fix" : "See all cases"}</Link></>}</dd></>}
+        </dl>
+        <Buttons f={f} sid={sid} />
+        {rest.length > 0 && <details><summary>Show {rest.length} more</summary>{rest.map((x) => <One key={x.id} f={x} sid={sid} />)}</details>}
+      </div>
     </li>
   );
 }
@@ -90,28 +129,30 @@ const kinds = (list: Finding[]) => [...new Set(list.map((f) => f.type))].map((t)
 /** Confirmed problems first, then those that cost the most. */
 const weight = (all: Finding[]) => (all.some((f) => f.verdict === "real_problem") ? 1e6 : 0) + all.reduce((n, f) => n + (f.cost.credits ?? 0), 0);
 
+/** The problems of a session, one entry for each kind, the most important first. The turns refer to them by their number. */
+export const problemsOf = (d: SessionDetail) => kinds(d.findings.filter((f) => f.counts)).sort((a, b) => weight(b) - weight(a));
+
 function Folded({ title, list, sid }: { title: string; list: Finding[]; sid: string }) {
   if (!list.length) return null;
-  return <details className="fold"><summary>{title} ({list.length})</summary><ul className="list">{kinds(list).map((all) => <Kind key={all[0].id} all={all} sid={sid} />)}</ul></details>;
+  return <details className="fold"><summary>{title} ({list.length})</summary>{list.map((f) => <One key={f.id} f={f} sid={sid} />)}</details>;
 }
 
-const SHOWN = 3;
+const SHOWN = 5;
 
 export function Findings({ d }: { d: SessionDetail }) {
   const misread = d.findings.filter((f) => f.verdict === "wrong");
-  const real = d.findings.filter((f) => f.counts);
   const rest = d.findings.filter((f) => !f.counts && !misread.includes(f));
   const dismissed = rest.filter((f) => f.marked_wrong || f.verdict === "justified");
   const open = rest.filter((f) => !dismissed.includes(f));
   const notes = open.filter((f) => f.severity === "info");
   const unsure = open.filter((f) => f.severity !== "info");
-  const groups = kinds(real).sort((a, b) => weight(b) - weight(a));
-  const more = groups.slice(SHOWN);
+  const groups = problemsOf(d);
+  const cases = (from: number, to?: number) => <ol className="list">{groups.slice(from, to).map((all, i) => <Case key={all[0].id} all={all} n={from + i + 1} sid={d.id} />)}</ol>;
   return (
-    <Panel title="What to look at" aside={real.length > 0 && <span className="chip warn">{plural(real.length, "problem")}</span>}>
+    <Panel title="What went wrong, and why">
       {groups.length === 0 && <p className="quiet">No clear problem was found. {d.guidance === null && "The rules of that time are unknown, so rules were not checked."}</p>}
-      {groups.length > 0 && <ul className="list">{groups.slice(0, SHOWN).map((all) => <Kind key={all[0].id} all={all} sid={d.id} />)}</ul>}
-      {more.length > 0 && <details className="fold"><summary>{plural(more.length, "more kind")} of problem</summary><ul className="list">{more.map((all) => <Kind key={all[0].id} all={all} sid={d.id} />)}</ul></details>}
+      {groups.length > 0 && cases(0, SHOWN)}
+      {groups.length > SHOWN && <details className="fold"><summary>Show {plural(groups.length - SHOWN, "more problem")}</summary>{cases(SHOWN)}</details>}
       <Folded title="Maybe a problem, not confirmed" list={unsure} sid={d.id} />
       <Folded title="Small notes" list={notes} sid={d.id} />
       <Folded title="Dismissed, or had a good reason" list={dismissed} sid={d.id} />

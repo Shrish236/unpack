@@ -56,6 +56,7 @@ export interface Finding {
   confidence: "measured" | "ai_review"; verdict: string; verdict_reason: string; cause: string;
   cost: { credits: number | null; tokens: number | null; basis: "exact" | "estimate" | "upper_limit" | "unknown" };
   found_by: FoundBy; judged_by: "tier1" | null; marked_wrong: boolean; experimental: boolean; counts: boolean;
+  repeated: { id: string; sessions: number; has_fix: boolean } | null;
 }
 export interface Event {
   step: number; turn: number; kind: string; name: string; text: string; command: string; path: string; output: string; note: string;

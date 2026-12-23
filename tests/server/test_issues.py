@@ -605,6 +605,23 @@ async def test_all_tiers_are_collated_and_dismissed_results_are_not(ana) -> None
     assert {i["type"]: i["detail"]["found_by"] for i in repo["issues"]} == {"drift": {"tier2": 3}, "false_claim": {"tier1": 3}}
 
 
+async def test_a_session_says_which_of_its_problems_the_repository_has_again_and_again(ana, ben, ai) -> None:
+    iid = await _issue(ana, ben)
+    sid = (await ana.web.get("/api/sessions")).json()["sessions"][0]["id"]
+
+    async def _known() -> list:
+        return [f["repeated"] for f in (await ana.web.get(f"/api/sessions/{sid}")).json()["findings"] if f["type"] == "rule_broken"]
+
+    [known] = await _known()
+    assert known["id"] == iid and known["sessions"] >= 3 and not known["has_fix"]
+    ai.reply = GOOD
+    assert await fixes.suggest_fix(1) == "created"
+    assert (await _known())[0]["has_fix"]
+    found = next(f for f in (await ana.web.get(f"/api/sessions/{sid}")).json()["findings"] if f["type"] == "rule_broken")
+    await ana.web.patch(f"/api/sessions/{sid}/findings/{found['id']}", json={"wrong": True})
+    assert await _known() == [None], "what was dismissed is no case of it"
+
+
 async def test_what_the_ai_review_took_back_counts_nowhere(ana) -> None:
     def fill(i: int, body: dict) -> None:
         _add(body, "ends_with_failing_tests", "make test", verdict="wrong", verdict_reason="They passed in E9.")
