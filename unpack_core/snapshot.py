@@ -8,51 +8,31 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from pathlib import Path
 from typing import Any
 
+from .guidance import mark_same_names, read_file
+
 MAX_FILE_BYTES = 32_000
 MAX_FILES_PER_KIND = 40
-
-_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
-_KV_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*:\s*(.+?)\s*$")
-
-
-def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
-    """Parse simple YAML-style `key: value` frontmatter from a Markdown steering/skill file."""
-    match = _FRONTMATTER_RE.match(text)
-    if not match:
-        return {}, text
-    meta: dict[str, str] = {}
-    for line in match.group(1).splitlines():
-        kv = _KV_RE.match(line)
-        if kv:
-            val = kv.group(2).strip().strip("'\"")
-            meta[kv.group(1).strip()] = val
-    return meta, text[match.end() :]
-
 
 def _read_markdown_item(path: Path, rel_path: str, scope: str, *, kind: str = "steering") -> dict[str, Any] | None:
     try:
         raw = path.read_bytes()[:MAX_FILE_BYTES].decode("utf-8", errors="replace")
     except OSError:
         return None
-    meta, body = parse_frontmatter(raw)
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    facts = read_file(raw, kind=kind, path=rel_path)
     return {
-        "path": rel_path,
-        "kind": kind,
-        "scope": scope,
-        "content_hash": digest,
-        "frontmatter": meta,
-        "inclusion": meta.get("inclusion", "always" if kind == "steering" else "manual"),
-        "file_match_pattern": meta.get("fileMatchPattern") or meta.get("file_match_pattern") or "",
-        "description": meta.get("description", ""),
-        "name": meta.get("name") or path.parent.name if path.name.upper() == "SKILL.MD" else path.stem,
-        "text": body[:MAX_FILE_BYTES],
-        "first_line": raw[: len(raw) - len(body)].count("\n") + 1,  # where `text` starts in the file
+        "path": rel_path, "kind": kind, "scope": scope, "content_hash": hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16], **facts,
+        "inclusion": facts["inclusion"] or ("always" if kind == "steering" else "manual"),
+        "file_match_pattern": ", ".join(facts["patterns"]),
     }
+
+
+def _skill_files(base: Path) -> list[Path]:
+    """Also those the agent will not find, so that they can be reported. A Mac finds `skill.md` as `SKILL.md`."""
+    found = [p for p in base.rglob("*") if p.name.lower() == "skill.md" and p.is_file()]
+    return sorted((p.with_name("SKILL.md") if p.with_name("SKILL.md").is_file() else p for p in found), key=str)[:MAX_FILES_PER_KIND]
 
 
 def _read_mcp_servers(path: Path, scope: str) -> list[dict[str, Any]]:
@@ -134,15 +114,17 @@ def capture_workspace_snapshot(
     for base_dir, scope, prefix in (
         (repo_root / ".kiro" / "skills", "workspace", ".kiro/skills"),
         (user_kiro / "skills", "global", "~/.kiro/skills"),
+        (repo_root / ".agents" / "skills", "workspace", ".agents/skills"),
+        (user_kiro.parent / ".agents" / "skills", "global", "~/.agents/skills"),
     ):
         if not base_dir.is_dir():
             continue
-        for skill_md in sorted(base_dir.rglob("SKILL.md"))[:MAX_FILES_PER_KIND]:
-            if skill_md.is_file():
-                rel = f"{prefix}/{skill_md.relative_to(base_dir).as_posix()}"
-                item = _read_markdown_item(skill_md, rel, scope, kind="skill")
-                if item:
-                    skills.append(item)
+        for skill_md in _skill_files(base_dir):
+            rel = f"{prefix}/{skill_md.relative_to(base_dir).as_posix()}"
+            item = _read_markdown_item(skill_md, rel, scope, kind="skill")
+            if item:
+                skills.append(item)
+    mark_same_names(steering, skills)
 
     # MCP server definitions (metadata only, no env values)
     mcp_servers.extend(_read_mcp_servers(repo_root / ".kiro" / "settings" / "mcp.json", "workspace"))

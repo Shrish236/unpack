@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+from urllib.parse import unquote
 
 
 def sanitize_pg_text(text: str) -> str:
@@ -265,11 +266,14 @@ def _apply_tool_result(tc: KiroToolCall, payload: dict[str, Any]) -> None:
 
 
 def _normalize_steering_ref(raw: str) -> str:
-    ref = raw.strip().removeprefix("file://")
-    idx = ref.find(".kiro/steering/")
-    if idx != -1:
-        return ref[idx:]
-    return ref
+    """A guidance file as snapshots name it: from the repository, or from the home folder with `~/`."""
+    ref = raw.strip()
+    if ref.startswith("file://"):
+        ref = unquote(ref.removeprefix("file://"))
+    if m := re.match(r"(?:/root|/home/[^/]+|/Users/[^/]+)/(\.(?:kiro|agents)/(?:steering|skills)/.*)", ref):
+        return f"~/{m[1]}"
+    m = re.search(r"(?:^|/)(\.(?:kiro/steering|kiro/skills|agents/skills)/.*)", ref)
+    return m[1] if m and not ref.startswith("~/") else ref
 
 
 def _extract_steering_paths(payload: dict[str, Any]) -> list[str]:

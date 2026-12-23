@@ -8,9 +8,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from unpack_core.rules import split_rules
+
+from ..config import settings
 from ..models import GuidanceFile, Issue, PullRequest, Session, SessionFinding
 
-MIN_SESSIONS = 10
 Z = 1.96
 DONE = ("verified", "likely_done")
 
@@ -60,8 +62,13 @@ def compare(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> dict[s
     def _like(r: dict[str, Any]) -> tuple[str, str, str]:
         return r["agent"], r["model"], r["kind"]
 
+    need = settings.ISSUE_MIN_SESSIONS
     shared = {_like(r) for r in before} & {_like(r) for r in after}
     left_out = [r for r in before + after if _like(r) not in shared]
+    if left_out and min(len(before), len(after)) >= need > min(sum(_like(r) in shared for r in rows) for rows in (before, after)):
+        # Too few are alike. An answer from all of them, with its doubt named, is worth more than none.
+        notes.append("The sessions before and after used different models or were different kinds of task, which may explain part of the change.")
+        shared, left_out = {_like(r) for r in before + after}, []
     if left_out:
         notes.append(f"{len(left_out)} sessions were left out, because the other side has none with the same agent, model and kind of task.")
     before = [r for r in before if _like(r) in shared]
@@ -81,13 +88,32 @@ def compare(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> dict[s
         if changed:
             notes.append("Other guidance changed too: " + ", ".join(changed[:5]) + ("…" if len(changed) > 5 else "") + ".")
     out = {"before": _side(before), "after": _side(after), "notes": notes, "change": None}
-    if min(len(before), len(after)) < MIN_SESSIONS:
+    if min(len(before), len(after)) < need:
         out["result"] = "not_enough_data"
         return out
     low, high = change_range(sum(r["hit"] for r in before), len(before), sum(r["hit"] for r in after), len(after))
     out["change"] = [round(low, 3), round(high, 3)]
-    out["result"] = "improved" if high < 0 else "got_worse" if low > 0 else "no_clear_change"
+    old, new = out["before"], out["after"]
+    if new["with_problem"]:
+        out["result"] = "improved" if high < 0 else "got_worse" if low > 0 else "still_happens"
+    elif old["with_problem"]:
+        out["result"] = "fixed"
+        if high >= 0:
+            notes.append(f"This is an early answer: before the change, only {old['with_problem']} of {old['sessions']} sessions had the problem, "
+                         f"so {new['sessions']} without it can still be chance.")
+    else:
+        out["result"] = "not_enough_data"  # none of the comparable sessions ever had it
     return out
+
+
+async def _rule_still_checked(db: AsyncSession, issue: Issue, pr: PullRequest) -> bool:
+    body = (await db.execute(select(GuidanceFile.body).where(
+        GuidanceFile.repo_id == issue.repo_id, GuidanceFile.path == pr.path, GuidanceFile.content_hash == pr.new_hash))).scalar_one_or_none()
+    found = (await db.execute(select(SessionFinding.body).where(SessionFinding.group_key == issue.group_key).limit(1))).scalar_one_or_none()
+    rule = ((found or {}).get("data") or {}).get("rule") or {}
+    if body is None or rule.get("path") != pr.path:
+        return True  # the rule stands in another file, which this change left alone
+    return any((r.kind, r.value) == (rule.get("kind"), rule.get("value")) for r in split_rules(body))
 
 
 async def effect(db: AsyncSession, pr: PullRequest) -> dict[str, Any]:
@@ -122,5 +148,8 @@ async def effect(db: AsyncSession, pr: PullRequest) -> dict[str, Any]:
         else:
             before.append(row)
     out = compare(before, after)
+    if out["result"] in ("fixed", "improved") and issue.type == "rule_broken" and not await _rule_still_checked(db, issue, pr):
+        out["result"] = "not_enough_data"
+        out["notes"].append("The rule now says it in words that code can't check, so a session without the problem proves nothing.")
     out["left_out"] = {"version_unknown": unknown, "newer_version": later}
     return out

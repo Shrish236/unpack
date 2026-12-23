@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from "react";
-import { api, type Event, type Finding, type SessionDetail } from "../api";
+import { api, type Event, type FoundBy, type Finding, type SessionDetail } from "../api";
 import { Danger, day, Gate, go, Head, Kpi, Link, num, OutcomeChip, Panel, plural, Problem, took, useApi, useChange, when } from "../ui";
 
 export const CAUSE: Record<string, string> = {
@@ -15,8 +15,22 @@ export function cost(c: { credits: number | null; basis: string }) {
   return `${{ exact: "", estimate: "about ", upper_limit: "at most " }[c.basis] ?? ""}${num(c.credits)} credits`;
 }
 
+/** Which parts of the analysis ran for a session. */
+const ran = (d: SessionDetail): [string, string][] => {
+  const ai = { done: "ran", waiting: "waiting", off: "off" }[d.ai] ?? "not yet";
+  return [["Fixed checks", "ran"], ["Tier 1, AI review", ai], ["Tier 2, AI summary", d.summary.written_by === "ai" ? "ran" : ai === "ran" ? "no usable answer" : ai]];
+};
+
 /** AI review refers to events as E12. */
 export const plain = (s: string) => s.replace(/\bE(\d+)\b/g, "event $1");
+
+const SOURCE: Record<FoundBy, [string, string, string]> = {
+  check: ["Fixed check", "", "Found by a fixed rule in the session log, without AI"],
+  tier1: ["AI review · Tier 1", "agent", "Found by the AI that reviews single problems and claims, so it can be wrong"],
+  tier2: ["AI summary · Tier 2", "human", "Found by the AI that reads the whole session, so it can be wrong"],
+};
+/** What found a problem. */
+export const FoundByChip = ({ by }: { by: FoundBy }) => <span className={`chip ${SOURCE[by][1]}`} title={SOURCE[by][2]}>{SOURCE[by][0]}</span>;
 
 function FindingCard({ f, sid }: { f: Finding; sid: string }) {
   const mark = useChange((wrong: boolean) => api(`/api/sessions/${sid}/findings/${f.id}`, "PATCH", { wrong }));
@@ -24,14 +38,12 @@ function FindingCard({ f, sid }: { f: Finding; sid: string }) {
     <li className={`finding ${f.counts ? "" : "faded"}`}>
       <div className="row">
         <b>{f.title}</b>
-        <span className="chip" title={f.confidence === "measured" ? "Found by a fixed check of the session log" : "Judged by an AI model, so it can be wrong"}>
-          {f.confidence === "measured" ? "Measured" : "AI review"}
-        </span>
+        <FoundByChip by={f.found_by} />
         {f.experimental && <span className="chip sim" title="This check has not been proven on enough examples yet">Experimental</span>}
-        {VERDICT[f.verdict] && <span className={`chip ${f.verdict === "real_problem" ? "warn" : ""}`}>{VERDICT[f.verdict]}</span>}
+        {f.judged_by && VERDICT[f.verdict] && <span className={`chip ${f.verdict === "real_problem" ? "warn" : ""}`} title="The AI review (Tier 1) judged this problem">Tier 1: {VERDICT[f.verdict]}</span>}
       </div>
       {f.detail && <p>{plain(f.detail)}</p>}
-      {f.verdict_reason && f.verdict_reason !== f.detail && <p className="quiet">AI review: {plain(f.verdict_reason)}</p>}
+      {f.verdict_reason && f.verdict_reason !== f.detail && <p className="quiet">Tier 1 review: {plain(f.verdict_reason)}</p>}
       <div className="row small">
         {f.steps.slice(0, 8).map((s) => <a key={s} href={`#step-${s}`} onClick={() => reveal(s)}>Event {s}</a>)}
         {f.steps.length > 8 && <span className="quiet">and {f.steps.length - 8} more</span>}
@@ -50,7 +62,8 @@ function reveal(step: number) {
 const WHAT: Record<string, string> = {
   user: "Person", say: "Agent", thinking: "Thinking", shell: "Command", read: "Read", edit: "Edit", search: "Search", tool: "Tool", skill: "Skill", note: "Note",
 };
-const SKILL = { not_loaded: "not loaded", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
+const LOADS: Record<string, string> = { always: "every time", on_match: "for matching files", on_description: "by its description", on_request: "only when named" };
+const SKILL = { never_loads: "can never load", not_loaded: "not loaded", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
 const NOTE: Record<string, string> = { guidance_loaded: "Guidance loaded", prompt: "", compaction: "The conversation was shortened to save space", rollback: "The person went back to an earlier point", steer: "Said while the agent worked" };
 
 const Row = memo(function Row({ e, bad }: { e: Event; bad: boolean }) {
@@ -125,6 +138,7 @@ export function Session({ id }: { id: string }) {
               <p>{plain(d.summary.summary)}</p>
               {d.summary.main_cause && <p><b>Main cause:</b> {plain(d.summary.main_cause)}</p>}
               <p className="quiet">{d.summary.outcome_reason} {d.summary.written_by === "ai" ? "Written by AI review." : d.ai === "waiting" ? "The AI review has not run yet." : "Written without AI."}</p>
+              <p className="row small">{ran(d).map(([name, state]) => <span key={name} className={`chip ${state === "ran" ? "ok" : ""}`}>{name}: {state}</span>)}</p>
             </Panel>
             <div className="kpis">
               <Kpi value={num(d.credits)} label="Credits" />
@@ -143,11 +157,13 @@ export function Session({ id }: { id: string }) {
               </Panel>
               <Panel title="Guidance the agent had">
                 {d.guidance === null ? <p className="quiet">Unknown for this session.</p> : d.guidance.length === 0 ? <p className="quiet">None.</p> :
-                  <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> <span className="quiet">{g.loaded ? "loaded" : "not loaded"}</span></li>)}</ul>}
+                  <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> <span className="quiet">{g.loaded ? "loaded" : "not loaded"}{g.loads && LOADS[g.loads] && `, loads ${LOADS[g.loads]}`}</span>
+                    {g.why && <div className="small error">{g.why}</div>}</li>)}</ul>}
               </Panel>
-              <Panel title="Skills">
-                {!d.timeline ? <p className="quiet">Unknown for this session.</p> : d.timeline.skills.length === 0 ? <p className="quiet">None were available.</p> :
+              <Panel title="Loaded by description">
+                {!d.timeline ? <p className="quiet">Unknown for this session.</p> : d.timeline.skills.length === 0 ? <p className="quiet">No skills, and no steering with a description.</p> :
                   <ul className="files">{d.timeline.skills.map((s) => <li key={s.name}><code>{s.name}</code> <span className="quiet">{SKILL[s.state]}</span>{s.step !== null && <> <a href={`#step-${s.step}`}>Event {s.step}</a></>}
+                    {s.why && <div className="small error">{s.why}</div>}
                     {s.missing.length > 0 && <div className="quiet small">Not done: {s.missing.join("; ")}</div>}</li>)}</ul>}
               </Panel>
               <Panel title="Connected tools (MCP)">

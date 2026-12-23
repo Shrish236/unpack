@@ -7,10 +7,12 @@ session that is still growing gives every earlier step the same id again.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from .kiro_transcript import (
@@ -20,13 +22,15 @@ from .kiro_transcript import (
     _extract_steering_paths,
     _flatten_text,
     _make_tool_call,
+    _normalize_steering_ref,
     _parse_iso_ms,
     _unwrap_record,
     record_dedupe_key,
+    sanitize_pg_text,
 )
 from .schema import ATIF_VERSION, EXT, UNKNOWN
 
-CONVERTER_VERSION = 1
+CONVERTER_VERSION = 3
 MAX_TEXT = 200_000  # characters kept per message or tool output; longer ones are marked as cut
 
 # Kiro tool name -> ATIF shared action name. Names from CLI 2.x, 3.x and the desktop app.
@@ -62,6 +66,39 @@ _QUIET = {
 }
 
 
+def rfc3339(value: Any) -> str:
+    """A time as ATIF wants it. Kiro versions also write milliseconds, or leave the time zone out (UTC). Empty if it is no time."""
+    text = str(value or "").strip()
+    try:
+        if re.fullmatch(r"\d{9,16}(\.\d+)?", text):
+            number = float(text)
+            when = datetime.fromtimestamp(number / 1000 if number > 1e11 else number, UTC)
+        else:
+            when = datetime.fromisoformat(text)
+            if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", text):
+                return text
+    except (ValueError, OverflowError, OSError):
+        return ""
+    return (when if when.tzinfo else when.replace(tzinfo=UTC)).isoformat().replace("+00:00", "Z")
+
+
+def _clean(value: Any) -> Any:
+    """Values that strict JSON has no place for: broken characters, NaN and Infinity."""
+    if isinstance(value, str):
+        return sanitize_pg_text(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    if isinstance(value, dict):
+        return {_clean(k): _clean(v) for k, v in value.items()}
+    return value
+
+
+def _count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def _first(args: dict[str, Any], *keys: str) -> str | None:
     for key in keys:
         val = args.get(key)
@@ -87,7 +124,8 @@ def _canonical(name: str, args: dict[str, Any], exit_code: int | None) -> dict[s
         if end is None and isinstance(args.get("limit"), int) and isinstance(start, int):
             end = start + args["limit"]
         body = {"path": path, "line_start": start, "line_end": end}
-        body = {k: v for k, v in body.items() if isinstance(v, str) or (isinstance(v, int) and v >= 0)}
+        # ATIF counts lines from 1, and Kiro may start at 0.
+        body = {k: v if isinstance(v, str) else max(v, 1) for k, v in body.items() if isinstance(v, str) or _count(v)}
     elif kind == "file_write":
         command = str(args.get("command") or name).lower()
         op = "create" if "create" in command else "append" if "append" in command else "edit"
@@ -223,7 +261,7 @@ class _Trajectory:
             meta = p.get("metadata") if isinstance(p.get("metadata"), dict) else {}
             info = meta.get("compaction") if isinstance(meta.get("compaction"), dict) else {}
             self._compaction = {"trigger": "manual" if info.get("trigger") == "manual" else "limit"}
-            if isinstance(info.get("tokensBefore"), int):
+            if _count(info.get("tokensBefore")):
                 self._compaction["tokens_before"] = info["tokensBefore"]
         elif rec_type == "tombstone":
             self.step("system", ts, rec_id, ext={
@@ -278,7 +316,11 @@ class _Trajectory:
 
     def _tool_call(self, ts: str, rec_id: str, p: dict[str, Any]) -> None:
         tc = _make_tool_call(p, ts)
-        action_id = tc.tool_call_id or f"call-{len(self.steps) + 1}"
+        action_id = call_id = tc.tool_call_id or f"call-{len(self.steps) + 1}"
+        if (before := self._calls.get(call_id)) is not None:  # the format wants every id once
+            if not before[1]["extensions"][EXT]["finished"] and (before[0].tool_name, before[0].arguments) == (tc.tool_name, tc.arguments):
+                return  # the same call, written twice
+            action_id = f"{call_id}~{len(self.steps) + 1}"
         action: dict[str, Any] = {
             "action_id": action_id, "type": "tool", "name": tc.tool_name or "unknown",
             "arguments": tc.arguments,
@@ -292,7 +334,8 @@ class _Trajectory:
         if tc.tool_name == "tool_call" and len(target) == 3 and target[0] == "tool":
             ext |= {"mcp_server": target[1], "mcp_tool": target[2]}
             action["name"] = target[2]
-        elif tc.tool_name == "load_resource" and len(target) >= 2 and target[0] == "skill":
+        elif tc.tool_name == "load_resource" and len(target) >= 2 and target[0] in ("skill", "steering"):
+            ext["loads"] = target[0]  # steering with a description is offered and loaded in the same way as a skill
             canonical = {"type": "skill_activate", "skill_activate": {"skill_name": target[1]}}
         if canonical:
             action["canonical"] = canonical
@@ -301,7 +344,7 @@ class _Trajectory:
         action["extensions"] = {EXT: ext}
         self.step("agent", ts, rec_id, content=[{"type": "action", "action_id": action_id}],
                   actions=[action])
-        self._calls[action_id] = (tc, action)
+        self._calls[call_id] = (tc, action)
 
     def _tool_result(self, ts: str, p: dict[str, Any]) -> None:
         entry = self._calls.get(str(p.get("toolCallId") or p.get("tool_call_id") or ""))
@@ -316,12 +359,16 @@ class _Trajectory:
         action["output"] = [_text_part(output)] if output else []
         action["errored"] = tc.is_error
         action["extensions"][EXT]["finished"] = True
+        kiro = (p.get("_meta") or {}).get("kiro") if isinstance(p.get("_meta"), dict) else None
+        shown = kiro.get("disclosedContext") if isinstance(kiro, dict) else None
+        if isinstance(shown, dict) and str(shown.get("uri") or "").startswith("file://") and not tc.is_error:
+            action["extensions"][EXT]["loaded_path"] = _normalize_steering_ref(shown["uri"])
         if ts:
             action["end_time"] = ts
         if tc.exit_code is None and (m := _EXIT_CODE.search(output[-200:])):
             tc.exit_code = int(m[1])
             action["errored"] = tc.is_error or tc.exit_code != 0
-        if tc.exit_code is not None and action.get("canonical", {}).get("type") == "shell_command":
+        if tc.exit_code is not None and abs(tc.exit_code) < 2**31 and action.get("canonical", {}).get("type") == "shell_command":
             action["canonical"]["shell_command"]["exit_code"] = tc.exit_code
         if tc.denied and "approval" not in action:
             self.deny(tc.tool_call_id, output or "Denied by user")
@@ -348,7 +395,7 @@ class _Trajectory:
 
     def _subagent(self, rec_type: str, ts: str, rec_id: str, p: dict[str, Any]) -> None:
         sub_id = str(p.get("subSessionId") or p.get("sub_session_id") or p.get("id") or "")
-        if not sub_id:
+        if not sub_id or sub_id == self.trajectory_id:
             self.unknown["subagent_without_id"] += 1
             return
         info = self.children.setdefault(sub_id, {"parent_step_id": max(1, len(self.steps))})
@@ -415,7 +462,7 @@ def _read(lines: Iterable[str], traj: _Trajectory) -> _Trajectory:
         if not line.strip():
             continue
         try:
-            raw = json.loads(line)
+            raw = _clean(json.loads(line))
         except ValueError:
             traj.malformed += 1
             continue
@@ -427,6 +474,7 @@ def _read(lines: Iterable[str], traj: _Trajectory) -> _Trajectory:
             continue
         seen.add(key)
         rec_type, ts, payload = _unwrap_record(raw)
+        ts = rfc3339(ts)
         if "executionId" not in payload and raw.get("executionId"):
             payload = {**payload, "executionId": raw["executionId"]}
         traj.add(rec_type, ts, str(raw.get("id") or ""), payload)
@@ -463,7 +511,9 @@ def convert_kiro_session(
     `repo` may hold remote_url, branch and commit. Both are optional; without them those facts are
     recorded as unknown.
     """
+    session_meta, guidance, repo = _clean(session_meta), _clean(guidance), _clean(repo)
     meta = KiroSessionMeta.from_dict(session_meta)
+    meta.created_at, meta.last_modified_at = rfc3339(meta.created_at), rfc3339(meta.last_modified_at)
     root_id = meta.session_id or "session"
     main = _read(lines, _Trajectory(root_id))
     subs = sub_executions or {}
@@ -477,11 +527,11 @@ def convert_kiro_session(
         agent["model"] = {"name": meta.model_id}
     if guidance is not None:
         agent["skills"] = [
-            {"name": s["name"], "description": s.get("description") or None, "version": s["content_hash"]}
-            for s in guidance.get("skills", [])
+            {"name": s["name"], "version": s["content_hash"]} | ({"description": s["description"]} if s.get("description") else {})
+            for s in guidance.get("skills", []) if s.get("name") and s.get("loads") != "never"
         ]
-        agent["mcp_servers"] = [{"name": m["name"]} for m in guidance.get("mcp_servers", [])]
-        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "file_match_pattern")
+        agent["mcp_servers"] = [{"name": m["name"]} for m in guidance.get("mcp_servers", []) if m.get("name")]
+        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "description", "patterns", "loads", "problem", "problem_detail")
         guidance_ext = [
             {k: g[k] for k in keep if k in g}
             for kind in ("steering", "skills", "repo_docs") for g in guidance.get(kind, [])

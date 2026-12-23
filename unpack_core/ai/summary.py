@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from ..checks.rework import CORRECTION
@@ -97,6 +98,8 @@ Reply with only this JSON object:
 - Failing tests alone are not "partly". They count only if the person asked to make those tests pass, or the agent's own change broke them.
 - Polite wording can still be a correction ("Hmm, it should be a percentage"). A new or next request is not a correction.
 - Don't state numbers that aren't in the text below. Don't call the work verified or tested unless a test run below passed.
+- The evidence is a selection. Don't say that the agent looked at nothing, or answered from general knowledge, unless the lines in square
+  brackets show it.
 - "missed": at most 2, usually empty.
 
 <facts>
@@ -112,14 +115,17 @@ Measured problems: {problems}
 def short_timeline(tl: Timeline) -> tuple[str, set[int]]:
     """Every request and final answer, with the actions between them as space allows."""
     must, rest = [], []
+    others: Counter[str] = Counter()
     finals = {id(f) for t in {e.turn for e in tl.events} if (f := tl.final_answer(t))}
     for n, e in enumerate(tl.events):
         if e.turn in tl.copied_turns:
             continue
         if e.kind == "user" or id(e) in finals:
             must.append((n, describe(e, 1200)))
-        elif e.changes or e.is_test or e.denied or e.failed or e.note in ("rollback", "compaction", "error_shown"):
+        elif e.changes or e.is_test or e.denied or e.failed or e.kind == "skill" or e.note in ("rollback", "compaction", "error_shown"):
             rest.append((n, describe(e, 250)))
+        elif e.kind in ("read", "search", "shell", "tool"):
+            others[{"read": "file reads", "search": "searches", "shell": "commands", "tool": "other tool calls"}[e.kind]] += 1
     budget = MAX_TIMELINE
     kept: list[tuple[int, str]] = []
     # The first request and the latest events matter most.
@@ -132,6 +138,10 @@ def short_timeline(tl: Timeline) -> tuple[str, set[int]]:
     text = "\n".join(line for _, line in kept)
     if left_out:
         text += f"\n[{left_out} more events were left out to save space]"
+    if others:
+        text += "\n[Not listed, all without error: " + ", ".join(f"{n} {what}" for what, n in others.items()) + "]"
+    if loaded := sorted(tl.loaded_guidance()):
+        text += "\n[Rules and skills the agent was given: " + as_data(", ".join(loaded), 1000) + "]"
     return text, {tl.events[n].step for n, _ in kept}
 
 

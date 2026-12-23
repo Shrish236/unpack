@@ -35,7 +35,8 @@ from unpack_core.workspace import Workspace, read_repo_facts
 
 MIN_REPORTS, MIN_RIGHT = 10, 0.9
 # What a check reports, where that is not simply the name of the check. Every kind of result is scored by itself.
-REPORTS = {"skill_followed": ("skill_loaded_late", "skill_partly_followed"), "human_correction": ("human_correction", "blocked_by_settings")}
+REPORTS = {"skill_followed": ("skill_loaded_late", "skill_partly_followed"), "guidance_setup": ("guidance_never_loads", "guidance_wrong_mode"),
+           "guidance_not_given": ("guidance_not_given", "guidance_pattern_too_narrow"), "human_correction": ("human_correction", "blocked_by_settings")}
 TYPES = {t: name for name in CHECKS for t in REPORTS.get(name, (name,))}
 
 

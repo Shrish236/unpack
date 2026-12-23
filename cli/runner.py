@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +19,14 @@ from unpack_core.ai.claims import false_claims
 from unpack_core.ai.review import review_finding, worth_reviewing
 from unpack_core.ai.summary import ai_summary, code_summary
 from unpack_core.checks import check_versions, run_checks
-from unpack_core.kiro_atif import CONVERTER_VERSION, convert_kiro_session
-from unpack_core.schema import FINDING_FORMAT, Finding, SessionSummary
+from unpack_core.kiro_atif import CONVERTER_VERSION, convert_kiro_session, rfc3339
+from unpack_core.schema import (
+    FINDING_FORMAT,
+    Finding,
+    SessionSummary,
+    problem_place,
+    validation_errors,
+)
 from unpack_core.secrets import SecretScanner
 from unpack_core.snapshot import capture_workspace_snapshot
 from unpack_core.strip import without_text
@@ -43,6 +49,7 @@ from .store import Store
 log = logging.getLogger("unpack.runner")
 IDLE_SECONDS = 15 * 60
 IMPORT_DAYS = 90
+AI_REST_SECONDS = 10 * 60
 KINDS = ("steering", "skills", "repo_docs")
 
 
@@ -67,7 +74,7 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
     if not rev:
         return None
     names = (_git("ls-tree", "-r", "--name-only", "-z", rev) or b"").decode(errors="replace").split("\0")
-    wanted = [n for n in names if n.startswith((".kiro/steering/", ".kiro/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")]
+    wanted = [n for n in names if n.startswith((".kiro/steering/", ".kiro/skills/", ".agents/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")]
     with tempfile.TemporaryDirectory() as tmp:
         if wanted:
             data = _git("archive", "--format=tar", rev, "--", *wanted[:300])
@@ -76,7 +83,7 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                 tar.extractall(tmp, filter="data")
         # Personal guidance files have no history, so they are left out rather than guessed.
-        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none")
+        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none/.kiro")
 
 
 def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
@@ -84,8 +91,15 @@ def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any
     out = {**now, "git": first.get("git") or now.get("git")}
     for kind in KINDS:
         old = {i["path"]: i for i in first.get(kind, [])}
-        out[kind] = [*old.values(), *(i for i in now.get(kind, []) if i["path"] not in old)]
+        fresh = {i["path"]: i for i in now.get(kind, [])}
+        # A version of Unpack before 0.2.2 did not note how a file loads.
+        kept = [fresh[p] if "loads" not in i and fresh.get(p, {}).get("content_hash") == i["content_hash"] else i for p, i in old.items()]
+        out[kind] = [*kept, *({**i, "came_later": True} for p, i in fresh.items() if p not in old)]
     return out
+
+
+class NotSendable(ValueError):
+    """The converted session breaks the format, so the server would refuse it."""
 
 
 class Runner:
@@ -102,8 +116,13 @@ class Runner:
             store.set_note("first_run", str(self.started))
         if store.note("version") != __version__:  # a new version may manage what the last one could not
             with store.tx() as db:
-                db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed'")
+                db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed' OR id IN (SELECT session_id FROM uploads WHERE dead = 1)")
             store.set_note("version", __version__)
+        reads = f"{CONVERTER_VERSION}.{PROMPT_VERSION}"
+        if store.note("converter") != reads:  # more is read from a session than before, so all are looked at once more
+            with store.tx() as db:
+                db.execute("UPDATE sessions SET size = -1 WHERE state IN ('open', 'finished')")
+            store.set_note("converter", reads)
 
     # settings: the user's own file wins over the server's
 
@@ -112,7 +131,9 @@ class Runner:
             return None
         limit = float(self.settings.get("daily_credits", DAILY_CREDITS))
         # Old sessions may use half of the day's credits, so that today's work is always reviewed.
-        return self.ask or KiroAI(self.store, limit=limit / 2 if imported else limit)
+        if self.ask or not imported:
+            return self.ask or KiroAI(self.store, limit=limit)
+        return KiroAI(self.store, limit=limit / 2, at_limit="old sessions may use half of today's credits, and have")
 
     def left_out(self, repo: str) -> str:
         """Why a repository is not looked at; empty if it is."""
@@ -171,13 +192,18 @@ class Runner:
         try:
             self.process(folder, size, mtime, imported)
         except Exception as exc:  # one broken session must not stop the others
-            log.warning("session %s could not be analysed: %s", folder.name, type(exc).__name__)
-            self.store.save_session(folder.name, dir=str(folder), size=size, mtime=mtime, state="failed", why=type(exc).__name__,
+            why = f"not valid: {exc}" if isinstance(exc, NotSendable) else type(exc).__name__
+            log.warning("session %s could not be analysed: %s", folder.name, why)
+            self.store.save_session(folder.name, dir=str(folder), size=size, mtime=mtime, state="failed", why=why,
                                     imported=int(imported))
 
     def _ai_backlog(self, end: float) -> int:
         """Finished sessions still waiting for AI, those with the most measured problems first."""
         done = 0
+        rest = f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)}"  # a new day or a new limit ends the rest
+        until, _, why = self.store.note("ai_rest").partition(" ")
+        if self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == rest and time.time() < float(until):
+            return 0
         for r in self.store.rows("SELECT dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR lower(repo) = ?) "
                                  "ORDER BY imported, priority DESC, mtime DESC LIMIT 20", self.focus, self.focus):
             if time.monotonic() > end:
@@ -189,6 +215,7 @@ class Runner:
             self._safely(folder, row["size"], row["mtime"], bool(row["imported"]))
             after = self.store.session(folder.name)
             if after is not None and after["ai"] == "waiting":
+                self.store.set_note("ai_rest", f"{time.time() + AI_REST_SECONDS} {rest}")
                 break  # no credits or no Kiro now; the rest would fare no better
             done += 1
         return done
@@ -257,7 +284,10 @@ class Runner:
 
         state, ai = ("finished" if idle else "open"), ""
         if idle:
+            answers = self.store.answers()
             findings, summary, ai = self._review(tl, ws, findings, summary, imported)
+            if ai == "waiting" and row is not None and (row["state"], row["ai"], row["size"]) == (state, ai, size) and self.store.answers() == answers:
+                return state  # still no AI, so there is nothing new to send
         priority = sum(f.severity == "problem" for f in findings) + (summary.credits or 0) / 100
 
         # Text from the AI passes the scanner too.
@@ -267,6 +297,8 @@ class Runner:
             strip_text(findings, summary)
             text = without_text(text)
             clean_guidance = None
+        if errors_found := validation_errors(text):
+            raise NotSendable(problem_place(errors_found[0]))
         revision = max(int(time.time() * 1000), (row["revision"] if row else 0) + 1)
         self.store.queue_upload(sid, self.server, {
             "format": FINDING_FORMAT, "agent": "kiro", "revision": revision, "repo": {
@@ -287,12 +319,12 @@ class Runner:
 
     def _guidance(self, row: Any, root: Path, imported: bool, meta: dict[str, Any]) -> dict[str, Any] | None:
         kept = json.loads(gzip.decompress(row["snapshot"])) if row is not None and row["snapshot"] else None
-        if imported and kept is not None:
+        if imported and kept is not None and all("loads" in i for kind in KINDS for i in kept.get(kind, [])):
             return kept
         git: dict[str, str | None] = {}
         began = None
         try:
-            began = datetime.fromisoformat(str(meta.get("createdAt"))).timestamp()
+            began = datetime.fromisoformat(rfc3339(meta.get("createdAt"))).timestamp()
             if kept is None:
                 git = {"commit": commit_at(root, began), "branch": None if imported else current_branch(root)}
         except (ValueError, OSError, subprocess.SubprocessError):
@@ -348,7 +380,9 @@ def _public_url(url: str | None) -> str | None:
 def _guidance_upload(snapshot: dict[str, Any] | None) -> list[dict[str, Any]] | None:
     if snapshot is None:
         return None
-    keep = ("path", "kind", "scope", "content_hash", "name", "description", "inclusion", "file_match_pattern", "text", "first_line")
+    keep = ("path", "kind", "scope", "content_hash", "name", "description", "inclusion", "file_match_pattern", "text", "first_line",
+            "header", "patterns", "loads", "problem", "problem_detail", "came_later")
     # README files are not guidance the agent was given, and may be large.
-    return [{k: i.get(k) for k in keep} for kind in ("steering", "skills") for i in snapshot.get(kind, [])]
+    cut = {"description": 4000, "name": 300, "inclusion": 100, "file_match_pattern": 1000, "problem_detail": 500}
+    return [{k: i[k][: cut[k]] if k in cut and isinstance(i.get(k), str) else i.get(k) for k in keep} for kind in ("steering", "skills") for i in snapshot.get(kind, [])]
 

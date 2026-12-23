@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.rules import split_rules
-from unpack_core.schema import Finding
+from unpack_core.schema import Finding, found_by
 
 from ..analysis import fix as fixes
 from ..analysis import llm, reanalyse
@@ -28,7 +28,6 @@ from ..models import Fix, Issue, Member, PullRequest, Repo, Session, SessionFind
 from ..services import github_app
 
 router = APIRouter()
-MIN_FOR_FIGURES = 5
 
 
 @router.get("/api/repos")
@@ -54,7 +53,7 @@ def _figures(rows: list[Session]) -> dict[str, Any]:
     rated = [s for s in rows if s.outcome != "unknown"]
     done = [s for s in rated if s.outcome in DONE]
     paid = [s for s in rated if s.credits is not None]
-    enough = len(rated) >= MIN_FOR_FIGURES and bool(done) and len(paid) == len(rated)
+    enough = len(rated) >= settings.ISSUE_MIN_SESSIONS and bool(done) and len(paid) == len(rated)
     return {
         "sessions": len(rows), "completed": len(done), "verified": sum(s.outcome == "verified" for s in done),
         "not_done": sum(s.outcome == "not_done" for s in rated), "outcome_unknown": len(rows) - len(rated),
@@ -81,6 +80,9 @@ async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depe
         .where(Session.repo_id == repo.id, Session.started_at > now() - timedelta(days=14), SessionFinding.marked_wrong.is_(False),
                SessionFinding.severity == "problem", SessionFinding.verdict.not_in(("justified", "not_enough_evidence")))
         .group_by(SessionFinding.group_key))).all())
+    source = {key: found_by(kind, conf) for key, kind, conf in (await db.execute(
+        select(SessionFinding.group_key, SessionFinding.type, SessionFinding.confidence).join(Session, Session.id == SessionFinding.session_id)
+        .where(Session.repo_id == repo.id).distinct().order_by(SessionFinding.confidence)))}  # "measured" comes last and wins
     has_fix = set((await db.execute(select(Fix.issue_id).join(Issue, Issue.id == Fix.issue_id).where(Issue.repo_id == repo.id, Fix.kind != "none"))).scalars())
     prs = {p.issue_id: p for p in (await db.execute(
         select(PullRequest).join(Issue, Issue.id == PullRequest.issue_id).where(Issue.repo_id == repo.id).order_by(PullRequest.id))).scalars()}
@@ -90,8 +92,8 @@ async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depe
         "id": repo.public_id, "name": f"{repo.owner}/{repo.name}", "team": {"id": team.public_id, "name": team.name, "personal": team.personal_user_id is not None},
         "role": access.role, "last_30_days": _figures([s for s in rows if s.started_at > now() - timedelta(days=30)]),
         "weeks": [{"week": w.isoformat(), **_figures(weeks[w])} for w in sorted(weeks)],
-        "enough": len(rows) >= settings.ISSUE_MIN_SESSIONS, "needed": settings.ISSUE_MIN_SESSIONS, "figures_need": MIN_FOR_FIGURES,
-        "issues": [{**_issue(i), "recent": recent.get(i.group_key, 0), "has_fix": i.id in has_fix,
+        "enough": len(rows) >= settings.ISSUE_MIN_SESSIONS, "needed": settings.ISSUE_MIN_SESSIONS, "figures_need": settings.ISSUE_MIN_SESSIONS,
+        "issues": [{**_issue(i), "recent": recent.get(i.group_key, 0), "found_by": source.get(i.group_key, "check"), "has_fix": i.id in has_fix,
                     "pull": _pull(prs[i.id]) if i.id in prs else None} for i in issues],
         "guidance": await _guidance_health(db, repo.id, rows), "tools": _tools(rows),
         "analysing": await reanalyse.running(db, repo.id), "ai": llm.who(),
@@ -174,7 +176,7 @@ async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = 
         mine = s.user_id == access.user.id
         # Short evidence for the team. Only the owner gets a link to the session, and nobody gets a name.
         seen.setdefault(s.id, {
-            "at": s.started_at, "title": found.title, "detail": found.detail[:500], "review": found.verdict_reason, "confidence": found.confidence,
+            "at": s.started_at, "title": found.title, "detail": found.detail[:500], "review": found.verdict_reason, "found_by": found_by(found.type, found.confidence),
             "session": s.public_id if mine else None, "yours": mine, "credits": found.cost.credits, "basis": found.cost.basis, "model": s.model,
         })
     fix = (await db.execute(select(Fix).where(Fix.issue_id == i.id).order_by(Fix.id.desc()).limit(1))).scalar_one_or_none()
@@ -184,7 +186,7 @@ async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = 
         **_issue(i), "repo": {"id": access.repo.public_id, "name": f"{access.repo.owner}/{access.repo.name}"}, "evidence": list(seen.values())[:50],
         "causes": sorted(({"cause": c, "sessions": len(v)} for c, v in causes.items()), key=lambda x: -x["sessions"]),
         "fix": _fix(fix, files) if fix else None, "ai": llm.who(), "github_app": (await github_app(db)).can_open_pulls,
-        "on_github": pulls.on_github(access.repo), "can_connect": settings.is_local,
+        "needed": settings.ISSUE_MIN_SESSIONS, "on_github": pulls.on_github(access.repo), "can_connect": settings.is_local,
         "pulls": [{**_pull(p), "effect": await effect(db, p) if p.state == "merged" else None} for p in pulls_],
     }
 
@@ -192,13 +194,15 @@ async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = 
 def _fix(fix: Fix, files: dict[str, Any]) -> dict[str, Any]:
     current = files.get(fix.path)
     out = {"id": fix.public_id, "kind": fix.kind, "path": fix.path, "why": fix.body["why"], "text": fix.body["text"],
-           "editable": fix.body["op"] != "always_load", "find": fix.body["find"], "diff": None,
+           "editable": fixes.editable(fix.body), "key": fix.body.get("key"), "by_ai": fix.kind not in ("make_it_load", "edit_header"), "find": fix.body["find"], "diff": None,
            "outdated": current is None or current["content_hash"] != fix.base_hash}
     if fix.kind == "none":
         out["outdated"] = False
     elif current is not None and not out["outdated"]:
         try:
             before = current["text"] if fix.body["op"] != "always_load" else f"---\ninclusion: {current.get('inclusion') or 'manual'}\n---\n"
+            if fix.body["op"] == "header":
+                before = fixes.raw_of(fix.path, current) or ""
             out["diff"] = fixes.diff(fix.path, before, fixes.apply(before, fix.body))
         except ValueError:
             out["outdated"] = True

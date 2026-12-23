@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.checks import RELEASED
 from unpack_core.checks.skills import skill_use
+from unpack_core.schema import found_by
 from unpack_core.timeline import build_timeline
 from unpack_core.workspace import Workspace
 
@@ -38,7 +39,8 @@ async def me(user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)
     devices = (await db.execute(select(func.count()).select_from(Device).where(Device.user_id == user.id, Device.revoked_at.is_(None)))).scalar_one()
     return {
         "login": user.login, "avatar_url": user.avatar_url, "devices": devices, "server": settings.UNPACK_BASE_URL.rstrip("/"),
-        "settings": {k: getattr(user, k) for k in ("ai_enabled", "daily_credits", "metadata_only", "excluded_repos")},
+        "settings": {k: getattr(user, k) for k in ("ai_enabled", "metadata_only", "excluded_repos")}
+        | {"daily_credits": settings.DAILY_CREDITS if user.daily_credits is None else user.daily_credits},
         "teams": [{"id": t.public_id, "name": t.name, "personal": t.personal_user_id is not None, "role": role} for t, role in teams],
     }
 
@@ -118,6 +120,7 @@ def finding_json(r: SessionFinding) -> dict[str, Any]:
         "id": r.public_id, "type": b["type"], "title": b["title"], "detail": b["detail"], "steps": b["steps"], "turn": b["turn"],
         "severity": b["severity"], "confidence": b["confidence"], "verdict": b["verdict"], "verdict_reason": b["verdict_reason"],
         "cause": b["cause"], "cost": b["cost"], "marked_wrong": r.marked_wrong, "experimental": b["check"] not in RELEASED,
+        "found_by": found_by(b["type"], b["confidence"]), "judged_by": "tier1" if b["confidence"] == "measured" and b["verdict"] != "not_reviewed" else None,
         "counts": r.severity == "problem" and r.verdict not in ("justified", "not_enough_evidence") and not r.marked_wrong,
     }
 
@@ -129,7 +132,7 @@ def _cut(text: str, limit: int = MAX_OUTPUT) -> str:
 def timeline_json(atif_text: str, guidance: list[dict[str, Any]] | None) -> dict[str, Any]:
     """What the session page shows of the full text: every event, how skills were used, and where the work began."""
     tl = build_timeline(atif_text)
-    skills = [{"name": s["name"], "state": s["state"], "step": s["loaded_at_step"], "missing": s.get("missing", [])[:10]}
+    skills = [{"name": s["name"], "state": s["state"], "step": s["loaded_at_step"], "missing": s.get("missing", [])[:10], "why": s["why"]}
               for s in skill_use(tl, Workspace(guidance=guidance or []))]
     head = json.loads(atif_text.split("\n", 2)[1]).get("trajectory") or {}
     vcs = ((head.get("environments") or [{}])[0] or {}).get("vcs") or {}

@@ -13,14 +13,18 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.checks import check_versions, run_checks
+from unpack_core.checks.loading import loaded_at
 from unpack_core.checks.skills import mcp_use
+from unpack_core.guidance import explain
 from unpack_core.kiro_transcript import sanitize_for_pg
 from unpack_core.schema import (
     FINDING_FORMAT,
     Finding,
     SessionSummary,
     UnsupportedFormat,
+    check_version,
     load_session,
+    problem_place,
     validation_errors,
 )
 from unpack_core.secrets import SecretScanner
@@ -55,6 +59,12 @@ class GuidanceIn(BaseModel):
     file_match_pattern: str | None = Field(default="", max_length=1000)
     text: str = Field(default="", max_length=40_000)
     first_line: int = 1
+    header: str | None = Field(default="", max_length=4000)
+    patterns: list[str] | None = Field(default=None, max_length=50)
+    loads: Literal["always", "on_match", "on_description", "on_request", "never"] | None = None  # None: sent by an older version
+    problem: str | None = Field(default="", max_length=40)
+    problem_detail: str | None = Field(default="", max_length=500)
+    came_later: bool | None = None
 
 
 class CommandsIn(BaseModel):
@@ -85,6 +95,10 @@ class Upload(BaseModel):
 
 def group_key(repo_id: int, f: Finding) -> str:
     """The same problem in different sessions gets the same key."""
+    rule = f.data.get("rule")
+    if isinstance(rule, dict) and rule.get("kind") not in (None, "", "other"):
+        # By what the rule forbids, not by its wording: a fix changes the wording, and must be judged by the same problem.
+        return keyed_hash(str(repo_id), f.type, f"{rule.get('path', '')}: {rule['kind']} {rule.get('value', '')}")
     return keyed_hash(str(repo_id), f.type, target_of(f))
 
 
@@ -120,18 +134,24 @@ def _parse(raw: bytes) -> Upload:
 def _figures(up: Upload) -> dict[str, Any]:
     """What is read from the session itself, and the check that results point at real events."""
     try:
-        load_session(up.session)
+        errors = validation_errors(up.session)
+        if not errors:
+            load_session(up.session)
+        else:
+            check_version(up.session)
     except UnsupportedFormat as exc:
         raise ApiError(422, "unsupported_format", str(exc)) from exc
     except Exception as exc:
         raise ApiError(422, "invalid_session", "the session is not valid ATIF") from exc
-    if validation_errors(up.session):
-        raise ApiError(422, "invalid_session", "the session breaks the ATIF rules")
+    if errors:
+        raise ApiError(422, "invalid_session", f"the session breaks the ATIF rules: {problem_place(errors[0])}")
     head: dict[str, Any] = {}
     steps: set[int] = set()
     main_id = None
     last = None
-    for line in up.session.splitlines():
+    for line in up.session.split("\n"):
+        if not line.strip():
+            continue
         r = json.loads(line)
         if r["type"] == "trajectory" and main_id is None:
             main_id, head = r["trajectory_id"], r["trajectory"]
@@ -165,7 +185,7 @@ def _figures(up: Upload) -> dict[str, Any]:
 def tools_used(atif_text: str) -> dict[str, dict[str, int]]:
     """Connected tools (MCP) the session had, and how their calls went."""
     out: dict[str, dict[str, int]] = {}
-    for line in atif_text.splitlines()[:2]:
+    for line in atif_text.split("\n")[:2]:
         r = json.loads(line)
         if r["type"] == "trajectory":
             out = {str(m.get("name"))[:200]: {"calls": 0, "failed": 0} for m in (r["trajectory"].get("agent") or {}).get("mcp_servers") or []}
@@ -179,12 +199,11 @@ def guidance_used(up: Upload) -> dict[str, Any] | None:
     if up.guidance is None:
         return None
     tl = build_timeline(up.session)
-    loaded = tl.loaded_guidance()
-    skills = {e.command or e.name for e in tl.events if e.kind == "skill"}
     out = {}
     for g in up.guidance:
-        used = g.path in loaded or (g.kind == "skill" and (g.name in loaded or g.name in skills))
-        out[g.path] = {"hash": g.content_hash, "loaded": used, "kind": g.kind, "scope": g.scope, "name": g.name}
+        used = loaded_at(tl, g.model_dump()) is not None
+        out[g.path] = {"hash": g.content_hash, "loaded": used, "kind": g.kind, "scope": g.scope, "name": g.name,
+                       "loads": g.loads, "why": explain(g.model_dump())}
     return out
 
 
@@ -274,9 +293,10 @@ async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, 
     await save_findings(db, row, up.findings)
     for g in up.guidance or []:
         if g.scope == "workspace" and up.capture_mode == "full":  # personal files stay with their owner
-            await db.execute(pg_insert(GuidanceFile).values(
-                repo_id=repo.id, path=g.path, content_hash=g.content_hash, body=g.model_dump(),
-            ).on_conflict_do_nothing())
+            add = pg_insert(GuidanceFile).values(repo_id=repo.id, path=g.path, content_hash=g.content_hash, body=g.model_dump())
+            # The same file may have been sent before by a version of Unpack that did not say how it loads.
+            await db.execute(add.on_conflict_do_nothing() if g.loads is None else add.on_conflict_do_update(
+                constraint="uq_guidance_version", set_={"body": add.excluded.body}))
     await queue_grouping(db, repo.id)
     if old_repo is not None and old_repo != repo.id:
         await queue_grouping(db, old_repo)

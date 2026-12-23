@@ -87,7 +87,7 @@ class User(Base):
     login = Column(Text, nullable=False)
     avatar_url = Column(Text, nullable=True)
     ai_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
-    daily_credits = Column(Float, nullable=False, default=1.0, server_default="1")
+    daily_credits = Column(Float)  # NULL: the server's DAILY_CREDITS
     metadata_only = Column(Boolean, nullable=False, default=False, server_default="false")
     excluded_repos = Column(JSONB, nullable=False, default=list, server_default="[]")
     created_at = _now()

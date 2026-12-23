@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from cli import api, auth, main, paths, service, updater, uploader
-from cli.kiro.ai import KiroAI
+from cli.kiro.ai import KiroAI, daily_limit
 from cli.runner import Runner
 from cli.store import Store
 from tests.kiro_log import STEERING, Log
@@ -446,6 +447,73 @@ def test_ai_failure_leaves_the_checks_and_waits(home, repo, server) -> None:
     assert store.session("sess_1")["ai"] == "off"
 
 
+def test_waiting_session_is_not_sent_again_and_again(home, repo, server) -> None:
+    _fake_kiro(home, "echo broken; exit 1")
+    store = Store()
+    store.set_note("first_run", "1")
+    write(home, repo, session(), age=1000)
+    for _ in range(4):
+        Runner(store, server=server.url, settings={}).tick()
+        uploader.send_waiting(store, server.url)
+    assert len(server.puts()) == 1
+    asked = (home / "asked").read_text().count("x")
+    Runner(store, server=server.url, settings={}).tick()
+    assert (home / "asked").read_text().count("x") == asked  # rests before it asks Kiro again
+    Runner(store, server=server.url, settings={"daily_credits": 5}).tick()
+    assert (home / "asked").read_text().count("x") > asked  # a new limit counts at once
+
+
+def test_new_version_sends_refused_sessions_again(home, repo, server) -> None:
+    store = Store()
+    write(home, repo, session(), age=1000)
+    server.answers["/api/v1/sessions"] = [(422, {"error": {"code": "invalid_session", "message": "at trajectory.x"}}), (200, {})]
+    Runner(store, server=server.url, settings=OFF).tick()
+    uploader.send_waiting(store, server.url)
+    assert "trajectory.x" in store.rows("SELECT error FROM uploads WHERE dead = 1")[0]["error"]
+    assert Runner(store, server=server.url, settings=OFF).tick() == 0
+    store.set_note("version", "0.0.1")
+    assert Runner(store, server=server.url, settings=OFF).tick() == 1
+    assert uploader.send_waiting(store, server.url) == (1, "")
+
+
+def test_daily_limit_of_this_machine_wins(home) -> None:
+    store = Store()
+    assert daily_limit(store) == 100
+    store.set_note("settings", json.dumps({"daily_credits": 40}))
+    assert daily_limit(store) == 40
+    paths.save_config(daily_credits=200)
+    assert daily_limit(store) == 200
+
+
+def test_new_converter_looks_at_finished_sessions_again(home, repo, server) -> None:
+    store = Store()
+    write(home, repo, session(), age=1000)
+    first = Runner(store, server=server.url, settings=OFF)
+    first.started = time.time() - 5000  # it was running before the session, so the session is not an imported one
+    first.tick()
+    old = json.loads(gzip.decompress(store.session("sess_1")["snapshot"]))
+    for item in old["steering"]:
+        del item["loads"]  # as an older version kept it
+    with store.tx() as db:
+        db.execute("UPDATE sessions SET snapshot = ?", (gzip.compress(json.dumps(old).encode()),))
+    store.set_note("converter", "2")
+    assert Runner(store, server=server.url, settings=OFF).tick() == 1
+    uploader.send_waiting(store, server.url)
+    assert server.puts()[-1][3]["guidance"][0]["loads"] == "always"
+    assert Runner(store, server=server.url, settings=OFF).tick() == 0
+
+
+def test_session_the_server_would_refuse_is_named_not_sent(home, repo, server, monkeypatch, capsys) -> None:
+    from cli import main, runner
+    monkeypatch.setattr(runner, "validation_errors", lambda text: ["schema-violation Bad 'x' at 'step.actions[0].name'"])
+    store = Store()
+    write(home, repo, session(), age=1000)
+    Runner(store, server=server.url, settings=OFF).tick()
+    assert store.session("sess_1")["state"] == "failed" and not store.rows("SELECT 1 FROM uploads")
+    main.main(["status"])
+    assert "1 sessions: not valid: schema-violation at step.actions[0].name" in capsys.readouterr().out
+
+
 # updates
 
 
@@ -545,6 +613,41 @@ def test_status_and_uninstall(home, repo, server, capsys, monkeypatch) -> None:
     assert main.main(["uninstall", "--yes"]) == 0
     assert not paths.config_path().exists()
     assert server.seen[-1][1] == "/api/v1/device/logout"
+
+
+def test_uninstall_takes_the_local_server_along(home, server, monkeypatch, capsys) -> None:
+    from cli import local_server
+
+    asked: list[tuple[str, ...]] = []
+
+    def docker(*args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+        asked.append(args)
+        return subprocess.CompletedProcess(args, int(args[:2] == ("volume", "inspect") or down), "", "")
+
+    down = False
+    monkeypatch.setenv("UNPACK_HOME", str(home / "share" / "unpack"))
+    monkeypatch.setattr(local_server, "_docker", docker)
+    monkeypatch.setattr(service, "remove", lambda *_: True)
+    local_server.configure(8000)
+    env = local_server.home() / ".env"
+    before = local_server.settings()
+    assert env.stat().st_mode & 0o777 == 0o600 and len(before["SESSION_SECRET"]) == 64
+    local_server.configure(8010)  # an update keeps the keys, or the stored sessions could not be read any more
+    assert local_server.settings() == before | {"UNPACK_BASE_URL": "http://localhost:8010"}
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert main.main(["uninstall"]) == 1 and "its database" in capsys.readouterr().out and env.exists()  # nobody was there to agree
+    down = True
+    assert main.main(["uninstall", "--yes"]) == 1 and env.exists()  # without Docker the database would stay behind
+    down = False
+    assert main.main(["uninstall", "--yes", "--keep-data"]) == 0
+    assert env.exists() and ("volume", "rm", "-f", local_server.DB) not in asked
+    assert main.main(["uninstall", "--yes"]) == 0
+    assert not local_server.home().exists() and ("volume", "rm", "-f", local_server.DB) in asked
+
+
+def test_only_a_server_on_this_computer_is_approved_without_a_browser() -> None:
+    with pytest.raises(ValueError):
+        api.approve_here("https://unpack.example.com", "ABCD")
 
 
 def _other(home: Path) -> Path:

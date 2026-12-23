@@ -1,21 +1,21 @@
 import { useState } from "react";
 import { api, ApiError, type Effect, type Fix, type IssueDetail, type Pull, type Side } from "../api";
 import { Copy, Gate, Head, Link, num, Panel, pct, plural, Problem, useApi, useChange, when } from "../ui";
-import { cause, cost, plain } from "./Session";
+import { cause, cost, FoundByChip, plain } from "./Session";
 
 const RESULT: Record<Effect["result"], [string, string]> = {
-  improved: ["It helped", "ok"], got_worse: ["It got worse", "bad"], no_clear_change: ["No clear change", ""], not_enough_data: ["Not enough data yet", ""],
+  fixed: ["Fixed", "ok"], improved: ["It helped", "ok"], got_worse: ["It got worse", "bad"], still_happens: ["Still happens", "warn"], not_enough_data: ["Not enough data yet", ""],
 };
 const MEASURES: [keyof Side, string][] = [
   ["credits_per_completed", "Credits per completed task"], ["turns", "Turns per session"], ["corrections", "Corrections per session"], ["failed_calls", "Failed calls per session"],
 ];
 
-function EffectView({ e }: { e: Effect }) {
+function EffectView({ e, needed }: { e: Effect; needed: number }) {
   const share = (s: Side) => (s.sessions ? `${s.with_problem} of ${s.sessions} (${pct(s.with_problem, s.sessions)})` : "no sessions");
   return (
     <div>
       <p className="row"><span className={`chip ${RESULT[e.result][1]}`}>{RESULT[e.result][0]}</span>
-        {e.result === "not_enough_data" && <span className="quiet">This needs 10 comparable sessions on each side.</span>}</p>
+        {e.result === "not_enough_data" && <span className="quiet">This needs {needed} sessions with the changed file, and {needed} before it.</span>}</p>
       <div className="scroll"><table className="table">
         <thead><tr><th></th><th>Before</th><th>After</th></tr></thead>
         <tbody>
@@ -46,6 +46,7 @@ function FixView({ d, fix }: { d: IssueDetail; fix: Fix }) {
   if (fix.kind === "none") return <><p>{fix.why || "A change to the rules would not help here."}</p>{d.ai && <button className="btn sm" disabled={again.isPending} onClick={() => again.mutate()}>Ask again</button>}</>;
   return (
     <>
+      <p className="row"><span className={`chip ${fix.by_ai ? "agent" : ""}`}>{fix.by_ai ? "AI fix · Tier 3" : "Fixed rule, no AI"}</span></p>
       <p>{fix.why}</p>
       {fix.outdated ? <p className="error">The file has changed since this was written.</p> : fix.diff && <Diff text={fix.diff} />}
       {!fix.outdated && fix.editable && !open && (text === null ? <button className="link" onClick={() => setText(fix.text)}>Change the wording</button> :
@@ -54,9 +55,9 @@ function FixView({ d, fix }: { d: IssueDetail; fix: Fix }) {
         {!fix.outdated && !open && !d.github_app && d.on_github && d.can_connect && <a className="btn primary" href={`/setup?next=${encodeURIComponent(`/issues/${d.id}`)}`}>Connect GitHub to open a pull request</a>}
         {!fix.outdated && !open && d.github_app && d.on_github && <button className="btn primary" disabled={pull.isPending || text?.trim() === ""} onClick={() => pull.mutate()}>{pull.isPending ? "Opening…" : "Open a pull request"}</button>}
         {(fix.outdated || err?.code === "file_changed") && d.ai && <button className="btn" disabled={again.isPending} onClick={() => again.mutate()}>Get a new suggestion</button>}
-        <span className="quiet">AI wrote this. {!d.on_github ? "This repository is not on GitHub, so copy the text into the file." : d.github_app ? "You review and merge it on GitHub; Unpack never merges." : d.can_connect ? "Or copy the text into the file yourself." : "This server can't open pull requests, so copy the text into the file."}</span>
+        <span className="quiet">{!d.on_github ? "This repository is not on GitHub, so copy the text into the file." : d.github_app ? "You review and merge it on GitHub; Unpack never merges." : d.can_connect ? "Or copy the text into the file yourself." : "This server can't open pull requests, so copy the text into the file."}</span>
       </div>
-      {!(d.github_app && d.on_github) && !fix.outdated && <Copy text={text ?? fix.text} />}
+      {!(d.github_app && d.on_github) && !fix.outdated && <Copy text={fix.key ? `${fix.key}: ${fix.key === "fileMatchPattern" ? fix.text : JSON.stringify(text ?? fix.text)}` : text ?? fix.text} />}
       <Problem error={pull.error ?? again.error} />
       {err?.details?.link && <p><a className="btn sm primary" href={err.details.link}>{err.details.label}</a></p>}
       {again.isSuccess && fix.outdated && <p className="quiet" role="status">Asked. This takes about a minute.</p>}
@@ -86,7 +87,7 @@ export function Issue({ id }: { id: string }) {
             <Problem error={status.error} />
             {d.pulls.map((p) => (
               <Panel key={p.id} title={p.state === "merged" ? "Did the fix help?" : "Pull request"} aside={<a className="btn sm" href={p.url} rel="noreferrer">{p.state === "open" ? "Review" : "See"} on GitHub</a>}>
-                {p.effect ? <EffectView e={p.effect} /> : <p className="quiet">{p.state === "open" ? "Waiting for you to review and merge it." : p.state === "closed" ? "Closed without merging." : "Being opened."}</p>}
+                {p.effect ? <EffectView needed={d.needed} e={p.effect} /> : <p className="quiet">{p.state === "open" ? "Waiting for you to review and merge it." : p.state === "closed" ? "Closed without merging." : "Being opened."}</p>}
               </Panel>
             ))}
             <Panel title="Suggested fix">
@@ -103,9 +104,9 @@ export function Issue({ id }: { id: string }) {
               <ul className="list">
                 {d.evidence.slice(0, all ? undefined : 3).map((e, i) => (
                   <li key={i} className="finding">
-                    <div className="row"><b>{e.title}</b><span className="chip">{e.confidence === "measured" ? "Measured" : "AI review"}</span></div>
+                    <div className="row"><b>{e.title}</b><FoundByChip by={e.found_by} /></div>
                     {e.detail && <p>{plain(e.detail)}</p>}
-                    {e.review && e.review !== e.detail && <p className="quiet">AI review: {plain(e.review)}</p>}
+                    {e.review && e.review !== e.detail && <p className="quiet">Tier 1 review: {plain(e.review)}</p>}
                     <div className="row small quiet">{when(e.at)} · {e.model || "unknown model"}{cost(e) && ` · ${cost(e)}`} {e.session ? <Link href={`/sessions/${e.session}`}>Open your session</Link> : "· a team member's session"}</div>
                   </li>
                 ))}

@@ -17,8 +17,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import __version__, api, auth, paths, service, updater, uploader
-from .kiro.ai import DAILY_CREDITS, kiro_binary
+from . import __version__, api, auth, local_server, paths, service, updater, uploader
+from .kiro.ai import daily_limit, kiro_binary
 from .kiro.sessions import resolve_repo_for_workspace
 from .power import on_battery
 from .runner import Runner
@@ -30,7 +30,7 @@ SETTINGS_SECONDS = 1800.0
 
 
 def merged_settings(store: Store, server: str) -> dict[str, Any]:
-    """What the server says, narrowed by this machine's own choices. Falls back to the last known answer."""
+    """What the server says, with this machine's own choices. Falls back to the last known answer."""
     import json
 
     try:
@@ -40,10 +40,9 @@ def merged_settings(store: Store, server: str) -> dict[str, Any]:
         pass
     known = json.loads(store.note("settings", "{}"))
     own = paths.load_config()
-    limits = [float(x) for x in (known.get("daily_credits"), own.get("daily_credits")) if x is not None]
     return known | {
         "ai": known.get("ai", True) and own.get("ai", True),
-        "daily_credits": min(limits) if limits else DAILY_CREDITS,
+        "daily_credits": daily_limit(store),
         "excluded_repos": [*known.get("excluded_repos", []), *own.get("excluded_repos", [])],
         "only_repos": own.get("only_repos", []),
         "auto_update": known.get("auto_update", True) and own.get("auto_update", True),
@@ -153,7 +152,7 @@ def cmd_login(args: argparse.Namespace) -> int:
     server = (args.server or paths.server_url()).rstrip("/")
     api.check_url(server)
     try:
-        where = auth.login(server, args.invite, open_browser=not args.no_browser)
+        where = auth.login(server, args.invite, open_browser=not args.no_browser, here=getattr(args, "this_computer", False))
     except (auth.SignedOut, api.ApiError, api.Unreachable) as exc:
         print(f"Sign-in failed: {exc}", file=sys.stderr)
         return 1
@@ -174,14 +173,21 @@ def cmd_logout(args: argparse.Namespace) -> int:
     return 0
 
 
+def _signed_in(server: str) -> bool:
+    try:
+        return server.rstrip("/") == paths.server_url() and bool(auth.authed(server.rstrip("/"), "GET", "/api/v1/cli/config"))
+    except (auth.SignedOut, api.ApiError, api.Unreachable):
+        return False
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     """Used by the install script: sign in, then start the background service."""
     if args.only:  # before anything is looked at
         _choose(args.only)
     if kiro_binary() is None and not (Path.home() / ".kiro").is_dir():
         print("Note: Kiro was not found on this machine. Unpack will wait for its first session.")
-    code = cmd_login(args)
-    if code:
+    # An update keeps the sign-in.
+    if (args.invite or not _signed_in(args.server or paths.server_url())) and (code := cmd_login(args)):
         return code
     ok, note = service.install()
     print("Unpack is running in the background. Nothing else to do." if ok else note)
@@ -202,7 +208,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     own = paths.load_config()
     last = store.note("last_sent")
     print(f"Unpack {__version__}")
-    print(f"  Server       {server}")
+    on_this = local_server.exists() and local_server.url() == server
+    print(f"  Server       {server}" + ("" if not on_this else ", on this computer" if local_server.running() else ", not running: run `unpack server start`"))
     print(f"  Signed in    {'yes' if signed_in else 'no: run `unpack login`'}")
     print(f"  Background   {'running' if service.running() or _locked() else 'not running: run `unpack start`'}")
     print(f"  Sessions     {states.get('finished', 0)} finished, {states.get('open', 0)} in progress, {states.get('skipped', 0)} skipped, "
@@ -211,7 +218,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"  Only         {', '.join(only)}")
     print(f"  To send      {waiting}" + (f" (last sent {_ago(float(last))})" if last else ""))
     if own.get("ai", True):
-        limit = float(own.get("daily_credits", DAILY_CREDITS))
+        limit = daily_limit(store)
         print(f"  AI review    on, {store.spent_today():.2f} of {limit:g} Kiro credits used today")
         backlog = store.rows("SELECT count(*) AS n FROM sessions WHERE ai = 'waiting' AND state = 'finished'")[0]["n"]
         if backlog:
@@ -220,8 +227,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("  AI review    off")
     if on_battery():
         print("  On battery   old sessions are imported once the machine has power")
+    for r in store.rows("SELECT why, count(*) AS n FROM sessions WHERE state = 'failed' GROUP BY why ORDER BY n DESC LIMIT 5"):
+        print(f"  Failed       {r['n']} sessions: {r['why'][:150]}")
     for d in dead[:5]:
-        print(f"  Not accepted {d['session_id'][:20]}: {d['error'][:100]}")
+        print(f"  Not accepted {d['session_id'][:20]}: {d['error'][:200]}")
     return 0
 
 
@@ -249,17 +258,32 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
+    local = local_server.exists()
+    if local and not local_server.docker_ready():
+        print("Start Docker first: the database is in it. Nothing was removed.", file=sys.stderr)
+        return 1
     unsent = Store().rows("SELECT count(*) AS n FROM uploads WHERE dead = 0")[0]["n"]
-    if unsent and not args.keep_data and not args.yes:
-        print(f"{unsent} sessions were analysed but not sent yet. Their results would be lost.")
+    if not args.yes:
+        what = ["the background program, its settings and the sign-in"]
+        if not args.keep_data:
+            what.append("the results kept on this computer")
+        if local:
+            what.append("the server and the website on this computer")
+            what.append("its database stays, for a later installation" if args.keep_data else "its database, with all sessions, results and fixes")
+        print("This removes:\n" + "\n".join(f"  - {w}" for w in what))
+        if unsent and not local and not args.keep_data:
+            print(f"{unsent} sessions were analysed but not sent yet. Their results would be lost; `unpack sync` sends them.")
+        print("Kiro's own sessions and your repositories are not touched.")
         if not sys.stdin.isatty():
-            print("Run `unpack sync` to send them, or `unpack uninstall --yes` to remove them.", file=sys.stderr)
+            print("Nothing was removed. Add --yes to go on without a question.", file=sys.stderr)
             return 1
-        if input("Remove Unpack anyway? [y/N] ").strip().lower() not in ("y", "yes"):
-            print("Nothing was removed. Run `unpack sync` to send them.")
+        if input("Go on? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing was removed.")
             return 1
     service.remove()
     auth.logout(paths.server_url())
+    if local:
+        local_server.remove(keep_data=args.keep_data)
     if not args.keep_data:
         for folder in (paths.state_dir(), paths.config_path().parent):
             if folder.name == "unpack":
@@ -268,8 +292,14 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     if link.is_symlink() and str(updater.home()) in os.readlink(link):
         link.unlink()
     if updater.link_path().exists():
-        shutil.rmtree(updater.home(), ignore_errors=True)
-    print("Unpack was removed from this machine. What was already sent can be deleted on the website under Settings.")
+        if local and args.keep_data:
+            for part in ("current", "versions", "bin"):
+                p = updater.home() / part
+                p.unlink() if p.is_symlink() else shutil.rmtree(p, ignore_errors=True)
+        else:
+            shutil.rmtree(updater.home(), ignore_errors=True)
+    print("Unpack is removed from this computer." + (" You can delete the folder you cloned too." if local else
+          " What was already sent can be deleted on the website, under Settings."))
     return 0
 
 
@@ -343,6 +373,35 @@ def cmd_ignore(args: argparse.Namespace) -> int:
     return 0
 
 
+HOW = {"always": "loads every time", "on_match": "loads for files matching {}", "on_description": "loads when the request fits its description",
+       "on_request": "loads only when you name it", "never": "NEVER loads"}
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Reads only the files; no session, server or AI is needed."""
+    from unpack_core.guidance import explain
+    from unpack_core.snapshot import capture_workspace_snapshot
+
+    from .git_info import GitError, get_repo_root
+
+    folder = Path(args.folder).expanduser().resolve()
+    try:
+        root = get_repo_root(folder)
+    except GitError:
+        root = folder
+    snap = capture_workspace_snapshot(root)
+    items = [*snap["steering"], *snap["skills"]]
+    bad = 0
+    for i in sorted(items, key=lambda i: (i["scope"] == "global", i["path"])):
+        why = explain(i)
+        bad += bool(why)
+        print(f"{'✗' if why else '✓'} {i['path']}\n    {HOW[i['loads']].format(', '.join(i['patterns']))}{': ' + why if why else ''}")
+        if i["loads"] == "on_description":
+            print(f"    “{i['description'][:160]}”")
+    print(f"{len(items)} steering and skill files, {bad} with a problem." if items else f"No steering or skill files were found for {root}.")
+    return 1 if bad else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="unpack", description="Finds what goes wrong in your AI coding sessions.")
     p.add_argument("--version", action="version", version=f"unpack {__version__}")
@@ -354,11 +413,14 @@ def build_parser() -> argparse.ArgumentParser:
         return s
 
     _add("status", cmd_status, "Show what Unpack is doing")
+    _add("check", cmd_check, "Show how each steering and skill file loads, and which can't").add_argument(
+        "folder", nargs="?", default=".", help="a folder in the repository; the default is this one")
     for name, fn, text in (("login", cmd_login, "Sign in"), ("setup", cmd_setup, "Sign in and start the background service")):
         s = _add(name, fn, text)
         s.add_argument("--server", help="address of the Unpack server")
         s.add_argument("--invite", help="invite code of a team")
         s.add_argument("--no-browser", action="store_true", help="only print the link")
+    s.add_argument("--this-computer", action="store_true", help=argparse.SUPPRESS)  # the local installer has just set the server up
     s.add_argument("--only", action="append", type=_repo_name, metavar="OWNER/NAME", help="watch only this repository; can be given several times")
     _add("logout", cmd_logout, "Sign out on this machine")
     _add("start", cmd_start, "Start the background service")
@@ -374,7 +436,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--finish", action="store_true", help="treat open sessions as finished")
     s.add_argument("--repo", type=_repo_name, metavar="OWNER/NAME", help="only this repository")
     _add("run", cmd_run, "The background loop; normally started by the service")
-    s = _add("uninstall", cmd_uninstall, "Remove Unpack from this machine")
+    _add("server", lambda a: local_server.command(a.what), "The Unpack server on this computer, if there is one").add_argument(
+        "what", nargs="?", default="status", choices=("status", "start", "stop", "restart"))
+    s = _add("uninstall", cmd_uninstall, "Remove Unpack from this computer, with everything it stored")
     s.add_argument("--keep-data", action="store_true", help="keep local results and settings")
     s.add_argument("--yes", action="store_true", help="don't ask, even if some results were not sent")
     return p

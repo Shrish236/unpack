@@ -147,20 +147,26 @@ def authed(server: str, method: str, path: str, body: Any = None, **kwargs: Any)
     return api.call(server, method, path, body, token=access_token(server, rejected=token), **kwargs)
 
 
-def login(server: str, invite: str | None = None, *, say: Callable[[str], None] = print, open_browser: bool = True,
+def login(server: str, invite: str | None = None, *, say: Callable[[str], None] = print, open_browser: bool = True, here: bool = False,
           sleep: Callable[[float], None] = time.sleep) -> str:
-    """Sign in by approving a short code in the browser. Returns where the sign-in was stored."""
+    """Sign in by approving a short code in the browser. Returns where the sign-in was stored.
+
+    `here`: the server runs on this computer, where everyone who can open its page is signed in anyway, so nobody is asked."""
     start = api.call(server, "POST", "/api/v1/device/code", {
         "device_name": socket.gethostname()[:80], "os": f"{platform.system()} {platform.release()}"[:80], "invite": invite,
     })
     link = start["verification_uri_complete"]
-    say(f"\nOpen this page to sign in and approve this machine:\n\n  {link}\n\nCheck that the page shows this code: {start['user_code']}\n")
+    if here:
+        api.approve_here(server, start["user_code"])
+        open_browser = False
+    else:
+        say(f"\nOpen this page to sign in and approve this machine:\n\n  {link}\n\nCheck that the page shows this code: {start['user_code']}\n")
     if open_browser:
         try:
             webbrowser.open(link)
         except Exception:
             log.debug("no browser could be opened")
-    wait = float(start["interval"])
+    wait = 0.0 if here else float(start["interval"])
     deadline = time.monotonic() + float(start["expires_in"])
     while time.monotonic() < deadline:
         sleep(wait)
@@ -170,6 +176,8 @@ def login(server: str, invite: str | None = None, *, say: Callable[[str], None] 
         except api.Unreachable:
             continue
         except api.ApiError as exc:
+            if here and exc.code == "authorization_pending":
+                raise SignedOut("The server on this computer did not accept the sign-in.") from exc
             if exc.code == "slow_down":
                 wait += 5
             elif exc.code == "access_denied":

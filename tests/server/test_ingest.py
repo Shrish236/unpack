@@ -63,6 +63,9 @@ async def test_bad_uploads_are_refused(ana, monkeypatch) -> None:
     assert await _code(good | {"session": good["session"].replace("ATIF-v2.0", "ATIF-v9")}) == (422, "unsupported_format")
     broken = good["session"].replace('"step_id": 2,', '"step_id": 1,', 1)
     assert await _code(good | {"session": broken}) == (422, "invalid_session")
+    timeless = good["session"].replace("2026-12-01T10:00:01.000Z", "private words", 9)
+    res = await send(laptop, good | {"session": timeless})
+    assert "start_time" in res.text and "private" not in res.text
     finding = good["findings"][0] | {"steps": [999]}
     assert await _code(good | {"findings": [finding]}) == (422, "unknown_event")
     assert await _code(good | {"findings": good["findings"] * 2}) == (422, "duplicate_result")

@@ -40,7 +40,7 @@ def without_text(atif_text: str) -> str:
     """The same session with only its shape: steps, times, tool names, success and credits. Built from a list of
     what may stay, so a new field in the format is left out until someone adds it here."""
     out: list[dict[str, Any]] = []
-    for line in atif_text.splitlines():
+    for line in atif_text.rstrip("\n").split("\n"):  # not splitlines(): text may hold other line separators
         r = json.loads(line)
         if r["type"] == "trajectory":
             t = r["trajectory"]
