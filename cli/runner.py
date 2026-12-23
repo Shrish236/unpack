@@ -118,10 +118,11 @@ class Runner:
             with store.tx() as db:
                 db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed' OR id IN (SELECT session_id FROM uploads WHERE dead = 1)")
             store.set_note("version", __version__)
-        if store.note("converter") != str(CONVERTER_VERSION):  # more is read from a session than before, so all are looked at once more
+        reads = f"{CONVERTER_VERSION}.{PROMPT_VERSION}"
+        if store.note("converter") != reads:  # more is read from a session than before, so all are looked at once more
             with store.tx() as db:
                 db.execute("UPDATE sessions SET size = -1 WHERE state IN ('open', 'finished')")
-            store.set_note("converter", str(CONVERTER_VERSION))
+            store.set_note("converter", reads)
 
     # settings: the user's own file wins over the server's
 
@@ -130,7 +131,9 @@ class Runner:
             return None
         limit = float(self.settings.get("daily_credits", DAILY_CREDITS))
         # Old sessions may use half of the day's credits, so that today's work is always reviewed.
-        return self.ask or KiroAI(self.store, limit=limit / 2 if imported else limit)
+        if self.ask or not imported:
+            return self.ask or KiroAI(self.store, limit=limit)
+        return KiroAI(self.store, limit=limit / 2, at_limit="old sessions may use half of today's credits, and have")
 
     def left_out(self, repo: str) -> str:
         """Why a repository is not looked at; empty if it is."""

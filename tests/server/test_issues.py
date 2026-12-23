@@ -167,6 +167,12 @@ async def test_a_replaced_list_line_stays_a_list_line(ana, ben, ai) -> None:
     assert "+- Run tests with `make test`, never" in (await ana.web.get(f"/api/issues/{iid}")).json()["fix"]["diff"]
 
 
+async def test_wording_that_code_cannot_check_is_asked_for_again_once(ana, ben, ai) -> None:
+    await _issue(ana, ben)
+    ai.reply = GOOD | {"text": "Tests go through `make test`, whatever the size of the change."}
+    assert await fixes.suggest_fix(1) == "created" and len(ai.prompts) == 2 and "can no longer check the rule" in ai.prompts[1]
+
+
 async def test_a_newer_session_without_guidance_does_not_hide_the_rules(ana, ben, ai) -> None:
     await _issue(ana, ben)
     team = (await ana.web.get("/api/repos")).json()[0]["team"]["id"]
@@ -324,7 +330,7 @@ async def test_merge_is_followed_and_compared(ana, ben, ai, github, anon) -> Non
     good = "sha256=" + hmac.new(b"hook", event, hashlib.sha256).hexdigest()
     assert (await anon.post("/api/v1/github/webhook", content=event, headers=head | {"X-Hub-Signature-256": good})).status_code == 204
     issue = (await ana.web.get(f"/api/issues/{iid}")).json()
-    assert issue["status"] == "fixed" and issue["pulls"][0]["effect"]["result"] == "not_enough_data"
+    assert issue["status"] == "fixed" and issue["pulls"][0]["effect"]["result"] == "not_enough_data" and issue["needed"] == 3
 
     laptop = await ana.laptop((await ana.web.get("/api/repos")).json()[0]["team"]["id"])
     for i in range(20, 27):  # still the old file: these stay on the "before" side, whatever their date
@@ -333,7 +339,7 @@ async def test_merge_is_followed_and_compared(ana, ben, ai, github, anon) -> Non
         await send(laptop, upload(clean(), sid=f"sess_{i}", snapshot=_snapshot(merged)), f"sess_{i}")
     await send(laptop, upload(clean(), sid="sess_60", snapshot=None), "sess_60")
     effect = (await ana.web.get(f"/api/issues/{iid}")).json()["pulls"][0]["effect"]
-    assert effect["result"] == "improved" and effect["before"]["sessions"] == 10 and effect["after"]["sessions"] == 12
+    assert effect["result"] == "fixed" and effect["before"]["sessions"] == 10 and effect["after"]["sessions"] == 12
     assert effect["left_out"]["version_unknown"] == 1
     async with session_scope() as db:
         await group_repo(db, 1)
@@ -348,12 +354,19 @@ def _rows(hits: int, n: int, model: str = "m", **kw) -> list[dict]:
 def test_before_and_after_results() -> None:
     assert compare(_rows(12, 20), _rows(1, 20))["result"] == "improved"
     assert compare(_rows(1, 20), _rows(12, 20))["result"] == "got_worse"
-    assert compare(_rows(6, 20), _rows(6, 20))["result"] == "no_clear_change"
-    assert compare(_rows(6, 20), _rows(4, 20))["result"] == "no_clear_change"
-    assert compare(_rows(9, 9), _rows(0, 50))["result"] == "not_enough_data"
+    assert compare(_rows(6, 20), _rows(6, 20))["result"] == "still_happens"
+    assert compare(_rows(6, 20), _rows(4, 20))["result"] == "still_happens"
+    sure = compare(_rows(3, 3), _rows(0, 3))
+    assert sure["result"] == "fixed" and not sure["notes"]
+    early = compare(_rows(3, 10), _rows(0, 3))
+    assert early["result"] == "fixed" and "early answer" in early["notes"][0]
+    assert compare(_rows(3, 10), _rows(0, 2))["result"] == "not_enough_data"
+    assert compare(_rows(3, 3), _rows(3, 3))["result"] == "still_happens"
+    assert compare(_rows(0, 5), _rows(0, 5))["result"] == "not_enough_data"
     mixed = compare(_rows(12, 20), _rows(1, 20) + _rows(0, 9, "other"))
     assert mixed["after"]["sessions"] == 20 and "9 sessions were left out" in mixed["notes"][0]
-    assert compare(_rows(12, 20), _rows(0, 20, "other"))["result"] == "not_enough_data"
+    other_model = compare(_rows(12, 20), _rows(0, 20, "other"))
+    assert other_model["result"] == "fixed" and "different models" in other_model["notes"][0]
     shift = compare(_rows(6, 10, "a") + _rows(6, 30, "b"), _rows(0, 30, "a") + _rows(0, 10, "b"))
     assert any("mix of models" in n for n in shift["notes"])
     other = compare(_rows(12, 20, others={"AGENTS.md": "1"}), _rows(1, 20, others={"AGENTS.md": "2"}))
@@ -367,8 +380,61 @@ def test_no_real_change_is_rarely_called_one() -> None:
     wrong = 0
     for _ in range(1000):
         a, b = (sum(rng.random() < 0.3 for _ in range(25)) for _ in range(2))
-        wrong += compare(_rows(a, 25), _rows(b, 25))["result"] != "no_clear_change"
+        wrong += compare(_rows(a, 25), _rows(b, 25))["result"] in ("improved", "got_worse")
     assert wrong / 1000 < 0.07
+
+
+async def test_a_merged_fix_that_does_not_work_opens_the_problem_again(ana, ben, ai, github) -> None:
+    from server.app.models import PullRequest
+
+    iid, fid = await _with_fix(ana, ben, ai)
+    await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid})
+    merged = RAW.replace("directly.", "directly, ever.", 1)
+    async with session_scope() as db:
+        pr = (await db.execute(select(PullRequest))).scalar_one()
+        pr.state, pr.new_hash = "merged", fixes.file_hash(merged)
+        (await db.execute(select(Issue).where(Issue.public_id == iid))).scalar_one().status = "fixed"
+    laptop = await ana.laptop((await ana.web.get("/api/repos")).json()[0]["team"]["id"])
+    for i, want in ((40, "fixed"), (41, "fixed"), (42, "open")):
+        await send(laptop, upload(rule_break(), sid=f"sess_{i}", snapshot=_snapshot(merged)), f"sess_{i}")
+        async with session_scope() as db:
+            await group_repo(db, 1)
+            assert (await db.execute(select(Issue.status).where(Issue.public_id == iid))).scalar_one() == want
+    issue = (await ana.web.get(f"/api/issues/{iid}")).json()
+    assert issue["pulls"][0]["effect"]["result"] == "still_happens" and issue["evidence"][0]["found_by"] == "check"
+
+
+async def test_results_stored_with_an_older_key_keep_their_issue(ana, ben, ai, github) -> None:
+    from server.app.models import SessionFinding
+
+    iid, _ = await _with_fix(ana, ben, ai)
+    async with session_scope() as db:
+        issue = (await db.execute(select(Issue).where(Issue.public_id == iid))).scalar_one()
+        for f in (await db.execute(select(SessionFinding).where(SessionFinding.group_key == issue.group_key))).scalars():
+            f.group_key = "old"
+        issue.group_key = "old"
+    async with session_scope() as db:
+        await group_repo(db, 1)
+    issue = (await ana.web.get(f"/api/issues/{iid}")).json()
+    assert issue["sessions"] == 3 and issue["fix"]
+
+
+def test_a_rule_must_stay_checkable() -> None:
+    from unpack_core.rules import split_rules
+
+    path = ".kiro/steering/rules.md"
+    rule = next(r for r in split_rules({"path": path, "text": "- Never call `pytest` directly.\n"}) if r.checkable).as_dict()
+    assert fixes.rule_stays(rule, "- Never call `pytest` directly, use `make test`.\n", path)
+    assert not fixes.rule_stays(rule, "- Tests have their own way here.\n", path)
+
+
+async def test_daily_credits_follow_the_server_until_chosen(ana, monkeypatch) -> None:
+    laptop = await ana.laptop(await make_team("Shop", ana))
+    monkeypatch.setattr(settings, "DAILY_CREDITS", 70.0)
+    assert (await ana.web.get("/api/me")).json()["settings"]["daily_credits"] == 70
+    assert (await laptop.get("/api/v1/cli/config")).json()["daily_credits"] == 70
+    await ana.web.patch("/api/me/settings", json={"daily_credits": 150})
+    assert (await laptop.get("/api/v1/cli/config")).json()["daily_credits"] == 150
 
 
 async def _work() -> list[str]:

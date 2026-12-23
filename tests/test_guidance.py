@@ -173,3 +173,25 @@ def test_check_command(tmp_path, monkeypatch, capsys) -> None:
     out = capsys.readouterr().out
     assert "✓ .kiro/steering/a.md\n    loads every time" in out and "✗ .kiro/skills/k/SKILL.md\n    NEVER loads: it has no description" in out
     assert "2 steering and skill files, 1 with a problem." in out
+
+
+def test_summary_is_told_what_was_loaded_and_read() -> None:
+    from unpack_core.ai.summary import short_timeline
+
+    uri = {"_meta": {"kiro": {"disclosedContext": {"type": "steering", "uri": f"file://{ROOT}/{AUTO['path']}"}}}}
+    log = Log().user("What are the rules?").tool("load_resource", {"id": "steering::database-moves"}, "Text", **uri).read("src/a.py").say("Two.").end()
+    text, _ = short_timeline(log.timeline())
+    assert "SKILL" in text and "1 file reads" in text and AUTO["path"] in text
+
+
+@pytest.mark.parametrize(("text", "kind", "value"), [
+    ("Never call pytest directly, also when checking a single test: `make test` sets it up.", "ban_command", "pytest"),
+    ("Never run pytest directly. Run `make test`.", "ban_command", "pytest"),
+    ("Never run `pytest`, even if it is faster.", "ban_command", "pytest"),
+    ("Never run pytest when the database is down.", "other", ""), ("Never run `pytest` unless asked.", "other", ""),
+])
+def test_what_a_rule_forbids_survives_rewording(text, kind, value) -> None:
+    from unpack_core.rules import split_rules
+
+    rule = split_rules({"path": "a", "text": f"- {text}\n"})[0]
+    assert (rule.kind, rule.value) == (kind, value)

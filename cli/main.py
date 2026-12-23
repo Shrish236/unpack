@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, api, auth, paths, service, updater, uploader
-from .kiro.ai import DAILY_CREDITS, kiro_binary
+from .kiro.ai import daily_limit, kiro_binary
 from .kiro.sessions import resolve_repo_for_workspace
 from .power import on_battery
 from .runner import Runner
@@ -30,7 +30,7 @@ SETTINGS_SECONDS = 1800.0
 
 
 def merged_settings(store: Store, server: str) -> dict[str, Any]:
-    """What the server says, narrowed by this machine's own choices. Falls back to the last known answer."""
+    """What the server says, with this machine's own choices. Falls back to the last known answer."""
     import json
 
     try:
@@ -40,10 +40,9 @@ def merged_settings(store: Store, server: str) -> dict[str, Any]:
         pass
     known = json.loads(store.note("settings", "{}"))
     own = paths.load_config()
-    limits = [float(x) for x in (known.get("daily_credits"), own.get("daily_credits")) if x is not None]
     return known | {
         "ai": known.get("ai", True) and own.get("ai", True),
-        "daily_credits": min(limits) if limits else DAILY_CREDITS,
+        "daily_credits": daily_limit(store),
         "excluded_repos": [*known.get("excluded_repos", []), *own.get("excluded_repos", [])],
         "only_repos": own.get("only_repos", []),
         "auto_update": known.get("auto_update", True) and own.get("auto_update", True),
@@ -211,7 +210,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"  Only         {', '.join(only)}")
     print(f"  To send      {waiting}" + (f" (last sent {_ago(float(last))})" if last else ""))
     if own.get("ai", True):
-        limit = float(own.get("daily_credits", DAILY_CREDITS))
+        limit = daily_limit(store)
         print(f"  AI review    on, {store.spent_today():.2f} of {limit:g} Kiro credits used today")
         backlog = store.rows("SELECT count(*) AS n FROM sessions WHERE ai = 'waiting' AND state = 'finished'")[0]["n"]
         if backlog:

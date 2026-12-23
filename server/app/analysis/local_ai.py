@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 from cli import paths
-from cli.kiro.ai import AGENT, kiro_binary, run_kiro
+from cli.kiro.ai import AGENT, daily_limit, kiro_binary, run_kiro
 from cli.store import Store
 
 from ..config import settings
@@ -69,8 +69,9 @@ def ask(prompt: str) -> tuple[str, str]:
     """(answer, "") or ("", what went wrong). Blocks, so call it in a thread."""
     problems = []
     for name, binary in agents():
-        store = Store(Path(settings.DATA_DIR) / f"local-ai-{name}.db")
-        held = store.reserve(settings.LOCAL_AI_DAILY_LIMIT, ESTIMATE[name])
+        # Kiro credits are counted together with the reviews of the laptop program, so one limit holds for both.
+        store = Store() if name == "kiro" else Store(Path(settings.DATA_DIR) / "local-ai-claude.db")
+        held = store.reserve(daily_limit(store, settings.DAILY_CREDITS) if name == "kiro" else settings.LOCAL_AI_DAILY_USD, ESTIMATE[name])
         if held is None:
             problems.append(f"{NAMES[name]}: today's limit is reached")
             continue

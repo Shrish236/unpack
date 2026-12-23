@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,7 +23,8 @@ class Settings(BaseSettings):
     DATABASE_URL: str = ""
 
     # Repeated problems across sessions
-    ISSUE_MIN_SESSIONS: int = 3
+    # Sessions needed for a problem to count as repeated, to judge whether a fix worked, and for figures.
+    ISSUE_MIN_SESSIONS: int = Field(default=3, ge=1)
     ISSUE_MIN_SESSIONS_COSTLY: int = 2
     ISSUE_COSTLY_CREDITS: float = 1.0
     GROUP_DELAY_SECONDS: int = 30  # wait for more uploads before grouping again
@@ -31,7 +33,9 @@ class Settings(BaseSettings):
     # With no key, a server on localhost asks the Kiro or Claude Code that is signed in on the same computer.
     LOCAL_AI: Literal["auto", "kiro", "claude", "off"] = "auto"  # auto: Kiro, then Claude Code
     LOCAL_AI_MODEL: str = ""  # empty: a low-cost one
-    LOCAL_AI_DAILY_LIMIT: float = 1.0  # Kiro credits, or US dollars as Claude Code counts them
+    # Kiro credits a day on each machine, for all AI work together. A person can choose their own limit.
+    DAILY_CREDITS: float = Field(default=100.0, ge=0, le=1000)
+    LOCAL_AI_DAILY_USD: float = 5.0  # the same for fixes written by Claude Code, as it counts its cost
     LOCAL_AI_TIMEOUT_S: int = 180
     # Any provider with an OpenAI-style "chat/completions" address works. Choose one that doesn't train on our data.
     LLM_API_KEY: str = ""

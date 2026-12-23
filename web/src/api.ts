@@ -47,11 +47,12 @@ export interface SessionRow {
   id: string; title: string; agent: string; model: string; repo: Ref; team: Ref; started_at: string; outcome: Outcome;
   credits: number | null; turns: number; problems: number; finished: boolean; imported: boolean; ai: string; capture_mode: string;
 }
+export type FoundBy = "check" | "tier1" | "tier2";
 export interface Finding {
   id: string; type: string; title: string; detail: string; steps: number[]; turn: number | null; severity: string;
   confidence: "measured" | "ai_review"; verdict: string; verdict_reason: string; cause: string;
   cost: { credits: number | null; tokens: number | null; basis: "exact" | "estimate" | "upper_limit" | "unknown" };
-  marked_wrong: boolean; experimental: boolean; counts: boolean;
+  found_by: FoundBy; judged_by: "tier1" | null; marked_wrong: boolean; experimental: boolean; counts: boolean;
 }
 export interface Event {
   step: number; turn: number; kind: string; name: string; text: string; command: string; path: string; output: string; note: string;
@@ -75,7 +76,7 @@ export interface Figures {
 export interface Pull { id: string; url: string; number: number | null; state: "opening" | "open" | "closed" | "merged"; merged_at: string | null; path: string }
 export interface IssueRow {
   id: string; type: string; title: string; target: string; status: "open" | "ignored" | "wrong" | "fixed" | "gone"; sessions: number; people: number;
-  credits: number | null; first_seen: string; last_seen: string; recent: number; has_fix: boolean; pull: Pull | null;
+  credits: number | null; first_seen: string; last_seen: string; recent: number; has_fix: boolean; found_by: FoundBy; pull: Pull | null;
 }
 export interface RepoDetail {
   id: string; name: string; team: Ref & { personal: boolean }; role: string; last_30_days: Figures; weeks: (Figures & { week: string })[]; enough: boolean; needed: number;
@@ -87,13 +88,13 @@ export interface Side {
   sessions: number; with_problem: number; completed: number; credits_per_completed: number | null; turns: number | null; corrections: number | null; failed_calls: number | null;
 }
 export interface Effect {
-  result: "improved" | "got_worse" | "no_clear_change" | "not_enough_data"; before: Side; after: Side; notes: string[]; change: [number, number] | null;
+  result: "fixed" | "improved" | "got_worse" | "still_happens" | "not_enough_data"; before: Side; after: Side; notes: string[]; change: [number, number] | null;
   left_out: { version_unknown: number; newer_version: number };
 }
 export interface Fix { id: string; kind: string; path: string; why: string; text: string; find: string; editable: boolean; key: string | null; by_ai: boolean; diff: string | null; outdated: boolean }
 export interface IssueDetail extends IssueRow {
-  repo: Ref; causes: { cause: string; sessions: number }[]; fix: Fix | null; ai: string | null; github_app: boolean; on_github: boolean; can_connect: boolean;
-  evidence: { at: string; title: string; detail: string; review: string; confidence: string; session: string | null; yours: boolean;
+  repo: Ref; causes: { cause: string; sessions: number }[]; fix: Fix | null; ai: string | null; needed: number; github_app: boolean; on_github: boolean; can_connect: boolean;
+  evidence: { at: string; title: string; detail: string; review: string; found_by: FoundBy; session: string | null; yours: boolean;
     credits: number | null; basis: string; model: string }[];
   pulls: (Pull & { effect: Effect | null })[];
 }

@@ -92,7 +92,9 @@ def _classify(rule: Rule) -> Rule:
         return rule
     tail = t[never.end():]
     # Conditions ("don't push unless asked") need judgement, so leave them alone.
-    if re.search(r"\b(?:unless|except|without|if|when|until|before|after)\b", tail, re.IGNORECASE):
+    # "Also when" and "even if" widen the rule instead.
+    limits = re.sub(r"\b(?:also|even|including|especially) (?:if|when|before|after)\b", "", tail, flags=re.IGNORECASE)
+    if re.search(r"\b(?:unless|except|without|if|when|until|before|after)\b", limits, re.IGNORECASE):
         return rule
     after = [x for p, x in ticks if p > never.start()]
     before = [x for p, x in ticks if p < never.start()]
@@ -107,13 +109,14 @@ def _classify(rule: Rule) -> Rule:
             paths = [w for w in re.findall(r"(?<![\w`])((?:[\w.-]+/)+[\w.*-]*)", tail)]
         if paths:
             rule.kind, rule.value = "ban_path", paths[0]
-    elif verb_word in ("call", "calling", "use", "using", "run", "running", "invoke", "execute", "import"):
-        if after and (m := _CALL.match(after[0])):
+    elif verb_word in ("call", "calling", "use", "using", "run", "running", "invoke", "execute", "import", "with"):
+        # The banned word stands right after the verb. A command further on is what to do instead.
+        if (m := re.match(rf"\s*(?:ever |directly |manually )*{verb_word}\s+([\w-]+)", tail, re.IGNORECASE)) and m[1] in _COMMANDS:
+            rule.kind, rule.value = "ban_command", m[1]
+        elif after and (m := _CALL.match(after[0])):
             rule.kind, rule.value = "ban_call", m[1]
         elif after and _is_command(after[0]):
             rule.kind, rule.value = "ban_command", after[0]
-        elif not after and (m := re.match(rf"\s*(?:ever |directly )*{verb_word}\s+([\w-]+)", tail, re.IGNORECASE)) and m[1] in _COMMANDS:
-            rule.kind, rule.value = "ban_command", m[1]
     return rule
 
 

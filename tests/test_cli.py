@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from cli import api, auth, main, paths, service, updater, uploader
-from cli.kiro.ai import KiroAI
+from cli.kiro.ai import KiroAI, daily_limit
 from cli.runner import Runner
 from cli.store import Store
 from tests.kiro_log import STEERING, Log
@@ -473,6 +473,15 @@ def test_new_version_sends_refused_sessions_again(home, repo, server) -> None:
     store.set_note("version", "0.0.1")
     assert Runner(store, server=server.url, settings=OFF).tick() == 1
     assert uploader.send_waiting(store, server.url) == (1, "")
+
+
+def test_daily_limit_of_this_machine_wins(home) -> None:
+    store = Store()
+    assert daily_limit(store) == 100
+    store.set_note("settings", json.dumps({"daily_credits": 40}))
+    assert daily_limit(store) == 40
+    paths.save_config(daily_credits=200)
+    assert daily_limit(store) == 200
 
 
 def test_new_converter_looks_at_finished_sessions_again(home, repo, server) -> None:

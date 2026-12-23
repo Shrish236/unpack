@@ -84,7 +84,8 @@ async def cli_config(device: Device = Depends(device_auth), db: AsyncSession = D
     team = await db.get(Team, device.team_id) if device.team_id else None
     assert user is not None
     return {
-        "user": user.login, "team": team.name if team else None, "ai": user.ai_enabled, "daily_credits": user.daily_credits,
+        "user": user.login, "team": team.name if team else None, "ai": user.ai_enabled,
+        "daily_credits": settings.DAILY_CREDITS if user.daily_credits is None else user.daily_credits,
         "metadata_only": user.metadata_only, "excluded_repos": user.excluded_repos, "min_cli": settings.MIN_CLI_VERSION,
         "auto_update": team.auto_update if team else True, "release": release(),
     }

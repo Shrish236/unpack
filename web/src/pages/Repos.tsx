@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { Figures, IssueRow, Me, RepoDetail, RepoRow } from "../api";
 import { day, Gate, Head, Kpi, Link, num, Panel, pct, plural, useApi, useChange, when } from "../ui";
+import { FoundByChip } from "./Session";
 import { Install } from "./Sessions";
 
 export function Repos({ me }: { me: Me }) {
@@ -89,14 +90,14 @@ export function Repo({ id }: { id: string }) {
                 <Kpi value={num(f.credits)} label="Credits in total" sub={f.credits_unknown ? `${plural(f.credits_unknown, "session")} without a known cost` : undefined} />
               </div>
               <Panel title="Problems that keep coming back" aside={d.issues.length > shown.length || all ? <button className="link" onClick={() => setAll(!all)}>{all ? "Hide closed ones" : `Show ${d.issues.length - shown.length} closed`}</button> : undefined}>
-                {shown.length === 0 && <p className="quiet">{d.enough ? "None right now. A problem is listed once it was seen in several sessions." : `Not enough data yet. This needs at least ${d.needed} sessions.`}</p>}
+                {shown.length === 0 && <p className="quiet">{d.enough ? `None right now. A problem is listed once it was seen in ${d.needed} sessions.` : `Not enough data yet. This needs at least ${d.needed} sessions.`}</p>}
                 <ul className="list">
                   {shown.map((i) => (
                     <li key={i.id}>
                       <Link href={`/issues/${i.id}`} className="item">
                         <span className="item-main">
                           <b>{i.title}</b>
-                          <small>{plural(i.sessions, "session")}, {plural(i.people, "person", "people")} · {i.recent} in the last 14 days · last seen {when(i.last_seen)}</small>
+                          <small><FoundByChip by={i.found_by} /> {plural(i.sessions, "session")}, {plural(i.people, "person", "people")} · {i.recent} in the last 14 days · last seen {when(i.last_seen)}</small>
                         </span>
                         <span className="item-side">
                           {STATUS[i.status] && <span className={`chip ${i.status === "fixed" ? "ok" : ""}`}>{STATUS[i.status]}</span>}
@@ -113,7 +114,7 @@ export function Repo({ id }: { id: string }) {
                 {d.guidance.files.length === 0 ? <p className="quiet">No steering or skill file was seen in the last 12 weeks.</p> : (
                   <div className="scroll"><table className="table">
                     <thead><tr><th>File</th><th>Size</th><th>Available in</th><th>Loaded in</th><th>Rules broken in</th><th>Rules that code can check</th></tr></thead>
-                    <tbody>{d.guidance.files.map((g) => <tr key={g.path}><td><code>{g.path}</code>{(g.size ?? 0) > 4000 && g.available >= 5 && g.loaded * 5 < g.available && <> <span className="chip warn" title="Long, and loaded in less than one of five sessions">Large, rarely used</span></>}</td><td>{g.size === undefined ? "–" : `${num(g.size / 1000, 1)} kB`}</td><td>{plural(g.available, "session")}</td><td>{g.loaded} ({pct(g.loaded, g.available)})</td><td>{g.broken || "–"}</td><td>{g.rules ? `${g.checked} of ${g.rules}` : "–"}</td></tr>)}</tbody>
+                    <tbody>{d.guidance.files.map((g) => <tr key={g.path}><td><code>{g.path}</code>{(g.size ?? 0) > 4000 && g.available >= d.needed && g.loaded * 5 < g.available && <> <span className="chip warn" title="Long, and loaded in less than one of five sessions">Large, rarely used</span></>}</td><td>{g.size === undefined ? "–" : `${num(g.size / 1000, 1)} kB`}</td><td>{plural(g.available, "session")}</td><td>{g.loaded} ({pct(g.loaded, g.available)})</td><td>{g.broken || "–"}</td><td>{g.rules ? `${g.checked} of ${g.rules}` : "–"}</td></tr>)}</tbody>
                   </table></div>
                 )}
                 {d.guidance.files.some((g) => g.unchecked?.length) && <details>

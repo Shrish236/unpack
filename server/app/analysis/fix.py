@@ -17,6 +17,7 @@ from unpack_core.guidance import explain, loose_header, read_file, set_header
 from unpack_core.rules import split_rules
 from unpack_core.schema import Finding
 
+from ..config import settings
 from ..db import session_scope
 from ..models import Fix, GuidanceFile, Issue, PullRequest, Repo, Session, SessionFinding
 from ..security import new_id
@@ -228,7 +229,7 @@ async def suggest_fix(issue_id: int, force: bool = False, fresh: bool = False) -
     if fits:
         if keep and not fresh:
             return "unchanged"  # the suggestion still fits the current file
-        if not keep and not force and issue.sessions < 2 * last.body.get("sessions", 0):
+        if not keep and not force and issue.sessions < last.body.get("sessions", 0) + settings.ISSUE_MIN_SESSIONS:
             return "none"  # asked before, and little has changed since
     causes = Counter(f.cause or "not reviewed" for f, _ in data["findings"])
     rule_path = next((f.data["rule"]["path"] for f, _ in data["findings"] if isinstance(f.data.get("rule"), dict)), None)
@@ -278,7 +279,7 @@ async def suggest_fix(issue_id: int, force: bool = False, fresh: bool = False) -
     )
     note = ""
     nothing = {"op": "none", "find": "", "text": "", "sessions": issue.sessions}
-    for _ in range(2):
+    for attempt in range(2):
         try:
             answer = parse_json(await llm.ask(repo.team_id, prompt + note))
         except llm.NoAI as exc:
@@ -301,6 +302,9 @@ async def suggest_fix(issue_id: int, force: bool = False, fresh: bool = False) -
         if mark and not re.match(r"\s*[-*+] ", op["text"]):
             op["text"] = mark[0] + op["text"].lstrip()  # models drop the bullet of the line they replace
         bad = problems_with(op, path, files, repo.commands, examples)
+        # Asked for once. If the wording can't do it, the fix is still worth having, and the comparison says that it can't tell.
+        if bad is None and attempt == 0 and path == rule_path and not rule_stays(picked[0].data["rule"], apply(files[path]["text"], op), path):
+            bad = "code can no longer check the rule. Keep the words that forbid it, with the command or file in backticks, and add no condition such as \"unless\" or \"when\" that it didn't have"
         if bad is None:
             kind = "edit_skill" if path.endswith("SKILL.md") else "edit_rule"
             return await _save(issue, path, files, kind, op, str(answer.get("why") or "")[:500])
@@ -312,6 +316,11 @@ async def suggest_fix(issue_id: int, force: bool = False, fresh: bool = False) -
 
 
 HEADER_TYPES = {"guidance_never_loads", "guidance_wrong_mode", "guidance_pattern_too_narrow", "skill_not_loaded"}
+
+
+def rule_stays(rule: dict[str, Any], text: str, path: str) -> bool:
+    """Code still finds the same rule, so it can tell later whether the change worked."""
+    return any((r.kind, r.value) == (rule.get("kind"), rule.get("value")) for r in split_rules({"path": path, "text": text}))
 
 
 def raw_of(path: str, body: dict[str, Any]) -> str | None:

@@ -17,7 +17,7 @@ from unpack_core.ai import PROMPT_VERSION, AIUnavailable
 
 log = logging.getLogger("unpack.ai")
 MODEL = "claude-haiku-4.5"  # the best score for its price on our labelled sessions
-DAILY_CREDITS = 1.0
+DAILY_CREDITS = 100.0
 ESTIMATE = 0.03  # credits reserved for one call; the real figure replaces it
 AGENT = {
     "name": "unpack-review",
@@ -25,6 +25,14 @@ AGENT = {
     "prompt": "You answer one question about recorded data. Reply with one JSON object and nothing else.",
     "tools": [], "allowedTools": [], "resources": [], "includeMcpJson": False,
 }
+
+
+def daily_limit(store: Store, default: float = DAILY_CREDITS) -> float:
+    """Kiro credits all of Unpack may use on this machine in a day. This machine's own choice wins over the account's."""
+    for source in (paths.load_config(), json.loads(store.note("settings", "{}"))):
+        if source.get("daily_credits") is not None:
+            return float(source["daily_credits"])
+    return default
 
 
 def kiro_binary() -> str | None:
@@ -96,7 +104,9 @@ def run_kiro(binary: str, prompt: str, model: str, timeout: float) -> tuple[str,
 class KiroAI:
     """`ask(prompt)` for unpack_core.ai. Raises AIUnavailable when no call may or can be made."""
 
-    def __init__(self, store: Store, *, limit: float = DAILY_CREDITS, model: str = MODEL, timeout: float = 90) -> None:
+    def __init__(self, store: Store, *, limit: float = DAILY_CREDITS, model: str = MODEL, timeout: float = 90,
+                 at_limit: str = "today's credit limit is reached") -> None:
+        self.at_limit = at_limit
         self.store, self.limit, self.model, self.timeout = store, limit, model, timeout
         self.failures = 0
 
@@ -109,7 +119,7 @@ class KiroAI:
             raise AIUnavailable("kiro-cli was not found")
         reservation = self.store.reserve(self.limit, ESTIMATE)
         if reservation is None:
-            raise AIUnavailable("today's credit limit is reached")
+            raise AIUnavailable(self.at_limit)
         text, credits, error, started = run_kiro(binary, prompt, self.model, self.timeout)
         # A failed call may still have cost something, so without a figure the estimate stays.
         self.store.settle(reservation, credits if credits else (ESTIMATE if started else 0))

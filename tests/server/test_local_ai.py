@@ -44,10 +44,25 @@ async def test_no_key_is_needed_and_the_session_is_alone(agent, tmp_path) -> Non
     assert "--delete-session sess_abcdefgh" in (tmp_path / "kiro-cli.args").read_text()
 
 
-async def test_the_next_agent_helps_out_and_each_has_a_limit(agent, tmp_path) -> None:
+async def test_the_next_agent_helps_out_and_each_has_a_limit(agent, monkeypatch) -> None:
     agent("kiro-cli", "echo not signed in >&2; exit 1")
     agent("claude", CLAUDE)
+    monkeypatch.setattr(settings, "LOCAL_AI_DAILY_USD", 1.0)
     assert [await llm.ask(1, "q") for _ in range(3)] == ["from claude"] * 3
+    with pytest.raises(llm.NoAI, match="limit"):
+        await llm.ask(1, "q")
+
+
+async def test_kiro_credits_have_one_limit_for_reviews_and_fixes(agent) -> None:
+    from cli import paths
+    from cli.store import Store
+
+    agent("kiro-cli", KIRO)
+    paths.save_config(daily_credits=1)
+    store = Store()
+    store.settle(store.reserve(1, 0.03), 0.5)  # spent on reviews
+    assert await llm.ask(1, "q") == "from kiro" and store.spent_today() == pytest.approx(0.9)
+    store.settle(store.reserve(1, 0.03), 0.08)
     with pytest.raises(llm.NoAI, match="limit"):
         await llm.ask(1, "q")
 

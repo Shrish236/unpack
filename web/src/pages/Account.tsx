@@ -19,7 +19,7 @@ export function Settings({ me }: { me: Me }) {
         <label className="check"><input type="checkbox" checked={s.ai_enabled} onChange={(e) => save.mutate({ ai_enabled: e.target.checked })} /> Let AI review what the checks find</label>
         <p className="quiet">It runs on your machine through your own Kiro sign-in and uses your Kiro credits. Without it, the fixed checks still run.</p>
         <form className="row" onSubmit={(e) => { e.preventDefault(); save.mutate({ daily_credits: n }); }}>
-          <label>At most <input type="number" min={0} max={1000} step={0.1} value={limit} onChange={(e) => setLimit(e.target.value)} /> credits a day on each machine</label>
+          <label>At most <input type="number" min={0} max={1000} step="any" value={limit} onChange={(e) => setLimit(e.target.value)} /> credits a day on each machine, for reviews and fixes together. <code>unpack ai 200</code> on a machine wins over this.</label>
           {n !== s.daily_credits && <button className="btn sm" disabled={limit === "" || !(n >= 0) || save.isPending}>Save</button>}
         </form>
       </Panel>

@@ -95,6 +95,10 @@ class Upload(BaseModel):
 
 def group_key(repo_id: int, f: Finding) -> str:
     """The same problem in different sessions gets the same key."""
+    rule = f.data.get("rule")
+    if isinstance(rule, dict) and rule.get("kind") not in (None, "", "other"):
+        # By what the rule forbids, not by its wording: a fix changes the wording, and must be judged by the same problem.
+        return keyed_hash(str(repo_id), f.type, f"{rule.get('path', '')}: {rule['kind']} {rule.get('value', '')}")
     return keyed_hash(str(repo_id), f.type, target_of(f))
 
 

@@ -6,7 +6,7 @@ your server's website.
 | Command | What it does |
 | --- | --- |
 | `unpack status` | What it is doing, and what waits to be sent |
-| `unpack ai off`, `unpack ai 0.5` | Turn AI review off, or set its daily limit in Kiro credits |
+| `unpack ai off`, `unpack ai 200` | Turn AI review off, or set the daily limit in Kiro credits (100 at first). This wins over the website |
 | `unpack only owner/name` | Look at this repository and no other (several names are fine). `--all` ends it; no name shows the choice |
 | `unpack ignore owner/name` | Never look at a repository |
 | `unpack sync`, `unpack sync --repo owner/name` | Check and send now, everything or one repository |

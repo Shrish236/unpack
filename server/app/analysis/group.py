@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.schema import Finding
@@ -14,7 +14,8 @@ from ..config import settings
 from ..jobs.queue import enqueue
 from ..models import Issue, PullRequest, Session, SessionFinding
 from ..security import new_id
-from .ingest import counts, target_of
+from .compare import effect
+from .ingest import counts, group_key, target_of
 
 TITLES = {
     "rule_broken": "A written rule is not followed",
@@ -46,19 +47,25 @@ async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
     """Bring a repo's issues in line with its sessions. Returns the issues that need a suggested fix."""
     await db.execute(text("SELECT pg_advisory_xact_lock(7002, :r)"), {"r": repo_id % 2**31})
     rows = (await db.execute(
-        select(SessionFinding.group_key, SessionFinding.body, Session.id, Session.user_id, Session.started_at, Session.credits)
+        select(SessionFinding.id.label("finding_id"), SessionFinding.group_key, SessionFinding.body, Session.id, Session.user_id, Session.started_at, Session.credits)
         .join(Session, Session.id == SessionFinding.session_id)
         .where(Session.repo_id == repo_id, SessionFinding.marked_wrong.is_(False), SessionFinding.severity == "problem",
                SessionFinding.verdict.not_in(("justified", "not_enough_evidence")))
         .order_by(Session.started_at, SessionFinding.id)
     )).all()
+    known = {i.group_key: i for i in (await db.execute(select(Issue).where(Issue.repo_id == repo_id))).scalars()}
     groups: dict[str, list[Any]] = defaultdict(list)
     for r in rows:
         f = Finding.model_validate(r.body)
+        key = group_key(repo_id, f)
+        if key != r.group_key:  # stored by an older version, which told problems apart in another way
+            await db.execute(update(SessionFinding).where(SessionFinding.id == r.finding_id).values(group_key=key))
+            if r.group_key in known and key not in known:
+                known[key] = known.pop(r.group_key)
+                known[key].group_key = key
         if counts(f):
-            groups[r.group_key].append((f, r))
+            groups[key].append((f, r))
 
-    known = {i.group_key: i for i in (await db.execute(select(Issue).where(Issue.repo_id == repo_id))).scalars()}
     want_fix = []
     for key, items in groups.items():
         sessions = {r.id for _, r in items}
@@ -85,6 +92,13 @@ async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
         elif issue.status in (None, "open"):
             issue.status = "open" if enough else "gone"
         await db.flush()
+        if issue.status == "fixed" and grew:
+            pr = (await db.execute(select(PullRequest).where(PullRequest.issue_id == issue.id, PullRequest.state == "merged")
+                                   .order_by(PullRequest.id.desc()).limit(1))).scalar_one_or_none()
+            if pr is not None:
+                result = await effect(db, pr)
+                if result["result"] in ("still_happens", "got_worse") and result["after"]["with_problem"] >= settings.ISSUE_MIN_SESSIONS:
+                    issue.status = "open"  # the merged change did not solve it
         if issue.status == "open" and grew:
             want_fix.append(issue.id)
     for issue in known.values():  # nothing left of it: its sessions were deleted, expired or judged fine
