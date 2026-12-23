@@ -69,6 +69,8 @@ def skill_use(tl: Timeline, ws: Workspace) -> list[dict[str, Any]]:
         if not _by_description(item):
             continue
         at = loaded_at(tl, item)
+        if item.get("loads") == "on_request" and not at:
+            continue  # this session's agent was not told about it, as far as anyone knows
         row: dict[str, Any] = {"name": item["name"], "path": item["path"], "content_hash": item.get("content_hash", ""),
                                "state": "never_loads" if item.get("loads") == "never" else "not_loaded", "why": explain(item),
                                "loaded_at_step": at.step if at else None}
@@ -114,7 +116,7 @@ def skill_not_loaded(tl: Timeline, ws: Workspace) -> list[Finding]:
         return []
     out = []
     for item in ws.guidance:
-        if not _by_description(item) or item.get("loads") == "never" or loaded_at(tl, item):
+        if not _by_description(item) or item.get("loads") in ("never", "on_request") or loaded_at(tl, item):
             continue
         name_words = _words(item["name"].replace("-", " ").replace("_", " "))
         about = _words(item.get("description") or "") | name_words

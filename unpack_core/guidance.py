@@ -32,7 +32,10 @@ PROBLEMS = {
     "bad_name": "the name {x} is not allowed: only small letters, digits and single hyphens, at most 64 characters, and not only a number",
     "no_description": "it has no description, and the description is what decides when it loads",
     "long_description": "its description has {x} characters, and the limit is 1024",
-    "wrong_place": "it is nested too deep; a skill must be directly in a folder of its own under `skills`",
+    "wrong_place": "it is nested too deep; the agent looks only for `skills/<name>/SKILL.md`, and no custom agent lists this file",
+    "not_mentioned": "it lies inside the skill `{x}`, and that skill doesn't mention it",
+    "part_of_skill": "it is a part of the skill `{x}`, which points to it",
+    "agent_only": "only the custom agent {x} gets it",
     "wrong_file_name": "the file is called {x} and must be called SKILL.md",
     "same_name": "{x} has the same name and is used instead",
     "no_pattern": "it should load for matching files, but gives no `fileMatchPattern`",
@@ -177,6 +180,40 @@ def mark_same_names(steering: list[dict[str, Any]], skills: list[dict[str, Any]]
     for item in offered:
         if (winner := best[item["name"]][1]) is not item:
             item |= {"loads": "never", "problem": "same_name", "problem_detail": f"`{winner['path']}`"}
+
+
+NO_PROBLEM = {"part_of_skill", "agent_only"}  # said for information
+
+
+def agent_skills(raw: str, *, is_json: bool) -> list[str]:
+    """The skill files that a custom agent's own file lists, as patterns: `skill://.kiro/skills/**/SKILL.md`."""
+    try:
+        data = json.loads(raw) if is_json else _yaml(split_header(raw)[0])
+    except (ValueError, RecursionError):
+        return []
+    listed = data.get("resources") if isinstance(data, dict) else None
+    return [r[8:].strip() for r in listed if isinstance(r, str) and r.startswith("skill://")] if isinstance(listed, list) else []
+
+
+def mark_reachable(skills: list[dict[str, Any]], agents: dict[str, list[str]]) -> None:
+    """A skill that the agent doesn't find by itself may still reach it: through a custom agent that lists it, or through the skill it lies in.
+    `agents`: name -> patterns, written like the paths of the skills."""
+    texts = {i["path"]: i["text"] for i in skills if i["loads"] == "on_description"}
+    for item in skills:
+        if item["problem"] not in ("wrong_place", "bad_name", "long_description"):
+            continue
+        path = item["path"]
+        here = read_file(item["header"] + item["text"], kind="skill", path=".kiro/skills/x/SKILL.md")["problem"]
+        by = [name for name, patterns in agents.items() if covers(patterns, path)]
+        if by and here in ("", "bad_name", "long_description"):  # Kiro asks less of a skill that is listed
+            item |= {"loads": "on_request", "problem": "agent_only", "problem_detail": ", ".join(f"`{n}`" for n in sorted(by))[:300]}
+            continue
+        base, _, rest = path.partition("skills/")
+        around = f"{base}skills/{rest.split('/')[0]}/SKILL.md"
+        if item["problem"] == "wrong_place" and around in texts:
+            inner = rest.split("/")[1:-1]
+            named = any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", texts[around]) for n in (inner[-1], item["name"]))
+            item |= {"problem": "part_of_skill" if named else "not_mentioned", "problem_detail": rest.split("/")[0], "loads": "on_request" if named else "never"}
 
 
 def explain(item: dict[str, Any]) -> str:

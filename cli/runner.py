@@ -85,7 +85,7 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
     if not rev:
         return None
     names = (_git("ls-tree", "-r", "--name-only", "-z", rev) or b"").decode(errors="replace").split("\0")
-    wanted = [n for n in names if n.startswith((".kiro/steering/", ".kiro/skills/", ".agents/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")]
+    wanted = [n for n in names if n.startswith((".kiro/agents/", ".kiro/steering/", ".kiro/skills/", ".agents/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")]
     with tempfile.TemporaryDirectory() as tmp:
         if wanted:
             data = _git("archive", "--format=tar", rev, "--", *wanted[:300])
@@ -93,8 +93,13 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
                 return None
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                 tar.extractall(tmp, filter="data")
-        # Personal guidance files have no history, so they are left out rather than guessed.
-        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none/.kiro")
+        # Personal guidance files have no history, so they are left out rather than guessed. Personal agents may list a skill of the repository.
+        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none/.kiro", agents_dir=Path.home() / ".kiro")
+
+
+def _outdated(item: dict[str, Any]) -> bool:
+    """Noted by a version that didn't say how a file loads (before 0.2.2), or that didn't know every way to a nested skill (before 0.3.11)."""
+    return "loads" not in item or item.get("problem") == "wrong_place"
 
 
 def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
@@ -103,8 +108,7 @@ def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any
     for kind in KINDS:
         old = {i["path"]: i for i in first.get(kind, [])}
         fresh = {i["path"]: i for i in now.get(kind, [])}
-        # A version of Unpack before 0.2.2 did not note how a file loads.
-        kept = [fresh[p] if "loads" not in i and fresh.get(p, {}).get("content_hash") == i["content_hash"] else i for p, i in old.items()]
+        kept = [fresh[p] if _outdated(i) and fresh.get(p, {}).get("content_hash") == i["content_hash"] else i for p, i in old.items()]
         out[kind] = [*kept, *({**i, "came_later": True} for p, i in fresh.items() if p not in old)]
     return out
 
@@ -355,7 +359,7 @@ class Runner:
         if root is None or project.kind not in ("repo", "folder") or (imported and project.kind == "folder"):
             return None
         kept = json.loads(gzip.decompress(row["snapshot"])) if row is not None and row["snapshot"] else None
-        if imported and kept is not None and all("loads" in i for kind in KINDS for i in kept.get(kind, [])):
+        if imported and kept is not None and all(not _outdated(i) for kind in KINDS for i in kept.get(kind, [])):
             return kept
         git: dict[str, str | None] = {}
         began = None

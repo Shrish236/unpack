@@ -84,7 +84,8 @@ Text of the file:
 
 # What a person has to do, where one changed header line can't help.
 BY_HAND = {
-    "wrong_place": "Move the skill's folder so that it lies directly in the `skills` folder. Unpack can't move files.",
+    "wrong_place": "Move the skill's folder so that it lies directly in the `skills` folder, or list it in a custom agent: `skill://.kiro/skills/**/SKILL.md`. Unpack can't move files.",
+    "not_mentioned": "Name this file in the skill it lies in, or move its folder so that it lies directly in the `skills` folder.",
     "wrong_file_name": "Rename the file to SKILL.md, in capital letters. Unpack can't rename files.",
     "no_header": "Start the file with a header: a line `---`, then `name:` with the folder's name, `description:` with when to use it, and `---`.",
     "no_name": "The header needs both a `name`, such as the folder's, and a `description` that says when to use it.",

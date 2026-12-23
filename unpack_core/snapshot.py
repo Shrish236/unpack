@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
-from .guidance import mark_same_names, read_file
+from .guidance import agent_skills, mark_reachable, mark_same_names, read_file
 
 MAX_FILE_BYTES = 32_000
 MAX_FILES_PER_KIND = 40
+MAX_AGENT_BYTES = 200_000
 
 def _read_markdown_item(path: Path, rel_path: str, scope: str, *, kind: str = "steering") -> dict[str, Any] | None:
     try:
@@ -31,8 +33,28 @@ def _read_markdown_item(path: Path, rel_path: str, scope: str, *, kind: str = "s
 
 def _skill_files(base: Path) -> list[Path]:
     """Also those the agent will not find, so that they can be reported. A Mac finds `skill.md` as `SKILL.md`."""
-    found = [p for p in base.rglob("*") if p.name.lower() == "skill.md" and p.is_file()]
-    return sorted((p.with_name("SKILL.md") if p.with_name("SKILL.md").is_file() else p for p in found), key=str)[:MAX_FILES_PER_KIND]
+    linked = [f for p in base.iterdir() if p.is_symlink() and p.is_dir() for f in p.iterdir()]  # the agent follows links, a search doesn't
+    found = [p for p in [*base.rglob("*"), *linked] if p.name.lower() == "skill.md" and p.is_file() and "node_modules" not in p.parts]
+    return sorted({p.with_name("SKILL.md") if p.with_name("SKILL.md").is_file() else p for p in found}, key=str)[:MAX_FILES_PER_KIND]
+
+
+def _agents(repo_root: Path, kiro_dir: Path) -> dict[str, list[str]]:
+    """The skills that each custom agent lists. Paths in the repository are relative to it, others start with `~/`."""
+    out: dict[str, list[str]] = {}
+    for base in (kiro_dir / "agents", repo_root / ".kiro" / "agents"):
+        for p in sorted(base.rglob("*"))[:300] if base.is_dir() else []:
+            if p.suffix not in (".json", ".md") or p.name == "SKILL.md" or not p.is_file():
+                continue
+            try:
+                listed = agent_skills(p.read_bytes()[:MAX_AGENT_BYTES].decode("utf-8", errors="replace"), is_json=p.suffix == ".json")
+            except OSError:
+                continue
+            for x in listed:
+                x = re.sub(r"^\$(?:HOME|\{HOME\})(?=/)", "~", x.replace("\\", "/"))
+                for root, short in ((repo_root.as_posix(), ""), (kiro_dir.parent.as_posix(), "~/")):
+                    x = short + x[len(root) + 1:] if x.startswith(root + "/") else x
+                out.setdefault(p.stem, []).append(re.sub(r"^(?:\./)+", "", x))
+    return out
 
 
 def _read_mcp_servers(path: Path, scope: str) -> list[dict[str, Any]]:
@@ -67,6 +89,7 @@ def capture_workspace_snapshot(
     repo_root: Path,
     *,
     kiro_dir: Path | None = None,
+    agents_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Read Kiro steering docs, skills, MCP server metadata, specs, and repo guidance Markdown files."""
     user_kiro = kiro_dir or (Path.home() / ".kiro")
@@ -124,6 +147,7 @@ def capture_workspace_snapshot(
             item = _read_markdown_item(skill_md, rel, scope, kind="skill")
             if item:
                 skills.append(item)
+    mark_reachable(skills, _agents(repo_root, agents_dir or user_kiro))
     mark_same_names(steering, skills)
 
     # MCP server definitions (metadata only, no env values)

@@ -405,7 +405,7 @@ HOW = {"always": "loads every time", "on_match": "loads for files matching {}", 
 
 def cmd_check(args: argparse.Namespace) -> int:
     """Reads only the files; no session, server or AI is needed."""
-    from unpack_core.guidance import explain
+    from unpack_core.guidance import NO_PROBLEM, explain
     from unpack_core.snapshot import capture_workspace_snapshot
 
     from .git_info import GitError, get_repo_root
@@ -420,8 +420,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     bad = 0
     for i in sorted(items, key=lambda i: (i["scope"] == "global", i["path"])):
         why = explain(i)
-        bad += bool(why)
-        print(f"{'✗' if why else '✓'} {i['path']}\n    {HOW[i['loads']].format(', '.join(i['patterns']))}{': ' + why if why else ''}")
+        wrong = bool(why) and i["problem"] not in NO_PROBLEM
+        bad += wrong
+        print(f"{'✗' if wrong else '✓'} {i['path']}\n    {HOW[i['loads']].format(', '.join(i['patterns'])) + (': ' + why if why else '') if wrong or not why else why}")
         if i["loads"] == "on_description":
             print(f"    “{i['description'][:160]}”")
     print(f"{len(items)} steering and skill files, {bad} with a problem." if items else f"No steering or skill files were found for {root}.")
