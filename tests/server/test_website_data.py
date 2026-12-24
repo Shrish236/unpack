@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from cli import __version__
 from server.app.analysis import overview
 from server.app.analysis.fix import suggest_fix
 from server.app.analysis.group import group_repo
@@ -49,7 +50,7 @@ class Recorder:
         self._learn(answer)
         for n, week in enumerate(answer.get("weeks", []) if isinstance(answer, dict) else []):
             week["week"] = ("2026-11-23", "2026-11-30")[n]
-        text = json.dumps({"path": path, "answer": answer}, ensure_ascii=False)
+        text = json.dumps({"path": path, "answer": answer}, ensure_ascii=False).replace(f'"cli": "{__version__}"', '"cli": "0.0.0"')
         for old, new in {**self.names, **{v: k for k, v in secrets.items()}}.items():
             text = text.replace(old, new)
         replay.compare(name, json.loads(TIME.sub("2026-12-01T10:00:00Z", text)), folder="api")

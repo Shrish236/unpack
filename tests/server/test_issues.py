@@ -96,6 +96,20 @@ async def test_ignored_issue_returns_only_when_it_keeps_happening(ana, ben) -> N
     assert (await _repo(ana))["issues"][0]["id"] == iid
 
 
+@pytest.mark.parametrize("ignored", [False, True])
+async def test_a_problem_whose_sessions_are_deleted_goes_but_a_decision_stays(ana, ben, ignored) -> None:
+    iid = await _issue(ana, ben)
+    if ignored:
+        await ana.web.patch(f"/api/issues/{iid}", json={"status": "ignored"})
+    for who in (ana, ben):
+        for s in (await who.web.get("/api/sessions")).json()["sessions"]:
+            await who.web.delete(f"/api/sessions/{s['id']}")
+    async with session_scope() as db:
+        await group_repo(db, 1)
+        left = [(i.public_id, i.status, i.sessions) for i in (await db.execute(select(Issue))).scalars()]
+    assert left == ([(iid, "ignored", 0)] if ignored else [])
+
+
 async def test_upload_queues_grouping_and_worker_makes_a_fix(ana, ben, ai) -> None:
     from server.app.jobs import queue
     from server.app.jobs.handlers import dispatch

@@ -5,6 +5,7 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from sqlalchemy import func, select, text, update
 
 from server.app.analysis.group import group_repo
@@ -180,6 +181,21 @@ async def test_checks_can_run_again_on_the_server(ana) -> None:
     assert [f["type"] for f in detail["findings"]] == [f["type"] for f in lost]
 
 
+@pytest.mark.parametrize("verdict", ["justified", "not_reviewed"])
+async def test_checking_again_keeps_what_the_ai_said(ana, verdict) -> None:
+    from server.app.jobs.handlers import dispatch
+
+    said = {"verdict": verdict, "verdict_reason": "There was no other way."}
+    by_ai = {"type": "shortcut", "check": "shortcut", "check_version": 1, "title": "A check was switched off", "steps": [2], "turn": 1, "confidence": "ai_review", "verdict": "real_problem"}
+    body = upload(rule_break())
+    [rule] = [f for f in body["findings"] if f["type"] == "rule_broken"]
+    sent = await send(await ana.laptop(), body | {"findings": [rule | said, by_ai]})
+    await dispatch("recheck", {"session_id": 1})
+    detail = (await ana.web.get(f"/api/sessions/{sent.json()['id']}")).json()
+    assert {(f["type"], f["verdict"], f["verdict_reason"]) for f in detail["findings"]} == {
+        ("rule_broken", verdict, "There was no other way."), ("shortcut", "real_problem", "")}
+
+
 async def test_a_better_check_reaches_old_sessions_by_itself(ana, monkeypatch) -> None:
     from sqlalchemy import text
 
@@ -290,6 +306,22 @@ async def test_an_emptied_folder_is_no_longer_a_repository(ana) -> None:
     await send(laptop, upload(clean(), owner="local", repo="fix-1"))
     await send(laptop, upload(clean()))
     assert [r["name"] for r in (await ana.web.get("/api/repos")).json()] == ["acme/shop"]
+
+
+async def test_a_session_that_moves_changes_both_repositories(ana) -> None:
+    """Otherwise the old one would go on counting problems of a session that it no longer has."""
+    laptop = await ana.laptop()
+    await send(laptop, upload(rule_break(), repo="old"))
+    async with session_scope() as db:
+        await db.execute(text("DELETE FROM jobs"))
+    await send(laptop, upload(rule_break(), repo="new"))
+    async with session_scope() as db:
+        waiting = (await db.execute(text("SELECT payload->>'repo_id' FROM jobs WHERE type = 'group_repo'"))).scalars().all()
+        assert len(set(waiting)) == 2
+        await db.execute(text("DELETE FROM jobs"))
+    await send(laptop, upload(clean(), repo="new"))
+    async with session_scope() as db:
+        assert (await db.execute(text("SELECT count(*) FROM jobs WHERE type = 'group_repo'"))).scalar_one() == 1
 
 
 async def test_what_the_summary_says_about_who_ran_it_is_a_guess(ana) -> None:

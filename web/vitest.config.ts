@@ -12,6 +12,6 @@ export default defineConfig({
     setupFiles: "tests/setup.ts",
     restoreMocks: true,
     // Raise these when more is covered. Lowering them means that something is no longer tested.
-    coverage: { include: ["src/**"], exclude: ["src/main.tsx"], reporter: ["text"], thresholds: { statements: 90, lines: 90, branches: 85, functions: 90 } },
+    coverage: { include: ["src/**"], exclude: ["src/main.tsx"], reporter: ["text"], thresholds: { statements: 95, lines: 95, branches: 90, functions: 93 } },
   },
 });

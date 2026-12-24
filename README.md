@@ -140,7 +140,8 @@ make dev-worker
 make test lint
 ```
 
-The tests need Postgres. Real sessions are private and never belong in this repository; examples in tests are made up.
+The tests need Postgres, but no Kiro account and no credits: sessions and AI answers are stored files. [How they work](tests/README.md), and
+how to change behaviour on purpose. Real sessions are private and never belong in this repository; examples in tests are made up.
 
 To judge how often the checks are right, make a review page from labelled sessions, press Right or Wrong in the browser, and score the answers:
 

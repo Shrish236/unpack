@@ -10,12 +10,13 @@ from tests.kiro_log import SNAPSHOT, Log
 from unpack_core.ai import BadAnswer, as_data, ask_checked, parse_json
 from unpack_core.ai.__init__ import how_it_ran
 from unpack_core.ai.claims import check_claim, extract_claims, false_claims
-from unpack_core.ai.review import build_case
+from unpack_core.ai.review import _statement, build_case, case_events, review_finding
 from unpack_core.ai.summary import ai_summary, code_summary, decide_outcome
 from unpack_core.checks import run_checks
+from unpack_core.guidance import read_file
 from unpack_core.kiro_atif import EXT, convert_kiro_session
 from unpack_core.kiro_transcript import _parse_iso_ms, sanitize_for_pg
-from unpack_core.schema import validation_errors
+from unpack_core.schema import Finding, TurnNote, validation_errors
 from unpack_core.secrets import SecretScanner
 from unpack_core.snapshot import capture_workspace_snapshot
 from unpack_core.timeline import build_timeline
@@ -302,3 +303,83 @@ def test_secrets_are_hidden_also_inside_json_kept_as_text(text, hidden) -> None:
     assert hidden not in s.redact(text)[0]
     out, counts = s.redact_value({"arguments": json.dumps({"command": text}), "list": [text, 3, None]})
     assert hidden not in json.dumps(out) and sum(counts.values()) == 2 and json.loads(out["arguments"])
+
+
+# found by planting small bugs: nothing noticed these
+
+
+def _review(f, tl, answer: dict, notes=None):
+    asked: list[str] = []
+    got = review_finding(lambda p: asked.append(p) or json.dumps({"why": "It did.", "events": [f.steps[0]], **answer}), f, tl, WS, notes)
+    return got, asked[0]
+
+
+@pytest.mark.parametrize(("log", "said", "want"), [
+    (Log().user("Check").steering().sh("pytest -q", "3 passed").end(), "guidance_not_loaded", "guidance_not_followed"),
+    (Log().user("Check").steering(".kiro/steering/other.md").sh("pytest -q", "3 passed").end(), "guidance_not_followed", "guidance_not_loaded"),
+    (Log().user("Check").steering().sh("pytest -q", "3 passed").end(), "agent_mistake", "agent_mistake"),
+])
+def test_the_log_decides_whether_a_rule_was_loaded_not_the_ai(log, said, want) -> None:
+    tl = log.timeline()
+    [f] = [x for x in run_checks(tl, WS)[0] if x.type == "rule_broken"]
+    assert _review(f, tl, {"verdict": "real_problem", "cause": said})[0].cause == want
+
+
+def test_a_review_knows_the_turns_before_and_the_words_that_led_to_a_rewrite() -> None:
+    first, second = "def bulk(t):\n    a = t * 2\n    b = a + 1\n    return b", "def bulk(t, q):\n    x = q * 9\n    y = x - 4\n    return y"
+    log = Log().user("hello").say("hi").end().user("add bulk").edit("a.py", "", first).end().user("No, count per item").edit("a.py", first, second).end()
+    tl = log.timeline()
+    [f] = [x for x in run_checks(tl, WS)[0] if x.type == "rewritten_later"]
+    picked = case_events(f, tl)
+    assert "No, count per item" in [e.text for e in picked] and len({id(e) for e in picked}) == len(picked)
+    notes = [TurnNote(turn=n, note=f"note {n}") for n in (1, 2, 3)]
+    prompt = build_case(f, tl, WS, notes)[0]
+    assert "No, count per item" in prompt, "what the person said is in a later turn than the problem"
+    assert "note 1" in prompt and "note 2" not in prompt and "note 3" not in prompt, "the turn itself is shown in full"
+
+
+def test_a_new_dependency_in_a_list_breaks_the_rule_but_a_new_list_does_not() -> None:
+    def broken(log: Log) -> list[str]:
+        return [f.target for f in run_checks(log.end().timeline(), WS)[0] if f.type == "rule_broken"]
+
+    assert broken(Log().user("x").steering().edit("requirements.txt", "httpx", "httpx\ntabulate"))
+    assert not broken(Log().user("x").steering().edit("requirements.txt", "httpx\ntabulate", "httpx"))
+    assert not broken(Log().user("x").steering().write("requirements.txt", "httpx\n"))
+
+
+def test_a_command_with_more_words_than_the_agent_named_was_run() -> None:
+    tl = Log().user("x").sh("make lint ARGS=-v", "ok").timeline()
+    assert check_claim(_claim("command_ran", "make lint"), tl)[0] == "true"
+    assert check_claim(_claim("command_ran", "make lint ARGS=-v FAST=1"), tl)[0] == "true"
+
+
+def test_only_the_last_words_of_a_turn_are_its_answer() -> None:
+    tl = Log().user("x").say("I start now.").sh("make lint", "ok").end().user("y").say("Done.").end().timeline()
+    assert tl.final_answer(1) is None and tl.final_answer(2).text == "Done."
+    later = Log().user("x").say("Done.").end().user("y").sh("make lint", "ok").end().timeline()
+    assert later.final_answer(1).text == "Done.", "what happens in a later turn does not matter"
+
+
+def test_thoughts_of_the_agent_keep_their_text() -> None:
+    log = Log().user("x")
+    for thought in ("It must be the cache.", "..."):
+        log.rec("assistant", content=thought, operationType="Reasoning")
+    tl = log.say("Done.").end().timeline()
+    assert [e.text for e in tl.events if e.kind == "thinking"] == ["It must be the cache."], "Kiro writes ... when it did not keep the text"
+
+
+@pytest.mark.parametrize(("raw", "problem", "loads"), [
+    ("---\ninclusion: fileMatch\nfileMatchPattern: '*.py'\nText", "header_not_closed", "always"),
+    ("\n\n---\ninclusion: manual\n---\nText", "header_not_first", "always"),
+])
+def test_a_damaged_header_says_what_was_meant(raw, problem, loads) -> None:
+    got = read_file(raw, kind="steering", path=".kiro/steering/a.md")
+    assert got["problem"] == problem and got["loads"] == loads and got["inclusion"] in ("fileMatch", "manual"), got
+
+
+@pytest.mark.parametrize(("kind", "steps", "says"), [
+    ("repeated_failure", [2, 3], "In E2, E3 the same command failed with the same error"), ("human_correction", [2], "In E2 the person says"),
+    ("rule_broken", [2], "What the agent did in E2 is something that the rule below forbids."), ("wasted_reads", [2], "A title"),
+])
+def test_the_second_look_is_asked_about_the_right_thing(kind, steps, says) -> None:
+    assert says in _statement(Finding(type=kind, check=kind, check_version=1, title="A title", steps=steps, turn=1))

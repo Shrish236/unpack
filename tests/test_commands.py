@@ -300,6 +300,24 @@ def test_status_shows_what_needs_attention(home, repo, server, capsys, monkeypat
         assert part in out, out
 
 
+@pytest.mark.parametrize(("own", "stopped", "says"), [
+    (True, False, ", on this computer"), (True, True, ", not running: run `unpack server start`"), (False, False, ""),
+])
+def test_status_says_where_the_server_is(home, capsys, monkeypatch, calls, own, stopped, says) -> None:
+    monkeypatch.setattr(local_server, "exists", lambda: True)
+    monkeypatch.setattr(local_server, "running", lambda: not stopped)
+    monkeypatch.setattr(local_server, "url", lambda: main.paths.server_url() if own else "http://localhost:1")
+    main.main(["status"])
+    line = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("  Server"))
+    assert line == f"  Server       {main.paths.server_url()}{says}"
+
+
+def test_a_program_that_fails_is_not_taken_for_a_success() -> None:
+    assert service._run("true") == (True, "")
+    assert service._run("sh", "-c", "echo no bus >&2; exit 1") == (False, "no bus")
+    assert service._run("/no/such/program")[0] is False
+
+
 def test_setup_start_and_stop(server, calls, capsys, monkeypatch) -> None:
     monkeypatch.setattr(main, "kiro_binary", lambda: None)
     server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}

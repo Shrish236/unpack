@@ -648,7 +648,7 @@
     "skill_not_loaded": 2,
     "untested_edit": 2
    },
-   "cli": "0.3.16",
+   "cli": "0.0.0",
    "converter": 9,
    "prompts": 9
   }

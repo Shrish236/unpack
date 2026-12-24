@@ -84,3 +84,12 @@ def test_stored_sessions_are_made_up() -> None:
     for path in replay.MOCKS.rglob("*.json"):
         found = re.findall(r"/(?:Users|home)/\w+|sk_live_\w+|gh[pousr]_\w{20,}|AKIA\w{16}|[\w.]+@(?!(?:example|test)\.)[\w-]+\.(?:com|org|io|dev)\b", path.read_text())
         assert not found, f"{path.name}: {found[:3]}"
+
+
+def test_who_wants_to_send_numbers_only_sends_no_text(home) -> None:
+    """The setting on the website, for all repositories. `capture: metadata` in one repository is tested in test_cli.py."""
+    body, _, _ = replay.run(home, replay.load("custom-agent"), metadata_only=True)
+    assert body["capture_mode"] == "metadata" and body["guidance"] is None and body["findings"]
+    text = json.dumps(body)
+    for word in ("loyalty", "pytest", "npm run migrate", "src/pricing.py"):
+        assert word not in text

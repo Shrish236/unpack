@@ -1,3 +1,3 @@
 """The Unpack command-line program."""
 
-__version__ = "0.3.16"
+__version__ = "0.3.17"
