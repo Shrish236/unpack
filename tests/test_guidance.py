@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from cli import main
+from cli.runner import merge_snapshots
 from tests.kiro_log import ROOT, STEERING, Log
 from unpack_core.checks import run_checks
 from unpack_core.checks.skills import skill_use
@@ -88,6 +90,49 @@ def test_places_and_same_names(tmp_path) -> None:
     hidden = {p for p, g in got.items() if g[1] == "same_name"}
     assert hidden == {".kiro/skills/a/SKILL.md", ".agents/skills/b/SKILL.md", "~/.kiro/skills/c/SKILL.md", ".kiro/skills/d/SKILL.md"}
     assert got["AGENTS.md"] == ("always", "")
+
+
+def test_a_nested_skill_may_reach_the_agent_in_another_way(tmp_path) -> None:
+    head = "---\nname: {}\ndescription: x y\n---\n"
+    files = {
+        ".kiro/skills/top/SKILL.md": head.format("top") + "For refunds read refunds/SKILL.md.\n", ".kiro/skills/top/refunds/SKILL.md": head.format("refunds"),
+        ".kiro/skills/top/lost/SKILL.md": head.format("lost"), ".kiro/skills/group/deep/SKILL.md": head.format("deep"),
+        ".kiro/skills/group/bare/SKILL.md": "No header.\n", ".kiro/skills/x/node_modules/y/SKILL.md": head.format("y"), "shared/linked/SKILL.md": head.format("linked"),
+    }
+    (tmp_path / ".kiro/skills").mkdir(parents=True)
+    (tmp_path / ".kiro/skills/linked").symlink_to(tmp_path / "shared/linked")
+
+    def _got(more: dict[str, str]) -> dict[str, tuple[str, str]]:
+        return {i["path"].removeprefix(".kiro/skills/"): (i["loads"], i["problem"]) for i in _write(tmp_path, files | more)["skills"]}
+
+    alone = {"top/SKILL.md": ("on_description", ""), "linked/SKILL.md": ("on_description", ""), "top/refunds/SKILL.md": ("on_request", "part_of_skill"),
+             "top/lost/SKILL.md": ("never", "not_mentioned"), "group/deep/SKILL.md": ("never", "wrong_place"), "group/bare/SKILL.md": ("never", "wrong_place")}
+    assert _got({}) == alone
+    # `*` is one folder, so this agent doesn't get the nested ones either.
+    assert _got({".kiro/agents/a.json": '{"resources": ["skill://.kiro/skills/*/SKILL.md", {"type": "x"}]}', ".kiro/agents/broken.json": "{"}) == alone
+    for where, agent in (
+        (".kiro/agents/a.json", '{"resources": ["file://README.md", "skill://.kiro/skills/**/SKILL.md"]}'),
+        (".kiro/agents/a.json", json.dumps({"resources": [f"skill://{tmp_path}/.kiro/skills/**/SKILL.md"]})),
+        ("home/.kiro/agents/a.md", "---\nname: a\nresources:\n  - skill://./.kiro/skills/group/*/SKILL.md\n---\nHelp.\n"),
+    ):
+        (tmp_path / ".kiro/agents/a.json").unlink(missing_ok=True)
+        got = _got({where: agent})
+        assert got["group/deep/SKILL.md"] == ("on_request", "agent_only") and got["group/bare/SKILL.md"] == ("never", "wrong_place"), where
+
+
+def test_what_an_older_version_said_about_a_nested_skill_is_looked_at_again() -> None:
+    old = {"path": ".kiro/skills/g/deep/SKILL.md", "content_hash": "1", "loads": "never", "problem": "wrong_place"}
+    now = old | {"loads": "on_request", "problem": "agent_only"}
+    assert merge_snapshots({"skills": [old]}, {"skills": [now]})["skills"] == [now]
+    assert merge_snapshots({"skills": [old]}, {"skills": [now | {"content_hash": "2"}]})["skills"] == [old], "another text is another file"
+
+
+def test_only_a_skill_that_nothing_leads_to_is_reported() -> None:
+    skill = {"path": ".kiro/skills/g/deep/SKILL.md", "kind": "skill", "scope": "workspace", "name": "deep", "description": "deep work", "text": "", "loads": "never", "problem": "wrong_place"}
+    log = Log().user("Do the deep work").edit("a.py", "1", "2")
+    assert _found(log, skill) == [("guidance_never_loads", skill["path"])]
+    assert _found(Log().user("x").read(skill["path"]), skill) == [], "the agent read it, so it did get it"
+    assert _found(log, skill | {"loads": "on_request", "problem": "agent_only", "problem_detail": "`a`"}) == []
 
 
 def test_patterns() -> None:
@@ -176,12 +221,12 @@ def test_check_command(tmp_path, monkeypatch, capsys) -> None:
 
 
 def test_summary_is_told_what_was_loaded_and_read() -> None:
-    from unpack_core.ai.summary import short_timeline
+    from unpack_core.ai.summary import evidence
 
     uri = {"_meta": {"kiro": {"disclosedContext": {"type": "steering", "uri": f"file://{ROOT}/{AUTO['path']}"}}}}
     log = Log().user("What are the rules?").tool("load_resource", {"id": "steering::database-moves"}, "Text", **uri).read("src/a.py").say("Two.").end()
-    text, _ = short_timeline(log.timeline())
-    assert "SKILL" in text and "1 file reads" in text and AUTO["path"] in text
+    text = evidence(log.timeline(), [], [])
+    assert "SKILL" in text and "READ src/a.py -> ok" in text and AUTO["path"] in text
 
 
 @pytest.mark.parametrize(("text", "kind", "value"), [

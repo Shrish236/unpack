@@ -32,7 +32,10 @@ PROBLEMS = {
     "bad_name": "the name {x} is not allowed: only small letters, digits and single hyphens, at most 64 characters, and not only a number",
     "no_description": "it has no description, and the description is what decides when it loads",
     "long_description": "its description has {x} characters, and the limit is 1024",
-    "wrong_place": "it is nested too deep; a skill must be directly in a folder of its own under `skills`",
+    "wrong_place": "it is nested too deep; the agent looks only for `skills/<name>/SKILL.md`, and no custom agent lists this file",
+    "not_mentioned": "it lies inside the skill `{x}`, and that skill doesn't mention it",
+    "part_of_skill": "it is a part of the skill `{x}`, which points to it",
+    "agent_only": "only the custom agent {x} gets it",
     "wrong_file_name": "the file is called {x} and must be called SKILL.md",
     "same_name": "{x} has the same name and is used instead",
     "no_pattern": "it should load for matching files, but gives no `fileMatchPattern`",
@@ -177,6 +180,77 @@ def mark_same_names(steering: list[dict[str, Any]], skills: list[dict[str, Any]]
     for item in offered:
         if (winner := best[item["name"]][1]) is not item:
             item |= {"loads": "never", "problem": "same_name", "problem_detail": f"`{winner['path']}`"}
+
+
+NO_PROBLEM = {"part_of_skill", "agent_only"}  # said for information
+
+
+Agents = dict[str, dict[str, list[str]]]  # name -> {"skills": patterns, "files": patterns}, written like the paths of the guidance
+DEFAULT_AGENTS = {"", "unknown", "vibe", "default", "kiro_default", "spec"}  # Kiro's own, which list no files
+
+
+def agent_file(raw: str, *, is_json: bool) -> tuple[str, dict[str, list[str]]] | None:
+    """The name in a custom agent's own file (or nothing), and the files that it lists under `resources`. Kiro treats the two kinds differently:
+    `file://` is given to the agent in full when it starts, and the log doesn't say so; of `skill://` it gets the name and the description."""
+    try:
+        data = json.loads(raw) if is_json else _yaml(split_header(raw)[0])
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    listed = [r.strip() for r in data["resources"] if isinstance(r, str)] if isinstance(data.get("resources"), list) else []
+    return str(data.get("name") or "").strip(), {kind: [r.split("://", 1)[1] for r in listed if r.startswith(start) and r != start]
+                                                 for kind, start in (("skills", "skill://"), ("files", "file://"))}
+
+
+def for_agents(snapshot: dict[str, Any], names: list[str]) -> dict[str, Any]:
+    """The guidance as the agents of one session had it. What an agent's own file lists reaches that agent, however the file is written.
+    Kiro's usual steering and skills still load beside it."""
+    agents: Agents = snapshot.get("agents") or {}
+    files = [p for n in names for p in agents.get(n, {}).get("files", [])]
+    skills = [p for n in names for p in agents.get(n, {}).get("skills", [])]
+    out = {k: v for k, v in snapshot.items() if k != "agent_docs"}
+    if not files and not skills:
+        return out
+
+    def _seen(item: dict[str, Any]) -> dict[str, Any]:
+        if covers(files, item["path"]):
+            return item | {"loads": "always", "problem": "", "problem_detail": "", "given_by": ", ".join(n for n in names if n in agents)[:200]}
+        if item["kind"] == "skill" and item["loads"] != "on_description" and covers(skills, item["path"]):
+            again = read_file(item["header"] + item["text"], kind="skill", path=".kiro/skills/x/SKILL.md")["problem"]
+            if again in ("", "bad_name", "long_description"):
+                return item | {"loads": "on_description", "problem": "", "problem_detail": ""}
+        return item
+
+    docs = [i for i in map(_seen, [*snapshot.get("repo_docs", []), *snapshot.get("agent_docs", [])])]
+    out["steering"] = [*map(_seen, snapshot.get("steering", [])), *(i | {"kind": "steering"} for i in docs if i.get("given_by") and i["kind"] != "skill")]
+    out["skills"] = [*map(_seen, snapshot.get("skills", [])), *(i for i in docs if i["kind"] == "skill" and (i.get("given_by") or covers(skills, i["path"])))]
+    out["repo_docs"] = [i for i in snapshot.get("repo_docs", []) if not covers(files, i["path"])]
+    return out
+
+
+def mark_reachable(steering: list[dict[str, Any]], skills: list[dict[str, Any]], agents: Agents) -> None:
+    """A file that the agent doesn't find by itself may still reach it: through a custom agent that lists it, or through the skill it lies in."""
+    for item in [*steering, *skills]:
+        by = [name for name, listed in agents.items() if covers(listed["files"], item["path"])]
+        if by and item["loads"] == "never":
+            item |= {"loads": "on_request", "problem": "agent_only", "problem_detail": ", ".join(f"`{n}`" for n in sorted(by))[:300]}
+    texts = {i["path"]: i["text"] for i in skills if i["loads"] == "on_description"}
+    for item in skills:
+        if item["problem"] not in ("wrong_place", "bad_name", "long_description"):
+            continue
+        path = item["path"]
+        here = read_file(item["header"] + item["text"], kind="skill", path=".kiro/skills/x/SKILL.md")["problem"]
+        by = [name for name, listed in agents.items() if covers(listed["skills"], path)]
+        if by and here in ("", "bad_name", "long_description"):  # Kiro asks less of a skill that is listed
+            item |= {"loads": "on_request", "problem": "agent_only", "problem_detail": ", ".join(f"`{n}`" for n in sorted(by))[:300]}
+            continue
+        base, _, rest = path.partition("skills/")
+        around = f"{base}skills/{rest.split('/')[0]}/SKILL.md"
+        if item["problem"] == "wrong_place" and around in texts:
+            inner = rest.split("/")[1:-1]
+            named = any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", texts[around]) for n in (inner[-1], item["name"]))
+            item |= {"problem": "part_of_skill" if named else "not_mentioned", "problem_detail": rest.split("/")[0], "loads": "on_request" if named else "never"}
 
 
 def explain(item: dict[str, Any]) -> str:

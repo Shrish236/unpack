@@ -1,4 +1,4 @@
-"""Watches session logs, checks them, and queues the results. One session at a time, at low priority."""
+"""Watches session logs, checks them, and queues the results. Several sessions at a time, at low priority."""
 
 from __future__ import annotations
 
@@ -9,16 +9,30 @@ import logging
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
+from collections.abc import Callable, Iterable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from unpack_core.ai import PROMPT_VERSION, AIUnavailable
-from unpack_core.ai.claims import false_claims
-from unpack_core.ai.review import review_finding, worth_reviewing
+from unpack_core.ai.claims import false_claims, wrong_results
+from unpack_core.ai.problems import Problem, as_findings
+from unpack_core.ai.review import (
+    confirm,
+    misread,
+    reports_on,
+    review_finding,
+    take_answers,
+    without_misread,
+    worth_reviewing,
+)
 from unpack_core.ai.summary import ai_summary, code_summary
+from unpack_core.ai.turns import read_turns
 from unpack_core.checks import check_versions, run_checks
+from unpack_core.guidance import for_agents
 from unpack_core.kiro_atif import CONVERTER_VERSION, convert_kiro_session, rfc3339
 from unpack_core.schema import (
     FINDING_FORMAT,
@@ -33,24 +47,27 @@ from unpack_core.strip import without_text
 from unpack_core.timeline import build_timeline
 from unpack_core.workspace import Workspace, read_repo_facts
 
-from . import __version__
+from . import __version__, paths
 from .git_info import commit_at, current_branch
-from .kiro.ai import DAILY_CREDITS, KiroAI
+from .kiro.ai import AT_ONCE, DAILY_CREDITS, KiroAI
+from .kiro.origins import Origins
 from .kiro.sessions import (
+    Project,
+    find_project,
     is_internal_eval_path,
     read_session,
     read_unpack_yml_mode,
-    resolve_repo_for_workspace,
     session_logs,
+    starter_places,
 )
-from .power import on_battery
+from .kiro.worktrees import Worktrees
 from .store import Store
 
 log = logging.getLogger("unpack.runner")
 IDLE_SECONDS = 15 * 60
-IMPORT_DAYS = 90
+IMPORT_DAYS = 90  # `unpack days` changes it
 AI_REST_SECONDS = 10 * 60
-KINDS = ("steering", "skills", "repo_docs")
+KINDS = ("steering", "skills", "repo_docs", "agent_docs")
 
 
 def strip_text(findings: list[Finding], summary: SessionSummary) -> None:
@@ -60,8 +77,8 @@ def strip_text(findings: list[Finding], summary: SessionSummary) -> None:
         f.title = f.type.replace("_", " ").capitalize()
         f.target = ""
         f.data = {k: v for k, v in f.data.items() if isinstance(v, (int, float, bool))}
-    summary.goal = summary.summary = summary.main_cause = summary.outcome_reason = ""
-    summary.files_changed, summary.check_ideas = [], []
+    summary.goal = summary.summary = summary.main_cause = summary.outcome_reason = summary.started_by_why = ""
+    summary.files_changed, summary.check_ideas, summary.turn_notes = [], [], []
 
 
 def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
@@ -74,7 +91,7 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
     if not rev:
         return None
     names = (_git("ls-tree", "-r", "--name-only", "-z", rev) or b"").decode(errors="replace").split("\0")
-    wanted = [n for n in names if n.startswith((".kiro/steering/", ".kiro/skills/", ".agents/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")]
+    wanted = [n for n in names if n.startswith((".kiro/agents/", ".kiro/steering/", ".kiro/skills/", ".agents/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")]
     with tempfile.TemporaryDirectory() as tmp:
         if wanted:
             data = _git("archive", "--format=tar", rev, "--", *wanted[:300])
@@ -82,20 +99,36 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
                 return None
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                 tar.extractall(tmp, filter="data")
-        # Personal guidance files have no history, so they are left out rather than guessed.
-        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none/.kiro")
+        # Personal guidance files have no history, so they are left out rather than guessed. Personal agents may list a skill of the repository.
+        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none/.kiro", agents_dir=Path.home() / ".kiro")
+
+
+def _outdated(item: dict[str, Any]) -> bool:
+    """Noted by a version that didn't say how a file loads (before 0.2.2), or that didn't know every way to a nested skill (before 0.3.11)."""
+    return "loads" not in item or item.get("problem") == "wrong_place"
 
 
 def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
     """The guidance seen first, plus files that appeared later. Edits made during a session don't count against it."""
-    out = {**now, "git": first.get("git") or now.get("git")}
+    out = {**now, "git": first.get("git") or now.get("git"), "agents": {**now.get("agents", {}), **first.get("agents", {})},
+           "agents_seen": first.get("agents_seen", [])}
     for kind in KINDS:
         old = {i["path"]: i for i in first.get(kind, [])}
         fresh = {i["path"]: i for i in now.get(kind, [])}
-        # A version of Unpack before 0.2.2 did not note how a file loads.
-        kept = [fresh[p] if "loads" not in i and fresh.get(p, {}).get("content_hash") == i["content_hash"] else i for p, i in old.items()]
+        kept = [fresh[p] if _outdated(i) and fresh.get(p, {}).get("content_hash") == i["content_hash"] else i for p, i in old.items()]
         out[kind] = [*kept, *({**i, "came_later": True} for p, i in fresh.items() if p not in old)]
     return out
+
+
+def at_once[T, R](fn: Callable[[T], R], items: Iterable[T]) -> list[R]:
+    """The results in order. After a failure nothing new is begun, and the failure is raised."""
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        jobs = [pool.submit(fn, x) for x in items]
+        try:
+            return [j.result() for j in jobs]
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
 
 
 class NotSendable(ValueError):
@@ -109,14 +142,21 @@ class Runner:
         self.settings = settings or {}
         self.ask = ask
         self.focus = focus.lower() if focus else None  # look at this repository alone
+        self.looked: set[str] = set()
+        self.reviews: dict[str, Future[bool]] = {}  # sessions that AI reads now
+        self._pool = ThreadPoolExecutor(AT_ONCE, thread_name_prefix="review")
+        self._stop = threading.Event()
+        self._no_ai = False  # it could not be used in this round
         self._repo_of: dict[tuple[str, ...], str] = {}
+        self.worktrees = Worktrees(kiro_dir)
+        self.origins = Origins(kiro_dir)
         self.started = float(store.note("first_run") or 0)
         if not self.started:
             self.started = time.time()
             store.set_note("first_run", str(self.started))
         if store.note("version") != __version__:  # a new version may manage what the last one could not
             with store.tx() as db:
-                db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed' OR id IN (SELECT session_id FROM uploads WHERE dead = 1)")
+                db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed' OR why = 'not in a git repository' OR id IN (SELECT session_id FROM uploads WHERE dead = 1)")
             store.set_note("version", __version__)
         reads = f"{CONVERTER_VERSION}.{PROMPT_VERSION}"
         if store.note("converter") != reads:  # more is read from a session than before, so all are looked at once more
@@ -132,49 +172,70 @@ class Runner:
         limit = float(self.settings.get("daily_credits", DAILY_CREDITS))
         # Old sessions may use half of the day's credits, so that today's work is always reviewed.
         if self.ask or not imported:
-            return self.ask or KiroAI(self.store, limit=limit)
-        return KiroAI(self.store, limit=limit / 2, at_limit="old sessions may use half of today's credits, and have")
+            return self.ask or KiroAI(self.store, limit=limit, stop=self._stop)
+        return KiroAI(self.store, limit=limit / 2, at_limit="old sessions may use half of today's credits, and have", stop=self._stop)
 
     def left_out(self, repo: str) -> str:
         """Why a repository is not looked at; empty if it is."""
-        if repo.lower() in {str(r).lower() for r in self.settings.get("excluded_repos", [])}:
+        own = paths.load_config()  # `unpack ignore` counts at once, also for a session that is being read
+        if repo.lower() in {str(r).lower() for r in (*self.settings.get("excluded_repos", []), *own.get("excluded_repos", []))}:
             return "repository opted out"
-        only = {str(r).lower() for r in self.settings.get("only_repos", [])}
+        only = {str(r).lower() for r in own.get("only_repos") or self.settings.get("only_repos", [])}
         return "repository not chosen" if only and repo.lower() not in only else ""
+
+    def too_old(self, mtime: float) -> bool:
+        days = self.settings.get("import_days", IMPORT_DAYS)  # 0: no limit
+        return bool(days) and time.time() - mtime > days * 86400
+
+    def to_do(self) -> tuple[int, int]:
+        """Sessions not looked at yet, and those that are too old to be."""
+        known = {r["dir"] for r in self.store.rows("SELECT dir FROM sessions")}
+        new = [self.too_old(mtime) for folder, _, mtime in session_logs(self.kiro_dir) if str(folder) not in known]
+        return new.count(False), new.count(True)
 
     def _in_focus(self, folder: Path) -> bool:
         if self.focus is None:
             return True
         try:
-            places = tuple(str(p) for p in json.loads((folder / "session.json").read_text(encoding="utf-8", errors="replace")).get("workspacePaths") or [] if p)
+            meta = json.loads((folder / "session.json").read_text(encoding="utf-8", errors="replace"))
+            places = tuple(str(p) for p in meta.get("workspacePaths") or [] if p)
         except (OSError, ValueError, AttributeError):
             return False
         if places not in self._repo_of:
-            _, ref = resolve_repo_for_workspace(list(places))
-            self._repo_of[places] = f"{ref['owner']}/{ref['name']}".lower() if ref else ""
+            project = find_project(list(places), lambda: (folder / "messages.jsonl").read_text(encoding="utf-8", errors="replace"),
+                                   self.worktrees, lambda: starter_places(folder, meta))
+            name = f"{project.ref['owner']}/{project.ref['name']}".lower()
+            if project.kind != "repo" or len(places) > 1:
+                return name == self.focus  # another session in the same folder may belong elsewhere
+            self._repo_of[places] = name
         return self._repo_of[places] == self.focus
 
-    def tick(self, budget_s: float = 20.0) -> int:
-        """Look once. New work goes first, then finished sessions that wait for AI, then old ones."""
+    def tick(self, budget_s: float = 20.0, wait_for_ai: bool = True) -> int:
+        """Look once. The fixed checks, which are quick, go through all sessions, the newest first. AI then reads several sessions at the same time.
+        Without `wait_for_ai` it goes on reading after this returns."""
         end = time.monotonic() + budget_s
+        self._no_ai = False
+        self._reap()
+        if not wait_for_ai:
+            self._begin_reviews()
         now = time.time()
         known = {r["dir"]: r for r in self.store.rows("SELECT id, dir, size, mtime, state, imported, ai FROM sessions")}
         live, old = [], []
         for folder, size, mtime in session_logs(self.kiro_dir):
+            if folder.name in self.reviews:
+                continue  # looked at again when that is done
             row = known.get(str(folder))
             changed = row is None or row["size"] != size
             finishing = row is not None and row["state"] == "open" and now - mtime >= self.idle_seconds
             if not (changed or finishing):
                 continue
-            if row is None and now - mtime > IMPORT_DAYS * 86400:
+            if row is None and self.too_old(mtime):
                 continue
             if not self._in_focus(folder):
                 continue
             imported = bool(row["imported"]) if row else mtime < self.started - self.idle_seconds
             (old if imported else live).append((mtime, folder, size, imported))
         done = 0
-        if old and self.focus is None and on_battery():  # today's work is still checked; the import of old sessions can wait for power
-            old = []
         if self.settings.get("ai", True) is not False and self.store.rows("SELECT 1 FROM sessions WHERE ai = 'off' AND state = 'finished' LIMIT 1"):
             with self.store.tx() as db:  # AI was turned on again: what was checked without it gets its review
                 db.execute("UPDATE sessions SET ai = 'waiting' WHERE ai = 'off' AND state = 'finished'")
@@ -182,46 +243,70 @@ class Runner:
             for mtime, folder, size, imported in sorted(group, reverse=True, key=lambda x: x[0]):
                 if time.monotonic() > end:
                     return done
-                self._safely(folder, size, mtime, imported)
+                self._safely(folder, size, mtime, imported, later=True)
                 done += 1
-            if group is live:
-                done += self._ai_backlog(end)
+                if not wait_for_ai:
+                    self._begin_reviews()
+        if not wait_for_ai:
+            self._begin_reviews()
+            return done
+        while (time.monotonic() <= end and self._begin_reviews()) or self.reviews:
+            wait(self.reviews.values(), return_when=FIRST_COMPLETED)
+            done += self._reap()
         return done
 
-    def _safely(self, folder: Path, size: int, mtime: float, imported: bool) -> None:
+    def close(self) -> None:
+        """Ends the reviews at their next question. What was answered is kept, so they go on from there later."""
+        self._stop.set()
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+    def _reap(self) -> int:
+        """Forgets the reviews that have ended. Returns how many of them got through."""
+        ended = [self.reviews.pop(sid) for sid, job in list(self.reviews.items()) if job.done()]
+        return sum(not j.cancelled() and j.result() for j in ended)
+
+    def _safely(self, folder: Path, size: int, mtime: float, imported: bool, later: bool = False) -> None:
         try:
-            self.process(folder, size, mtime, imported)
+            self.process(folder, size, mtime, imported, later)
         except Exception as exc:  # one broken session must not stop the others
             why = f"not valid: {exc}" if isinstance(exc, NotSendable) else type(exc).__name__
             log.warning("session %s could not be analysed: %s", folder.name, why)
             self.store.save_session(folder.name, dir=str(folder), size=size, mtime=mtime, state="failed", why=why,
                                     imported=int(imported))
 
-    def _ai_backlog(self, end: float) -> int:
-        """Finished sessions still waiting for AI, those with the most measured problems first."""
-        done = 0
-        rest = f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)}"  # a new day or a new limit ends the rest
-        until, _, why = self.store.note("ai_rest").partition(" ")
-        if self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == rest and time.time() < float(until):
-            return 0
-        for r in self.store.rows("SELECT dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR lower(repo) = ?) "
-                                 "ORDER BY imported, priority DESC, mtime DESC LIMIT 20", self.focus, self.focus):
-            if time.monotonic() > end:
-                break
-            folder = Path(r["dir"])
-            row = self.store.session(folder.name)
-            if row is None:
-                continue
-            self._safely(folder, row["size"], row["mtime"], bool(row["imported"]))
-            after = self.store.session(folder.name)
-            if after is not None and after["ai"] == "waiting":
-                self.store.set_note("ai_rest", f"{time.time() + AI_REST_SECONDS} {rest}")
-                break  # no credits or no Kiro now; the rest would fare no better
-            done += 1
-        return done
+    def _rest(self) -> str:
+        return f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)}"  # a new day or a new limit ends the rest
 
-    def process(self, folder: Path, size: int, mtime: float, imported: bool = False) -> str:
-        """Analyse one session as far as it has got. Returns its new state."""
+    def _begin_reviews(self) -> bool:
+        """Gives AI finished sessions that wait for it, live ones and those with the most measured problems first. Whether any review is going on."""
+        until, _, why = self.store.note("ai_rest").partition(" ")
+        resting = self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == self._rest() and time.time() < float(until)
+        if self._no_ai or resting or self._stop.is_set() or len(self.reviews) >= AT_ONCE:
+            return bool(self.reviews)
+        for r in self.store.rows("SELECT id, dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR lower(repo) = ?) "
+                                 "ORDER BY imported, priority DESC, mtime DESC LIMIT 200", self.focus, self.focus):
+            if len(self.reviews) >= AT_ONCE:
+                break
+            if r["id"] not in self.reviews:
+                self.reviews[r["id"]] = self._pool.submit(self._review_one, Path(r["dir"]))
+        return bool(self.reviews)
+
+    def _review_one(self, folder: Path) -> bool:
+        row = self.store.session(folder.name)
+        if row is None or self._no_ai or self._stop.is_set():
+            return False
+        self._safely(folder, row["size"], row["mtime"], bool(row["imported"]))
+        after = self.store.session(folder.name)
+        if after is None or after["ai"] != "waiting":
+            return True
+        if not self._stop.is_set():  # no credits or no Kiro now; the rest would fare no better
+            self._no_ai = True
+            self.store.set_note("ai_rest", f"{time.time() + AI_REST_SECONDS} {self._rest()}")
+        return False
+
+    def process(self, folder: Path, size: int, mtime: float, imported: bool = False, later: bool = False) -> str:
+        """Analyse one session as far as it has got, `later` without AI for now. Returns its new state."""
+        self.looked.add(folder.name)
         sid = folder.name
         row = self.store.session(sid)
         base = {"dir": str(folder), "size": size, "mtime": mtime, "imported": int(imported)}
@@ -241,11 +326,10 @@ class Runner:
         places = [str(p) for p in meta.get("workspacePaths") or [] if p]
         if any(is_internal_eval_path(p) for p in places):
             return _skip("Unpack's own review")
-        root, ref = resolve_repo_for_workspace(places)
-        if root is None or ref is None:
-            return _skip("not in a git repository")
+        project = find_project(places, lambda: "\n".join(lines), self.worktrees, lambda: starter_places(folder, meta))
+        root, ref = project.root, project.ref
         repo = f"{ref['owner']}/{ref['name']}"
-        mode = read_unpack_yml_mode(root) or "full"
+        mode = (read_unpack_yml_mode(root) if root else None) or "full"
         if mode == "full" and self.settings.get("metadata_only"):
             mode = "metadata"
         if why := "repository opted out" if mode == "off" else self.left_out(repo):
@@ -257,27 +341,33 @@ class Runner:
             if idle:
                 return _skip("no finished turn")
             # Kept from the very start, before the agent can change its own rules or commit anything.
-            first = self._guidance(row, root, imported, meta)
+            first = self._guidance(row, project, imported, meta)
             self.store.save_session(sid, **base, state="open", repo=repo, snapshot=_pack(first))
             return "open"
         if row is not None and row["state"] == "open" and turns == row["turns"] and not idle:
             self.store.save_session(sid, **base)
             return "open"
 
-        guidance = self._guidance(row, root, imported, meta)
+        guidance = self._guidance(row, project, imported, meta)
+        if guidance is not None:  # Kiro keeps only the agent chosen last, so each one is noted when it is seen
+            guidance["agents_seen"] = list(dict.fromkeys([*guidance.get("agents_seen", []), *filter(None, [str(meta.get("agentMode") or "")])]))
         scanner = SecretScanner(root)
+        for p in places:  # the folder that was opened may hold keys of its own
+            if Path(p) != root and Path(p).is_dir():
+                scanner.env_file_secrets += SecretScanner(Path(p), include_process_env=False).env_file_secrets
         redactions: dict[str, int] = {}
         lines, redactions = scanner.redact_value(lines, redactions)
         subs, redactions = scanner.redact_value(subs, redactions)
-        clean_guidance = scanner.redact_value(guidance, {})[0] if guidance else None
+        clean_guidance = scanner.redact_value(for_agents(guidance, guidance["agents_seen"]), {})[0] if guidance else None
         meta = scanner.redact_value(meta, {})[0]
         git = (guidance or {}).get("git") or {}
         repo_info = {"remote_url": _public_url(ref.get("remote_url")), "commit": git.get("commit"),
-                     "branch": scanner.redact_value(git.get("branch"), {})[0] if git.get("branch") else None}
+                     "branch": scanner.redact_value(git.get("branch"), {})[0] if git.get("branch") else None,
+                     "worktree": project.worktree, "origin": self.origins.of(sid, meta)}
 
         text = convert_kiro_session(session_meta=meta, lines=lines, sub_executions=subs, guidance=clean_guidance, repo=repo_info)
         tl = build_timeline(text)
-        facts = read_repo_facts(root) if not imported else {}  # an old session saw other files
+        facts = read_repo_facts(root) if root and not imported and project.kind != "worktree" else {}  # an old session saw other files
         ws = Workspace.from_snapshot(clean_guidance, facts)
         findings, errors = run_checks(tl, ws)
         summary = code_summary(tl, findings)
@@ -285,7 +375,7 @@ class Runner:
         state, ai = ("finished" if idle else "open"), ""
         if idle:
             answers = self.store.answers()
-            findings, summary, ai = self._review(tl, ws, findings, summary, imported)
+            findings, summary, ai = self._review(tl, ws, findings, summary, imported, later)
             if ai == "waiting" and row is not None and (row["state"], row["ai"], row["size"]) == (state, ai, size) and self.store.answers() == answers:
                 return state  # still no AI, so there is nothing new to send
         priority = sum(f.severity == "problem" for f in findings) + (summary.credits or 0) / 100
@@ -315,17 +405,23 @@ class Runner:
             sid, **base, state=state, why="", repo=repo, turns=turns, ai=ai, priority=priority, revision=revision,
             snapshot=_pack(guidance),
         )
+        if why := self.left_out(repo):  # chosen while AI was reading
+            return _skip(why)
         return state
 
-    def _guidance(self, row: Any, root: Path, imported: bool, meta: dict[str, Any]) -> dict[str, Any] | None:
+    def _guidance(self, row: Any, project: Project, imported: bool, meta: dict[str, Any]) -> dict[str, Any] | None:
+        """The rules and skills the agent had. None when that can't be known: they load from the folder that was opened."""
+        root = project.root
+        if root is None or project.kind not in ("repo", "folder") or (imported and project.kind == "folder"):
+            return None
         kept = json.loads(gzip.decompress(row["snapshot"])) if row is not None and row["snapshot"] else None
-        if imported and kept is not None and all("loads" in i for kind in KINDS for i in kept.get(kind, [])):
+        if imported and kept is not None and "agents" in kept and all(not _outdated(i) for kind in KINDS for i in kept.get(kind, [])):
             return kept
         git: dict[str, str | None] = {}
         began = None
         try:
             began = datetime.fromisoformat(rfc3339(meta.get("createdAt"))).timestamp()
-            if kept is None:
+            if kept is None and project.kind == "repo":
                 git = {"commit": commit_at(root, began), "branch": None if imported else current_branch(root)}
         except (ValueError, OSError, subprocess.SubprocessError):
             pass
@@ -334,27 +430,51 @@ class Runner:
                 then = snapshot_at(root, began) if began is not None else None
             except (OSError, subprocess.SubprocessError, tarfile.TarError):
                 then = None
-            return then | {"git": git} if then is not None else None
+            return then | {"git": git or (kept or {}).get("git") or {}} if then is not None else kept
         now = capture_workspace_snapshot(root) | {"git": git}
         return merge_snapshots(kept, now) if kept else now
 
     def _review(self, tl: Any, ws: Workspace, findings: list[Finding], summary: SessionSummary,
-                imported: bool) -> tuple[list[Finding], SessionSummary, str]:
+                imported: bool, later: bool) -> tuple[list[Finding], SessionSummary, str]:
         """Tier 1 and 2 AI. Whatever was answered is kept if the credits run out half-way."""
         ask = self._ai(imported)
         if ask is None:
             return findings, summary, "off"
+        if later:
+            return findings, summary, "waiting"
         try:
-            for f in worth_reviewing(findings):
-                findings[findings.index(f)] = review_finding(ask, f, tl, ws)
             findings = findings + (false_claims(ask, tl) or [])
-            answer = ai_summary(ask, tl, findings, summary)
+            reports = reports_on(findings, tl, ws)
+            found: list[Problem] = []
+            notes = read_turns(ask, tl, list(reports.values()), found)
+            findings = take_answers(ask, findings, reports, tl, ws, notes)
+            summary = without_misread(summary, findings, tl).model_copy(update={"turn_notes": notes})
+            todo = worth_reviewing(findings)
+            places = [next(n for n, x in enumerate(findings) if x is f) for f in todo]
+            for n, judged in zip(places, at_once(lambda f: review_finding(ask, f, tl, ws, notes), todo), strict=True):
+                findings[n] = judged
+            findings = findings + wrong_results(notes)
+
+            def _sure(named: list[Problem], **how: bool) -> list[Finding]:
+                """Those that a second reading confirms."""
+                return [f for f in at_once(lambda f: confirm(ask, f, tl, ws, notes), as_findings(named, findings, **how)) if f is not None]
+
+            findings = findings + _sure(found)
+
+            def _agreed(f: Finding) -> bool:
+                """A broad judgement needs a second reading too."""
+                return not misread(ask, f, tl, ws, notes) if f.type == "human_correction" else confirm(ask, f, tl, ws, notes) is not None
+
+            across: list[Problem] = []
+            answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes, across, _agreed)
             if answer is not None:
                 summary, extra = answer
                 findings = findings + extra
+                findings = findings + _sure(across, whole_session=True)
         except AIUnavailable as exc:
             log.info("AI review is waiting: %s", exc)
-            self.store.set_note("ai_problem", str(exc)[:200])
+            if not self._stop.is_set():
+                self.store.set_note("ai_problem", str(exc)[:200])
             return findings, summary, "waiting"
         self.store.set_note("ai_problem", "")
         return findings, summary, "done"
@@ -381,7 +501,7 @@ def _guidance_upload(snapshot: dict[str, Any] | None) -> list[dict[str, Any]] | 
     if snapshot is None:
         return None
     keep = ("path", "kind", "scope", "content_hash", "name", "description", "inclusion", "file_match_pattern", "text", "first_line",
-            "header", "patterns", "loads", "problem", "problem_detail", "came_later")
+            "header", "patterns", "loads", "problem", "problem_detail", "came_later", "given_by")
     # README files are not guidance the agent was given, and may be large.
     cut = {"description": 4000, "name": 300, "inclusion": 100, "file_match_pattern": 1000, "problem_detail": 500}
     return [{k: i[k][: cut[k]] if k in cut and isinstance(i.get(k), str) else i.get(k) for k in keep} for kind in ("steering", "skills") for i in snapshot.get(kind, [])]

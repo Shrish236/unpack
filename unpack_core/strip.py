@@ -9,8 +9,9 @@ from .schema import EXT
 
 HIDDEN = "[not collected]"
 _TURN = ("turn", "started_at", "ended_at", "complete", "first_step", "last_step", "context_pct", "credits", "duration_ms", "stop_reason",
-         "copied")
+         "copied", "model")
 _STEP_EXT = ("turn", "kind", "credits_so_far", "after_rewind")
+_RUN = ("kind", "run_id", "iteration", "started_by", "tool", "same_instructions", "right_after", "at_once")
 _ACTION_EXT = ("finished", "cancelled", "approved_by")
 
 
@@ -23,7 +24,7 @@ def _ext(d: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
 
 
 def _step(s: dict[str, Any]) -> dict[str, Any]:
-    out = _keep(s, ("step_id", "source", "start_time", "end_time")) | {"extensions": _ext(s, _STEP_EXT)}
+    out = _keep(s, ("step_id", "source", "start_time", "end_time", "model")) | {"extensions": _ext(s, _STEP_EXT)}
     if s.get("content"):
         out["content"] = [
             _keep(p, ("type", "action_id")) if p.get("type") == "action" else {"type": "text", "text": HIDDEN} for p in s["content"]
@@ -49,7 +50,7 @@ def without_text(atif_text: str) -> str:
             head["agent"] = _keep(t.get("agent"), ("name", "model"))
             head["extensions"] = {EXT: _keep(e, ("converter", "credits", "log_found")) | {
                 "capture_mode": "metadata", "guidance_available": "unknown", "turns": [_keep(x, _TURN) for x in e.get("turns", [])],
-            }}
+            } | ({"run": _keep(e["run"], _RUN)} if e.get("run") else {})}
             r = _keep(r, ("type", "trajectory_id")) | {"trajectory": head}
         elif r["type"] == "step":
             r = _keep(r, ("type", "trajectory_id")) | {"step": _step(r["step"])}

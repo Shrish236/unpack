@@ -45,28 +45,33 @@ export interface Me {
 }
 export interface SessionRow {
   id: string; title: string; agent: string; model: string; repo: Ref; team: Ref; started_at: string; outcome: Outcome;
+  run: { kind: "person" | "workflow_step" | "subagent" | "automated" | "likely_program"; workflow: string; step: string; worktree: string; tool: string;
+    same_instructions: number | null; right_after: number | null; at_once: number | null };
   credits: number | null; turns: number; problems: number; finished: boolean; imported: boolean; ai: string; capture_mode: string;
 }
+export interface RunSession { id: string; title: string; step: string; outcome: Outcome; credits: number | null; problems: number }
 export type FoundBy = "check" | "tier1" | "tier2";
 export interface Finding {
   id: string; type: string; title: string; detail: string; steps: number[]; turn: number | null; severity: string;
   confidence: "measured" | "ai_review"; verdict: string; verdict_reason: string; cause: string;
   cost: { credits: number | null; tokens: number | null; basis: "exact" | "estimate" | "upper_limit" | "unknown" };
   found_by: FoundBy; judged_by: "tier1" | null; marked_wrong: boolean; experimental: boolean; counts: boolean;
+  repeated: { id: string; sessions: number; has_fix: boolean } | null;
 }
 export interface Event {
   step: number; turn: number; kind: string; name: string; text: string; command: string; path: string; output: string; note: string;
-  paths: string[]; test: boolean; time: string | null; state: "ok" | "failed" | "denied" | "unfinished";
+  paths: string[]; test: boolean; tried?: boolean; by_program: boolean; time: string | null; state: "ok" | "failed" | "denied" | "unfinished";
   changes: { path: string; old: string; new: string; deleted: boolean }[];
 }
 export interface SessionDetail extends SessionRow {
   ended_at: string | null; corrections: number; tool_calls: number; failed_calls: number; findings: Finding[]; text_expires: string;
   summary: { outcome_reason: string; goal: string; summary: string; main_cause: string; written_by: "code" | "ai"; duration_ms: number | null;
-    files_changed: string[]; context_peak_pct: number | null; check_ideas: string[] };
-  guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string }[] | null;
+    files_changed: string[]; context_peak_pct: number | null; check_ideas: string[]; turn_notes?: { turn: number; note: string; trouble: string; events: number[] }[]; started_by?: "person" | "program" | "unclear" | ""; started_by_why?: string };
+  guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string; given_by?: string | null }[] | null;
+  same_run: { parent: RunSession | null; steps: RunSession[] };
   tools: { name: string; calls: number; failed: number }[];
-  timeline: { events: Event[]; skills: { name: string; why: string; state: "never_loads" | "not_loaded" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];
-    start: { branch: string | null; commit: string | null }; turns: { turn: number; credits: number | null; duration_ms: number | null; context_pct: number | null; copied?: boolean }[] } | null;
+  timeline: { events: Event[]; skills: { name: string; why: string; state: "never_loads" | "not_loaded" | "given" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];
+    agents?: string[]; start: { branch: string | null; commit: string | null }; turns: { turn: number; credits: number | null; duration_ms: number | null; context_pct: number | null; copied?: boolean; model?: string }[] } | null;
 }
 export interface RepoRow { id: string; name: string; team: Ref & { personal: boolean }; sessions_30d: number; last_session: string | null; issues: number }
 export interface Figures {
@@ -76,11 +81,15 @@ export interface Figures {
 export interface Pull { id: string; url: string; number: number | null; state: "opening" | "open" | "closed" | "merged"; merged_at: string | null; path: string }
 export interface IssueRow {
   id: string; type: string; title: string; target: string; status: "open" | "ignored" | "wrong" | "fixed" | "gone"; sessions: number; people: number;
-  credits: number | null; first_seen: string; last_seen: string; recent: number; has_fix: boolean; found_by: FoundBy; pull: Pull | null;
+  credits: number | null; first_seen: string; last_seen: string; recent: number; has_fix: boolean; pull: Pull | null;
+  level: "problem" | "habit" | "maybe";
+  detail: { of: number; found_by: Partial<Record<FoundBy, number>>; confirmed: number; more: number; mostly: { what: string; sessions: number }[] } | null;
 }
 export interface RepoDetail {
   id: string; name: string; team: Ref & { personal: boolean }; role: string; last_30_days: Figures; weeks: (Figures & { week: string })[]; enough: boolean; needed: number;
-  figures_need: number; issues: IssueRow[]; analysing: boolean; ai: string | null;
+  figures_need: number; issues: IssueRow[]; checked: number; reviewed: number;
+  overview: { text: string; patterns: { title: string; why: string; do: string; sessions: number; yours: { id: string; title: string }[] }[]; read: number; at: string } | null;
+  analysing: boolean; ai: string | null;
   guidance: { sessions: number; unknown: number; files: { path: string; kind: string; available: number; loaded: number; broken: number; size?: number; rules?: number; checked?: number; unchecked?: string[] }[] };
   tools: { name: string; available: number; used: number; calls: number; failed: number }[];
 }

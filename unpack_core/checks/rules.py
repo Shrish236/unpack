@@ -90,7 +90,7 @@ def rule_broken(tl: Timeline, ws: Workspace) -> list[Finding]:
 def _never_loaded(tl: Timeline, item: dict[str, Any]) -> str:
     """"not_loaded" only when this log clearly records loading and this file isn't there."""
     records = any(e.note == "guidance_loaded" for e in tl.events)
-    return "not_loaded" if records and str(item.get("scope")) != "global" else UNKNOWN
+    return "not_loaded" if records and str(item.get("scope")) != "global" and tl.agents_known and not item.get("given_by") else UNKNOWN
 
 
 def guidance_use(tl: Timeline, ws: Workspace) -> list[dict[str, Any]]:
@@ -100,10 +100,10 @@ def guidance_use(tl: Timeline, ws: Workspace) -> list[dict[str, Any]]:
     out = []
     for item in ws.guidance:
         rules = split_rules(item)
-        at = loaded.get(item["path"])
+        at = loaded.get(item["path"], 0 if item.get("given_by") else None)
         out.append({
             "path": item["path"], "kind": item.get("kind", ""), "content_hash": item.get("content_hash", ""),
-            "loaded": "yes" if at is not None else ("no" if records else UNKNOWN), "loaded_at_step": at,
+            "loaded": "yes" if at is not None else ("no" if records and tl.agents_known else UNKNOWN), "loaded_at_step": at,
             "size": len(item.get("text", "")), "rules": len(rules),
             "rules_checked": sum(r.checkable for r in rules),
         })

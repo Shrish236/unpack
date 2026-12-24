@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -14,17 +15,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.checks import RELEASED
 from unpack_core.checks.skills import skill_use
+from unpack_core.guidance import DEFAULT_AGENTS
 from unpack_core.schema import found_by
 from unpack_core.timeline import build_timeline
 from unpack_core.workspace import Workspace
 
-from ..analysis.ingest import counts, queue_grouping
+from ..analysis.ingest import counts, level_of, queue_grouping
 from ..analysis.retention import delete_sessions, delete_team
 from ..config import settings
 from ..db import get_db
 from ..deps import audit, not_found, own_session, personal_team, signed_in
 from ..errors import ApiError
-from ..models import Device, Member, Repo, Session, SessionFinding, Team, User
+from ..models import Device, Fix, Issue, Member, Repo, Session, SessionFinding, Team, User
 from ..storage.blobs import blobs
 
 router = APIRouter()
@@ -85,6 +87,8 @@ def _row(s: Session, repo: Repo, team: Team) -> dict[str, Any]:
         "id": s.public_id, "title": s.title or s.summary.get("goal") or "Untitled session", "agent": s.agent, "model": s.model,
         "repo": {"id": repo.public_id, "name": f"{repo.owner}/{repo.name}"}, "team": {"id": team.public_id, "name": team.name},
         "started_at": s.started_at, "outcome": s.outcome, "credits": s.credits, "turns": s.turns, "problems": s.problems,
+        "run": {"kind": s.run_kind} | {k: str((s.run or {}).get(k) or "") for k in ("workflow", "step", "worktree", "tool")}
+        | {k: (s.run or {}).get(k) for k in ("same_instructions", "right_after", "at_once")},
         "finished": s.finished, "imported": s.imported, "ai": s.ai, "capture_mode": s.capture_mode,
     }
 
@@ -92,7 +96,8 @@ def _row(s: Session, repo: Repo, team: Team) -> dict[str, Any]:
 @router.get("/api/sessions")
 async def sessions(
     repo: str | None = None, outcome: Literal["verified", "likely_done", "not_done", "unknown"] | None = None,
-    after: datetime | None = None, before: datetime | None = None, problems: bool = False, limit: int = Query(default=50, ge=1, le=200),
+    after: datetime | None = None, before: datetime | None = None, problems: bool = False,
+    started_by: Literal["person", "program"] | None = None, limit: int = Query(default=50, ge=1, le=200),
     user: User = Depends(signed_in), db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     q = select(Session, Repo, Team).join(Repo, Repo.id == Session.repo_id).join(Team, Team.id == Session.team_id).where(Session.user_id == user.id)
@@ -104,6 +109,8 @@ async def sessions(
         q = q.where(Session.started_at >= after)
     if before:
         q = q.where(Session.started_at < before)
+    if started_by:
+        q = q.where((Session.run_kind == "person") if started_by == "person" else (Session.run_kind != "person"))
     if problems:
         q = q.where(Session.problems > 0)
     rows = (await db.execute(q.order_by(Session.started_at.desc(), Session.id.desc()).limit(limit + 1))).all()
@@ -114,14 +121,37 @@ async def sessions(
     }
 
 
-def finding_json(r: SessionFinding) -> dict[str, Any]:
+async def same_run(db: AsyncSession, row: Session) -> dict[str, Any]:
+    """The session that started this one, and the steps of its workflow runs."""
+    run = row.run or {}
+    ids = [str(w.get("run_id")) for w in run.get("started") or []] + ([row.run_id] if row.run_id else [])
+    mine = select(Session).where(Session.user_id == row.user_id, Session.agent == row.agent)
+
+    def _short(s: Session) -> dict[str, Any]:
+        return {"id": s.public_id, "title": s.title or s.summary.get("goal") or "Untitled session", "step": str((s.run or {}).get("step") or ""),
+                "outcome": s.outcome, "credits": s.credits, "problems": s.problems}
+
+    steps = (await db.execute(mine.where(Session.run_id.in_(ids)).order_by(Session.started_at, Session.id).limit(100))).scalars().all() if ids else []
+    parent = (await db.execute(mine.where(Session.external_id == str(run["started_by"])))).scalar_one_or_none() if run.get("started_by") else None
+    return {"parent": _short(parent) if parent else None, "steps": [_short(s) for s in steps]}
+
+
+async def repeated(db: AsyncSession, repo_id: int, findings: Sequence[SessionFinding]) -> dict[str, dict[str, Any]]:
+    """The repository's repeated problems that these findings are cases of, by their group."""
+    rows = (await db.execute(select(Issue).where(Issue.repo_id == repo_id, Issue.status == "open", Issue.group_key.in_({f.group_key for f in findings})))).scalars().all()
+    fixes = set((await db.execute(select(Fix.issue_id).where(Fix.issue_id.in_([i.id for i in rows]), Fix.kind != "none"))).scalars())
+    return {i.group_key: {"id": i.public_id, "sessions": i.sessions, "has_fix": i.id in fixes} for i in rows}
+
+
+def finding_json(r: SessionFinding, known: dict[str, dict[str, Any]]) -> dict[str, Any]:
     b = r.body
+    counted = level_of(r.type, r.severity, r.verdict) == "problem" and not r.marked_wrong
     return {
         "id": r.public_id, "type": b["type"], "title": b["title"], "detail": b["detail"], "steps": b["steps"], "turn": b["turn"],
         "severity": b["severity"], "confidence": b["confidence"], "verdict": b["verdict"], "verdict_reason": b["verdict_reason"],
         "cause": b["cause"], "cost": b["cost"], "marked_wrong": r.marked_wrong, "experimental": b["check"] not in RELEASED,
-        "found_by": found_by(b["type"], b["confidence"]), "judged_by": "tier1" if b["confidence"] == "measured" and b["verdict"] != "not_reviewed" else None,
-        "counts": r.severity == "problem" and r.verdict not in ("justified", "not_enough_evidence") and not r.marked_wrong,
+        "found_by": found_by(b["type"], b["confidence"], b["check"]), "judged_by": "tier1" if b["confidence"] == "measured" and b["verdict"] != "not_reviewed" else None,
+        "counts": counted, "repeated": known.get(r.group_key) if counted else None,
     }
 
 
@@ -137,12 +167,12 @@ def timeline_json(atif_text: str, guidance: list[dict[str, Any]] | None) -> dict
     head = json.loads(atif_text.split("\n", 2)[1]).get("trajectory") or {}
     vcs = ((head.get("environments") or [{}])[0] or {}).get("vcs") or {}
     events = [{
-        "step": e.step, "turn": e.turn, "kind": e.kind, "name": e.name, "text": _cut(e.text), "command": _cut(e.command, 1000), "path": e.path,
-        "output": _cut(e.output), "note": e.note, "paths": e.ext.get("paths", [])[:20], "test": e.is_test, "time": e.time,
+        "step": e.step, "turn": e.turn, "kind": e.kind, "name": e.name, "text": _cut(e.text), "command": _cut(e.command, 4000), "path": e.path,
+        "output": _cut(e.output), "note": e.note, "paths": e.ext.get("paths", [])[:20], "test": e.is_test, "tried": e.tries_out, "by_program": e.by_program, "time": e.time,
         "state": "denied" if e.denied else "unfinished" if not e.finished else "failed" if e.failed else "ok",
         "changes": [{"path": c.path, "old": _cut(c.old or "", 1500), "new": _cut(c.new or "", 1500), "deleted": c.deleted} for c in e.changes[:20]],
     } for e in tl.events]
-    return {"events": events, "turns": tl.turns, "skills": skills, "start": {"branch": vcs.get("branch"), "commit": vcs.get("commit")}}
+    return {"events": events, "turns": tl.turns, "skills": skills, "agents": ["" if a in DEFAULT_AGENTS else a for a in tl.agents], "start": {"branch": vcs.get("branch"), "commit": vcs.get("commit")}}
 
 
 @router.get("/api/sessions/{session_id}")
@@ -151,10 +181,12 @@ async def one_session(row: Session = Depends(own_session), user: User = Depends(
     repo, team = await db.get(Repo, row.repo_id), await db.get(Team, row.team_id)
     assert repo and team
     findings = (await db.execute(select(SessionFinding).where(SessionFinding.session_id == row.id).order_by(SessionFinding.id))).scalars().all()
+    known = await repeated(db, row.repo_id, findings) if findings else {}
     out = _row(row, repo, team) | {
         "ended_at": row.ended_at, "summary": row.summary, "corrections": row.corrections, "tool_calls": row.tool_calls,
-        "failed_calls": row.failed_calls, "versions": row.versions, "findings": [finding_json(f) for f in findings],
+        "failed_calls": row.failed_calls, "versions": row.versions, "findings": [finding_json(f, known) for f in findings],
         "guidance": [{"path": p, **g} for p, g in (row.guidance or {}).items()] if row.guidance is not None else None,
+        "same_run": await same_run(db, row),
         "tools": [{"name": n, **t} for n, t in sorted((row.tools or {}).items())], "timeline": None, "text_expires": row.updated_at + timedelta(days=team.session_days),
     }
     audit(db, "session_viewed", user=user, team_id=row.team_id, target=row.public_id)

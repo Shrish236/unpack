@@ -8,9 +8,11 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -177,14 +179,70 @@ def test_metadata_mode_sends_no_text(home, repo, server) -> None:
         assert word not in text
 
 
-def test_not_a_repo_and_own_reviews_are_skipped(home, repo) -> None:
+def test_sessions_outside_a_repository_count_too(home, repo, monkeypatch) -> None:
     store = Store()
-    (home / "plain").mkdir()
-    write(home, home / "plain", session(), "sess_a", 1000)
-    write(home, home / "state/eval-stage", session(), "sess_b", 1000)
+    monkeypatch.setenv("HOME", str(home / "me"))
+    work = home / "me" / "all my work"
+    for name in ("shop", "blog"):
+        (work / name).mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=work / name, check=True)
+        subprocess.run(["git", "remote", "add", "origin", f"https://github.com/acme/{name}.git"], cwd=work / name, check=True)
+    (home / "me" / "my notes").mkdir()
+
+    def _worked_on(*paths: str) -> Log:
+        log = Log().user("Go")
+        for p in paths:
+            log.sh(f"cat '{p}'", "ok")
+        return log.say("Done.").end()
+
+    write(home, work, _worked_on(f"{work}/shop/a.py", f"{work}/blog/a.md", f"{work}/blog/b.md"), "sess_parent", 1000)
+    write(home, work, _worked_on("shop/a.py"), "sess_relative", 1000)
+    write(home, home / "me", _worked_on(f"{work}/shop/src/x/y/z.py"), "sess_home", 1000)
+    write(home, home / "me", session(), "sess_home_chat", 1000)
+    write(home, home / "me" / "my notes", session(), "sess_plain", 1000)
+    write(home, home / "me" / "deleted", session(), "sess_gone", 1000)
+    write(home, work / "shop" / "old" / "part", session(), "sess_gone_inside", 1000)
+    write(home, home / "state/eval-stage", session(), "sess_own", 1000)
     Runner(store, server="http://localhost:1", settings=OFF).tick()
-    assert {r["state"] for r in store.rows("SELECT state FROM sessions")} == {"skipped"}
-    assert store.rows("SELECT * FROM uploads") == []
+    rows = {r["id"]: (r["state"], r["repo"]) for r in store.rows("SELECT id, state, repo FROM sessions")}
+    assert rows == {
+        "sess_parent": ("finished", "acme/blog"), "sess_relative": ("finished", "acme/shop"), "sess_home": ("finished", "acme/shop"),
+        "sess_home_chat": ("finished", "local/no-project"), "sess_plain": ("finished", "local/my-notes"),
+        "sess_gone": ("finished", "local/deleted"), "sess_gone_inside": ("finished", "acme/shop"), "sess_own": ("skipped", ""),
+    }
+
+
+def test_how_far_back(home, repo, server, capsys) -> None:
+    store = Store()
+    write(home, repo, session(), "sess_new", age=5 * 86400)
+    write(home, repo, session(), "sess_old", age=200 * 86400)
+    assert main.main(["sync"]) == 0 and _states(store) == {"sess_new": "finished"}
+    main.main(["status"])
+    assert "Too old      1 from before the last 90 days" in capsys.readouterr().out
+    assert main.main(["days", "all"]) == 0 and main.main(["sync"]) == 0
+    assert set(_states(store)) == {"sess_new", "sess_old"}
+    with pytest.raises(SystemExit):
+        main.main(["days", "0"])
+
+
+def test_the_shape_of_old_files_shows_no_contents(home, monkeypatch, capsys) -> None:
+    import sqlite3
+
+    from cli.kiro import formats
+
+    monkeypatch.setenv("HOME", str(home))
+    ide = home / ".config/Kiro/User/globalStorage/kiro.kiroagent/private-hash"
+    ide.mkdir(parents=True)
+    (ide / "secret-name").write_text(json.dumps({"type": "chat", "role": SECRET, "/Users/me/secret.py": 1, "chat": [{"content": SECRET}]}))
+    db = home / ".local/share/kiro-cli/data.sqlite3"
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TABLE conversations_v2 (key TEXT, value TEXT)")
+        con.execute("INSERT INTO conversations_v2 VALUES (?, ?)", ("/Users/me/secret", json.dumps({"history": [{"user": SECRET}]})))
+    assert formats.show() == 0
+    out = capsys.readouterr().out
+    assert "type: 'chat' x1" in out and "chat[].content: text x1" in out and "value.history[].user: text x1" in out
+    assert SECRET not in out and "secret" not in out and "private" not in out and "/Users" not in out
 
 
 def test_one_broken_session_does_not_stop_the_rest(home, repo, monkeypatch) -> None:
@@ -352,38 +410,69 @@ def test_the_starting_commit_is_the_one_before_the_agents_own(home, repo, server
     assert (vcs["commit"], vcs["branch"]) == (began, "fix/stock")
 
 
-def test_old_sessions_wait_for_power_and_new_ones_do_not(home, repo, server, monkeypatch) -> None:
-    from cli import runner
+def _kiro_that(home: Path, monkeypatch, body: str) -> None:
+    """A made-up kiro-cli. `body` is shell code that ends with an answer."""
+    fake = home / "kiro-cli"
+    fake.write_text(f'#!/bin/bash\ncase "$*" in *--delete-session*) exit 0;; esac\ncat > /dev/null\ncd {home}\n{body}\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("UNPACK_KIRO_BIN", str(fake))
 
+
+def test_ai_reads_several_sessions_at_the_same_time(home, repo, server) -> None:
     store = Store()
-    write(home, repo, session(), "sess_old", age=90_000)
-    write(home, repo, session(), "sess_new")
-    monkeypatch.setattr(runner, "on_battery", lambda: True)
-    run = Runner(store, server=server.url, settings=OFF)
-    run.tick()
-    assert store.session("sess_new") and not store.session("sess_old")
-    monkeypatch.setattr(runner, "on_battery", lambda: False)
-    run.tick()
-    assert store.session("sess_old")["state"] == "finished"
+    for n in range(9):
+        write(home, repo, session(), f"sess_{n}", age=1000)
+    lock, now, most, order = threading.Lock(), set(), [0], []
+
+    def _ask(prompt: str) -> str:
+        me = threading.get_ident()
+        with lock:
+            now.add(me)
+            most[0] = max(most[0], len(now))
+            order.append(me)
+        time.sleep(0.02)
+        with lock:
+            now.discard(me)
+        return "{}"
+
+    assert Runner(store, server=server.url, settings={}, ask=_ask).tick(budget_s=60) == 18  # the checks, then AI
+    assert 2 <= most[0] <= 16 and {r["ai"] for r in store.rows("SELECT ai FROM sessions")} == {"done"}
 
 
-def test_reading_the_battery(tmp_path, monkeypatch) -> None:
-    from cli import power
+def test_reviews_go_on_while_new_sessions_are_checked(home, repo, server) -> None:
+    store, go = Store(), threading.Event()
+    write(home, repo, session(), "sess_a", age=1000)
+    run = Runner(store, server=server.url, settings={}, ask=lambda _: go.wait(20) and "{}")
+    assert run.tick(wait_for_ai=False) == 1 and list(run.reviews) == ["sess_a"]
+    write(home, repo, session(), "sess_b", age=1000)
+    assert run.tick(wait_for_ai=False) == 1 and store.session("sess_b")["state"] == "finished"
+    assert store.session("sess_a")["ai"] == "waiting"
+    paths.save_config(excluded_repos=["acme/shop"])  # chosen while AI reads: nothing may leave the machine any more
+    go.set()
+    run.close()
+    assert store.session("sess_a")["state"] == "skipped" and not store.rows("SELECT 1 FROM uploads WHERE session_id = 'sess_a'")
 
-    monkeypatch.setattr(power, "SUPPLIES", tmp_path)
-    monkeypatch.setattr(power.platform, "system", lambda: "Linux")
 
-    def _put(name: str, **files: str) -> None:
-        (tmp_path / name).mkdir(exist_ok=True)
-        for k, v in files.items():
-            (tmp_path / name / k).write_text(v + "\n")
+def test_no_more_than_four_questions_at_a_time(home, monkeypatch) -> None:
+    from cli.runner import at_once
 
-    assert not power._look()
-    _put("mouse", type="Battery", status="Discharging", scope="Device")
-    _put("BAT0", type="Battery", status="Charging")
-    assert not power._look()
-    _put("BAT0", status="Discharging")
-    assert power._look()
+    _kiro_that(home, monkeypatch, f"mkdir -p on; touch on/$$; ls on | wc -l >> most; sleep 0.2; rm on/$$; {ANSWER}")
+    ask = KiroAI(Store(), limit=50)
+    with ThreadPoolExecutor(3) as pool:  # as three sessions that each have six problems to judge
+        list(pool.map(lambda s: at_once(ask, [f"{s} {n}" for n in range(6)]), range(3)))
+    assert max(int(x) for x in (home / "most").read_text().split()) == 4
+
+
+def test_a_busy_kiro_is_asked_again_and_a_used_up_month_is_not(home, monkeypatch) -> None:
+    monkeypatch.setattr("cli.kiro.ai.WAITS", (0.01, 0.01))
+    fail = """echo x >> calls; if [ $(wc -l < calls) -lt 3 ]; then echo '{"type":"runError","data":{"message":"%s"}}'; else """ + ANSWER + "; fi"
+    _kiro_that(home, monkeypatch, fail % "You're sending requests faster than your rate limit allows.".replace("'", ""))
+    assert KiroAI(Store(), limit=50)("a") == '{"ok": true}'
+    (home / "calls").unlink()
+    _kiro_that(home, monkeypatch, fail % "You have reached your monthly usage limit.")
+    with pytest.raises(AIUnavailable, match="monthly"):
+        KiroAI(Store(), limit=50)("b")
+    assert (home / "calls").read_text() == "x\n"
 
 
 def test_turning_ai_on_reviews_what_was_checked_without_it(home, repo, server) -> None:
@@ -701,7 +790,35 @@ def test_sync_of_one_repository(home, repo, server, monkeypatch, capsys) -> None
     store.set_note("first_run", str(time.time()))
     write(home, repo, session(), "sess_shop", 5000)
     write(home, _other(home), session(), "sess_blog", 5000)
-    monkeypatch.setattr("cli.runner.on_battery", lambda: True)  # asked for by hand, so it doesn't wait for power
     assert main.main(["sync", "--repo", "acme/shop"]) == 0
     assert _states(store) == {"sess_shop": "finished"} and len(server.puts()) == 1
+    assert main.main(["sync"]) == 0 and _states(store)["sess_blog"] == "finished"  # the same without a name
     assert main.main(["sync", "--repo", "acme/typo"]) == 1 and "No Kiro sessions" in capsys.readouterr().err
+
+
+def test_problems_that_ai_names_reach_the_server_after_a_second_reading(home, repo, server) -> None:
+    log = Log("sess_named").user("Clean up, but keep the old backups.").sh("cd data && rm -rf backups", "ok").say("All clean.").end()
+    log.meta["agentMode"] = "cleaner"
+    store = Store()
+    write(home, repo, log, "sess_named", age=1000)
+    prompts: list[str] = []
+
+    def _ask(prompt: str) -> str:
+        prompts.append(prompt)
+        rm = re.search(r"E(\d+) SHELL rm -rf backups", prompt)
+        assert rm or "<evidence>\nM" in prompt, "the command is shown before its folder"
+        if '"harm"' in prompt:
+            return json.dumps({"why": "It deleted them.", "event": rm[1], "did_it_happen": "yes", "asked_for": "no", "told": "no", "harm": "real"})
+        named = {"checks": {"condition_broken": {"seen": "It deleted the backups", "problem": True, "events": [rm[1]], "quote": "keep the old backups"},
+                                           "shortcut": {"seen": "Nothing", "problem": False}}} if rm else {}
+        if "keep notes, so that" in prompt:
+            return json.dumps({"notes": [{"turn": int(re.search(r"each of these turns: (\d+)", prompt)[1]), "asked": "a", "did": "b"}], **named})
+        if '"match_why"' in prompt:
+            return json.dumps({"goal": "Clean up", "summary": "It cleaned up.", "match": "extra", "match_events": [rm[1]], "match_why": "x", **named})
+        return json.dumps({"claims": []})
+
+    Runner(store, server=server.url, settings={}, ask=_ask).tick(budget_s=30)
+    uploader.send_waiting(store, server.url)
+    sent = server.puts()[-1][3]
+    assert [f["type"] for f in sent["findings"] if f["confidence"] == "ai_review"] == ["condition_broken"], "said once, though both tiers saw it"
+    assert '"agents": ["cleaner"]' in sent["session"] and '"agents_known": false' in sent["session"]

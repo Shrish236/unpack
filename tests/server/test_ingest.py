@@ -205,6 +205,14 @@ async def test_a_better_check_reaches_old_sessions_by_itself(ana, monkeypatch) -
     assert await _waiting() == 0
 
 
+async def test_all_models_of_a_session_are_shown(ana) -> None:
+    log = Log().model("opus").user("Plan it").say("A plan.").end().model("sonnet").user("Build it").say("Built.").end()
+    assert (await send(await ana.laptop(), upload(log))).status_code == 200
+    row = (await ana.web.get("/api/sessions")).json()["sessions"][0]
+    d = (await ana.web.get(f"/api/sessions/{row['id']}")).json()
+    assert row["model"] == d["model"] == "opus, sonnet" and [t["model"] for t in d["timeline"]["turns"]] == ["opus", "sonnet"]
+
+
 async def test_session_page_shows_skills_tools_and_where_it_began(ana) -> None:
     log = Log().user("Fix the stock").steering()
     for out, ok in (("error: timeout", False), ("3", True)):
@@ -243,3 +251,50 @@ async def test_more_uploads_at_once_than_database_connections(ana) -> None:
     body = upload(clean())
     res = await asyncio.wait_for(asyncio.gather(*(send(laptop, body, f"sess_{i}") for i in range(40))), 25)
     assert {r.status_code for r in res} == {200}
+
+
+async def test_workflow_steps_are_linked_and_can_be_filtered(ana, ben) -> None:
+    laptop = await ana.laptop()
+
+    def _step(name: str):
+        log = clean()
+        log.meta["_meta"] = {"kiro": {"serverSession": {"role": "workflow-step", "ownerSessionId": "sess_start"},
+                                      "workflow": {"workflowId": "wf_1", "workflowName": "nightly", "nodeId": name}}}
+        return log
+
+    start = clean()
+    start.rec("user", source="steer", content='{"workflowId": "wf_1", "workflowName": "nightly"}',
+              _meta={"kiro": {"notification": {"kind": "workflow-progress", "eventType": "run_start"}}})
+    for sid, log in {"sess_start": start, "sess_fix": _step("fix"), "sess_test": _step("test"), "sess_other": clean()}.items():
+        assert (await send(laptop, upload(log, sid=sid, git={"worktree": "w1"} if sid == "sess_fix" else None), sid)).status_code == 200
+    # The same workflow id from someone else is not mixed in.
+    await send(await ben.laptop(), upload(_step("fix"), sid="sess_ben"), "sess_ben")
+
+    async def _list(by: str) -> list[str]:
+        return sorted(s["run"]["step"] for s in (await ana.web.get(f"/api/sessions?started_by={by}")).json()["sessions"])
+
+    assert await _list("program") == ["fix", "test"] and await _list("person") == ["", ""]
+    rows = (await ana.web.get("/api/sessions?started_by=program")).json()["sessions"]
+    fix = next(r for r in rows if r["run"]["step"] == "fix")
+    assert {k: v for k, v in fix["run"].items() if v} == {"kind": "workflow_step", "workflow": "nightly", "step": "fix", "worktree": "w1"}
+    detail = (await ana.web.get(f"/api/sessions/{fix['id']}")).json()
+    assert [s["step"] for s in detail["same_run"]["steps"]] == ["fix", "test"]
+    assert detail["timeline"]["events"][0]["by_program"]
+    parent = (await ana.web.get(f"/api/sessions/{detail['same_run']['parent']['id']}")).json()
+    assert parent["run"]["kind"] == "person" and [s["step"] for s in parent["same_run"]["steps"]] == ["fix", "test"]
+
+
+async def test_an_emptied_folder_is_no_longer_a_repository(ana) -> None:
+    laptop = await ana.laptop()
+    await send(laptop, upload(clean(), owner="local", repo="fix-1"))
+    await send(laptop, upload(clean()))
+    assert [r["name"] for r in (await ana.web.get("/api/repos")).json()] == ["acme/shop"]
+
+
+async def test_what_the_summary_says_about_who_ran_it_is_a_guess(ana) -> None:
+    laptop = await ana.laptop()
+    body = upload(clean())
+    body["summary"] |= {"started_by": "program", "started_by_why": "One message that says everything."}
+    await send(laptop, body)
+    row = (await ana.web.get("/api/sessions?started_by=program")).json()["sessions"][0]
+    assert row["run"]["kind"] == "likely_program"

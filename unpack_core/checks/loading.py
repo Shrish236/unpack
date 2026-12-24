@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..guidance import covers, explain, top_folder_only
+from ..guidance import NO_PROBLEM, covers, explain, top_folder_only
 from ..schema import Finding
 from ..timeline import Event, Timeline
 from ..workspace import Workspace
@@ -15,6 +15,8 @@ from . import check
 
 def loaded_at(tl: Timeline, item: dict[str, Any]) -> Event | None:
     """The first event with which the agent got this file."""
+    if item.get("given_by"):  # by the custom agent's own file, which the log doesn't note
+        return tl.events[0] if tl.events else None
     path = item["path"]
     folder = path.rsplit("/", 1)[0] if item.get("kind") == "skill" else None
     for e in tl.events:
@@ -37,20 +39,20 @@ def _finding(kind: str, check_name: str, item: dict[str, Any], title: str, **mor
 
 
 @check("guidance_setup")
-def guidance_setup(_tl: Timeline, ws: Workspace) -> list[Finding]:
+def guidance_setup(tl: Timeline, ws: Workspace) -> list[Finding]:
     """A file the agent can never get, or gets at the wrong times, because of how it is written."""
     out = []
     for item in ws.guidance:
         why = explain(item)
-        if not why:
-            continue
         never = item.get("loads") == "never"
+        if not why or item["problem"] in NO_PROBLEM or (never and loaded_at(tl, item)):  # the log shows that the agent did get it
+            continue
         own = str(item.get("scope")) == "global"  # a personal file is not the repository's problem
         out.append(_finding(
             "guidance_never_loads" if never else "guidance_wrong_mode", "guidance_setup", item,
             f"{item['path']} can never load" if never else f"{item['path']} loads every time, which is probably not meant",
             detail=f"The reason: {why}. The agent gives no warning about this."[:2000],
-            severity="info" if own or item["problem"] == "no_mode" else "problem", data={"problem": item["problem"]},
+            severity="info" if own or item["problem"] in ("no_mode", "not_mentioned") else "problem", data={"problem": item["problem"]},
         ))
     return out
 
@@ -58,10 +60,11 @@ def guidance_setup(_tl: Timeline, ws: Workspace) -> list[Finding]:
 @check("guidance_not_given")
 def guidance_not_given(tl: Timeline, ws: Workspace) -> list[Finding]:
     """The file should have loaded in this session, and the log shows that it didn't."""
-    if not any(e.note == "guidance_loaded" for e in tl.events):
-        return []  # this log doesn't record loading, or nothing was loaded at all
+    if not tl.agents_known or not any(e.note == "guidance_loaded" for e in tl.events):
+        return []  # it isn't known what this agent gets, this log doesn't record loading, or nothing was loaded at all
     out = []
     always = [i for i in ws.guidance if i.get("loads") == "always" and i.get("scope") == "workspace" and i.get("kind") == "steering"]
+    always = [i for i in always if not i.get("given_by")]
     given = {i["path"] for i in always if loaded_at(tl, i)}
     for item in always:
         if given and item["path"] not in given and not item.get("came_later"):

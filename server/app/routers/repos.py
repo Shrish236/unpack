@@ -17,7 +17,7 @@ from unpack_core.schema import Finding, found_by
 from ..analysis import fix as fixes
 from ..analysis import llm, reanalyse
 from ..analysis.compare import DONE, effect
-from ..analysis.ingest import counts
+from ..analysis.ingest import belongs, counts
 from ..config import settings
 from ..db import get_db
 from ..deps import IssueAccess, RepoAccess, audit, issue_member, now, repo_member, signed_in
@@ -28,6 +28,7 @@ from ..models import Fix, Issue, Member, PullRequest, Repo, Session, SessionFind
 from ..services import github_app
 
 router = APIRouter()
+LEVELS = ["problem", "habit", "maybe"]
 
 
 @router.get("/api/repos")
@@ -35,11 +36,13 @@ async def repos(user: User = Depends(signed_in), db: AsyncSession = Depends(get_
     since = now() - timedelta(days=30)
     count = select(Session.repo_id, func.count().label("n"), func.max(Session.started_at).label("last")).where(
         Session.started_at > since).group_by(Session.repo_id).subquery()
-    issues = select(Issue.repo_id, func.count().label("n")).where(Issue.status == "open").group_by(Issue.repo_id).subquery()
+    issues = select(Issue.repo_id, func.count().label("n")).where(Issue.status == "open", Issue.level != "maybe").group_by(Issue.repo_id).subquery()
     rows = (await db.execute(
         select(Repo, Team, count.c.n, count.c.last, issues.c.n).join(Team, Team.id == Repo.team_id)
         .join(Member, (Member.team_id == Repo.team_id) & (Member.user_id == user.id))
         .outerjoin(count, count.c.repo_id == Repo.id).outerjoin(issues, issues.c.repo_id == Repo.id)
+        # A folder whose sessions were since found to belong to a real repository is left empty.
+        .where((Repo.owner != "local") | select(Session.id).where(Session.repo_id == Repo.id).exists())
         .order_by(count.c.last.desc().nulls_last(), Repo.name)
     )).all()
     return [{
@@ -75,27 +78,30 @@ async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depe
         day = s.started_at.date()
         weeks[day - timedelta(days=day.weekday())].append(s)
     issues = (await db.execute(select(Issue).where(Issue.repo_id == repo.id, Issue.sessions > 0))).scalars().all()
-    recent = dict((await db.execute(
-        select(SessionFinding.group_key, func.count(func.distinct(Session.id))).join(Session, Session.id == SessionFinding.session_id)
-        .where(Session.repo_id == repo.id, Session.started_at > now() - timedelta(days=14), SessionFinding.marked_wrong.is_(False),
-               SessionFinding.severity == "problem", SessionFinding.verdict.not_in(("justified", "not_enough_evidence")))
-        .group_by(SessionFinding.group_key))).all())
-    source = {key: found_by(kind, conf) for key, kind, conf in (await db.execute(
-        select(SessionFinding.group_key, SessionFinding.type, SessionFinding.confidence).join(Session, Session.id == SessionFinding.session_id)
-        .where(Session.repo_id == repo.id).distinct().order_by(SessionFinding.confidence)))}  # "measured" comes last and wins
+    level = {i.group_key: i.level for i in issues}
+    recent: dict[str, set[int]] = defaultdict(set)
+    for f in await db.execute(
+        select(SessionFinding.group_key, SessionFinding.type, SessionFinding.severity, SessionFinding.verdict, Session.id)
+        .join(Session, Session.id == SessionFinding.session_id)
+        .where(Session.repo_id == repo.id, Session.started_at > now() - timedelta(days=14), SessionFinding.marked_wrong.is_(False))
+    ):
+        if belongs(level.get(f.group_key, "problem"), f.type, f.severity, f.verdict):
+            recent[f.group_key].add(f.id)
     has_fix = set((await db.execute(select(Fix.issue_id).join(Issue, Issue.id == Fix.issue_id).where(Issue.repo_id == repo.id, Fix.kind != "none"))).scalars())
     prs = {p.issue_id: p for p in (await db.execute(
         select(PullRequest).join(Issue, Issue.id == PullRequest.issue_id).where(Issue.repo_id == repo.id).order_by(PullRequest.id))).scalars()}
     order = {"open": 0, "fixed": 1, "ignored": 2, "wrong": 3, "gone": 4}
-    issues = sorted(issues, key=lambda i: (order[i.status], -(i.credits or 0), -i.sessions, i.id))
+    issues = sorted(issues, key=lambda i: (order[i.status], LEVELS.index(i.level), -i.sessions, -(i.credits or 0), i.id))
     return {
         "id": repo.public_id, "name": f"{repo.owner}/{repo.name}", "team": {"id": team.public_id, "name": team.name, "personal": team.personal_user_id is not None},
         "role": access.role, "last_30_days": _figures([s for s in rows if s.started_at > now() - timedelta(days=30)]),
         "weeks": [{"week": w.isoformat(), **_figures(weeks[w])} for w in sorted(weeks)],
         "enough": len(rows) >= settings.ISSUE_MIN_SESSIONS, "needed": settings.ISSUE_MIN_SESSIONS, "figures_need": settings.ISSUE_MIN_SESSIONS,
-        "issues": [{**_issue(i), "recent": recent.get(i.group_key, 0), "found_by": source.get(i.group_key, "check"), "has_fix": i.id in has_fix,
+        "issues": [{**_issue(i), "recent": len(recent[i.group_key]), "has_fix": i.id in has_fix,
                     "pull": _pull(prs[i.id]) if i.id in prs else None} for i in issues],
         "guidance": await _guidance_health(db, repo.id, rows), "tools": _tools(rows),
+        "overview": await _overview(db, repo, access.user),
+        "checked": len(rows), "reviewed": sum(s.ai == "done" for s in rows),
         "analysing": await reanalyse.running(db, repo.id), "ai": llm.who(),
     }
 
@@ -149,9 +155,24 @@ async def _guidance_health(db: AsyncSession, repo_id: int, rows: list[Session]) 
     return {"sessions": len(known), "unknown": len(rows) - len(known), "files": sorted(files.values(), key=lambda f: (-f["broken"], f["path"]))}
 
 
+async def _overview(db: AsyncSession, repo: Repo, user: User) -> dict[str, Any] | None:
+    """What AI found across the sessions. Links only to the reader's own sessions, and nothing that rests on deleted ones."""
+    if not repo.overview:
+        return None
+    ids = {i for p in repo.overview["patterns"] for i in p["sessions"]}
+    there = {s.id: s for s in (await db.execute(select(Session).where(Session.id.in_(ids), Session.repo_id == repo.id))).scalars()} if ids else {}
+    patterns = []
+    for p in repo.overview["patterns"]:
+        found = [there[i] for i in p["sessions"] if i in there]
+        if len(found) >= settings.ISSUE_MIN_SESSIONS:
+            patterns.append({k: p[k] for k in ("title", "why", "do")} | {"sessions": len(found), "yours": [
+                {"id": s.public_id, "title": s.title or s.summary.get("goal") or "Untitled session"} for s in found if s.user_id == user.id][:20]})
+    return {"text": repo.overview["text"], "patterns": patterns, "read": repo.overview["read"], "at": repo.overview["at"]}
+
+
 def _issue(i: Issue) -> dict[str, Any]:
     return {"id": i.public_id, "type": i.type, "title": i.title, "target": i.target, "status": i.status, "sessions": i.sessions,
-            "people": i.people, "credits": i.credits, "first_seen": i.first_seen, "last_seen": i.last_seen}
+            "people": i.people, "level": i.level, "detail": i.detail, "credits": i.credits, "first_seen": i.first_seen, "last_seen": i.last_seen}
 
 
 def _pull(p: PullRequest) -> dict[str, Any]:
@@ -170,13 +191,13 @@ async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = 
     seen: dict[int, dict[str, Any]] = {}
     for f, s in rows:
         found = Finding.model_validate(f.body)
-        if not counts(found):
+        if not belongs(i.level, found.type, found.severity, found.verdict):
             continue
         causes[found.cause or ("none" if found.verdict == "real_problem" else "not_reviewed")].add(s.id)
         mine = s.user_id == access.user.id
         # Short evidence for the team. Only the owner gets a link to the session, and nobody gets a name.
         seen.setdefault(s.id, {
-            "at": s.started_at, "title": found.title, "detail": found.detail[:500], "review": found.verdict_reason, "found_by": found_by(found.type, found.confidence),
+            "at": s.started_at, "title": found.title, "detail": found.detail[:500], "review": found.verdict_reason, "found_by": found_by(found.type, found.confidence, found.check),
             "session": s.public_id if mine else None, "yours": mine, "credits": found.cost.credits, "basis": found.cost.basis, "model": s.model,
         })
     fix = (await db.execute(select(Fix).where(Fix.issue_id == i.id).order_by(Fix.id.desc()).limit(1))).scalar_one_or_none()

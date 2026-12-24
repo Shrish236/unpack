@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api } from "../api";
-import type { Figures, IssueRow, Me, RepoDetail, RepoRow } from "../api";
+import type { Figures, FoundBy, IssueRow, Me, RepoDetail, RepoRow } from "../api";
 import { day, Gate, Head, Kpi, Link, num, Panel, pct, plural, useApi, useChange, when } from "../ui";
-import { FoundByChip } from "./Session";
+import { FoundByChip, WHY } from "./Findings";
 import { Install } from "./Sessions";
 
 export function Repos({ me }: { me: Me }) {
@@ -64,7 +64,94 @@ function Trend({ weeks, need }: { weeks: (Figures & { week: string })[]; need: n
   );
 }
 
-const STATUS: Record<IssueRow["status"], string> = { open: "", fixed: "Fix merged", ignored: "Ignored", wrong: "Marked wrong", gone: "No longer seen" };
+const STATUS: Record<IssueRow["status"], string> = { open: "", fixed: "Fix merged", ignored: "Ignored", wrong: "Not a problem", gone: "No longer seen" };
+
+const MOSTLY: Record<string, string> = { partly: "part left undone", different: "something else was done", extra: "more was changed than asked" };
+const TIER: [FoundBy, string][] = [["check", "fixed check"], ["tier1", "AI review"], ["tier2", "AI summary"]];
+
+/** Who found it, in sessions. */
+function Sources({ i }: { i: IssueRow }) {
+  const by = TIER.filter(([k]) => i.detail?.found_by[k]);
+  return <>{by.map(([k]) => <span key={k}><FoundByChip by={k} /> </span>)}{(i.detail?.confirmed ?? 0) > 0 && <span className="chip ok" title="The AI review (Tier 1) looked at these cases and agrees">AI review agrees in {i.detail!.confirmed}</span>}</>;
+}
+
+const SHOWN = 5;
+
+const Files = ({ list, children }: { list: IssueRow[]; children: ReactNode }) => (
+  <li className="finding">
+    <b>{list.length} steering or skill files can never load</b>
+    <p>{WHY.guidance_never_loads} Seen in up to {plural(Math.max(...list.map((i) => i.sessions)), "session")}.</p>
+    <details><summary>Show the files</summary><ul className="list">{children}</ul></details>
+  </li>
+);
+
+function Rows({ list, d }: { list: IssueRow[]; d: RepoDetail }) {
+  const row = (i: IssueRow) => {
+    const of = i.detail?.of || d.checked;
+    return (
+      <li key={i.id}>
+        <Link href={`/issues/${i.id}`} className="item">
+          <span className="item-main">
+            <b>{i.title}{/^(skill|guidance|mcp)_/.test(i.type) && i.target && <>: <code>{i.target}</code></>}</b>
+            {WHY[i.type] && <small>{WHY[i.type]}</small>}
+            {i.type === "rule_broken" && i.target && <small>Rule: {i.target}</small>}
+            {(i.detail?.mostly.length ?? 0) > 0 && <small>Mostly: {i.detail!.mostly.map((m, n) => <span key={m.what}>{n > 0 && ", "}{MOSTLY[m.what] ?? <code>{m.what}</code>} ({m.sessions})</span>)}</small>}
+            <small><Sources i={i} /> {d.team.personal ? "" : `${plural(i.people, "person", "people")} · `}{i.recent} in the last 14 days · last seen {when(i.last_seen)}</small>
+          </span>
+          <span className="item-side">
+            <span className="figure"><b>{i.sessions} of {plural(of, "session")}</b> ({pct(i.sessions, of)})</span>
+            {i.credits !== null && <span className="figure">at most {num(i.credits)} credits</span>}
+            {STATUS[i.status] && <span className={`chip ${i.status === "fixed" ? "ok" : ""}`}>{STATUS[i.status]}</span>}
+            {i.status === "open" && (i.pull?.state === "open" ? <span className="chip human">Pull request open</span> : i.has_fix && <span className="chip human">Fix ready</span>)}
+          </span>
+        </Link>
+      </li>
+    );
+  };
+  // Several files that can never load are one thing to put right, so they take one row.
+  const together = list.filter((i) => i.type === "guidance_never_loads" && i.status === "open");
+  const shown = together.length > 1 ? list.filter((i) => i === together[0] || !together.includes(i)) : list;
+  const rows = (some: IssueRow[]) => <ul className="list">{some.map((i) => together.length > 1 && i === together[0] ? <Files key={i.id} list={together}>{together.map(row)}</Files> : row(i))}</ul>;
+  return (
+    <>
+      {rows(shown.slice(0, SHOWN))}
+      {shown.length > SHOWN && <details className="fold"><summary>Show {shown.length - SHOWN} more</summary>{rows(shown.slice(SHOWN))}</details>}
+    </>
+  );
+}
+
+function Overview({ d }: { d: RepoDetail }) {
+  const o = d.overview;
+  return (
+    <Panel title="What the sessions have in common" aside={<span className="chip agent" title="Written by AI from the summaries of all sessions, so it can be wrong">AI overview · Tier 3</span>}>
+      {!o ? <p className="quiet">{d.reviewed < d.needed ? `This needs ${d.needed} sessions that AI has reviewed. So far there are ${d.reviewed}.` : d.ai ? "Not written yet. “Analyse again” asks for it now." : "This server has no AI to write it."}</p> : <>
+        <p>{o.text}</p>
+        {o.patterns.length > 0 && <ul className="list">{o.patterns.map((p) => (
+          <li key={p.title} className="finding">
+            <div className="row"><b>{p.title}</b><span className="chip warn">{plural(p.sessions, "session")}</span></div>
+            <p>{p.why}</p>
+            {p.do && <p><b>What would help:</b> {p.do}</p>}
+            {p.yours.length > 0 && <details><summary>Show {d.team.personal ? "the sessions" : "your sessions"}</summary><ul className="bullets">{p.yours.map((s) => <li key={s.id}><Link href={`/sessions/${s.id}`}>{s.title}</Link></li>)}</ul></details>}
+          </li>))}</ul>}
+        <p className="quiet">From {plural(o.read, "reviewed session")}, {when(o.at)}.</p>
+      </>}
+    </Panel>
+  );
+}
+
+function Tiers({ d }: { d: RepoDetail }) {
+  return (
+    <details className="fold">
+      <summary>Where these come from</summary>
+      <ul className="bullets">
+        <li><b>Fixed checks</b> read the log of every session, without AI: {plural(d.checked, "session")} in the last 12 weeks.</li>
+        <li><b>AI review (Tier 1)</b> judges single cases, and <b>AI summary (Tier 2)</b> compares each session with the request: {d.reviewed} of these sessions.</li>
+        <li>Code then counts the same problem across sessions. A clear problem is listed from {d.needed} sessions on. A smaller thing also needs a tenth of all sessions.</li>
+        <li><b>Tier 3</b> looks at the repository as a whole. It writes the overview further down, and for each problem a suggested change to a rule or skill, which you can open as a pull request. After the merge, Unpack compares the sessions before and after.</li>
+      </ul>
+    </details>
+  );
+}
 
 export function Repo({ id }: { id: string }) {
   const q = useApi<RepoDetail>(`/api/repos/${id}`, (x) => (x.state.data?.analysing ? 3_000 : 60_000));
@@ -76,6 +163,7 @@ export function Repo({ id }: { id: string }) {
         {(d) => {
           const f = d.last_30_days;
           const shown = d.issues.filter((i) => all || i.status === "open" || i.status === "fixed");
+          const [problems, habits, maybe] = (["problem", "habit", "maybe"] as const).map((l) => shown.filter((i) => i.level === l));
           return (
             <>
               <Head title={d.name} crumbs={<Link href="/repos">Repositories</Link>} aside={
@@ -89,26 +177,22 @@ export function Repo({ id }: { id: string }) {
                 <Kpi value={f.credits_per_completed === null ? "–" : num(f.credits_per_completed)} label="Credits per completed task" sub={f.credits_per_completed === null ? "Not enough data yet" : "all credits spent on them, failed ones included"} />
                 <Kpi value={num(f.credits)} label="Credits in total" sub={f.credits_unknown ? `${plural(f.credits_unknown, "session")} without a known cost` : undefined} />
               </div>
-              <Panel title="Problems that keep coming back" aside={d.issues.length > shown.length || all ? <button className="link" onClick={() => setAll(!all)}>{all ? "Hide closed ones" : `Show ${d.issues.length - shown.length} closed`}</button> : undefined}>
-                {shown.length === 0 && <p className="quiet">{d.enough ? `None right now. A problem is listed once it was seen in ${d.needed} sessions.` : `Not enough data yet. This needs at least ${d.needed} sessions.`}</p>}
-                <ul className="list">
-                  {shown.map((i) => (
-                    <li key={i.id}>
-                      <Link href={`/issues/${i.id}`} className="item">
-                        <span className="item-main">
-                          <b>{i.title}</b>
-                          <small><FoundByChip by={i.found_by} /> {plural(i.sessions, "session")}, {plural(i.people, "person", "people")} · {i.recent} in the last 14 days · last seen {when(i.last_seen)}</small>
-                        </span>
-                        <span className="item-side">
-                          {STATUS[i.status] && <span className={`chip ${i.status === "fixed" ? "ok" : ""}`}>{STATUS[i.status]}</span>}
-                          {i.status === "open" && (i.pull?.state === "open" ? <span className="chip human">Pull request open</span> : i.has_fix && <span className="chip human">Fix ready</span>)}
-                          <span className="figure">{i.credits === null ? "cost unknown" : `at most ${num(i.credits)} credits`}</span>
-                        </span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
+              <Panel title="What keeps going wrong" aside={d.issues.length > shown.length || all ? <button className="link" onClick={() => setAll(!all)}>{all ? "Hide closed ones" : `Show ${d.issues.length - shown.length} closed`}</button> : undefined}>
+                {problems.length === 0 && <p className="quiet">{d.enough ? `No clear problem right now. One is listed once it was seen in ${d.needed} sessions.` : `Not enough data yet. This needs at least ${d.needed} sessions.`}</p>}
+                <Rows list={problems} d={d} />
+                {maybe.length > 0 && <details className="fold">
+                  <summary>Maybe a problem, not confirmed ({maybe.length})</summary>
+                  <p className="quiet">A fixed check asks these questions, and no AI review has answered them yet.</p>
+                  <Rows list={maybe} d={d} />
+                </details>}
+                <Tiers d={d} />
               </Panel>
+              <Panel title="Small things that add up">
+                <p className="quiet">{habits.length > 0 ? `None of these is a problem by itself. They are listed because they happen in at least ${d.needed} sessions and in a tenth of all sessions.`
+                  : d.enough ? `Nothing right now. A small thing is listed once it happens in at least ${d.needed} sessions and in a tenth of all sessions.` : `Not enough data yet. This needs at least ${d.needed} sessions.`}</p>
+                <Rows list={habits} d={d} />
+              </Panel>
+              <Overview d={d} />
               <Panel title="Credits per completed task, by week">{d.weeks.length > 1 ? <Trend weeks={d.weeks} need={d.figures_need} /> : <p className="quiet">Not enough data yet. The trend starts with the second week.</p>}</Panel>
               <Panel title="Rules and skills in this repository">
                 {d.guidance.files.length === 0 ? <p className="quiet">No steering or skill file was seen in the last 12 weeks.</p> : (

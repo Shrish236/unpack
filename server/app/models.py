@@ -211,6 +211,7 @@ class Repo(Base):
     remote_url = Column(Text, nullable=True)
     default_branch = Column(Text, nullable=False, default="main")
     installation_id = Column(BigInteger, nullable=True)
+    overview = Column(Private, nullable=True)  # what AI found across the sessions: see overview.py
     commands = Column(JSONB, nullable=True)  # make targets and package scripts; none: unknown
     created_at = _now()
 
@@ -248,6 +249,9 @@ class Session(Base):
     failed_calls = Column(Integer, nullable=False, default=0)
     problems = Column(Integer, nullable=False, default=0)
     tools = Column(JSONB(none_as_null=True), nullable=True)  # connected tools (MCP): name -> {calls, failed}; none: not worked out
+    run_kind = Column(Text, nullable=False, default="person", server_default="person")  # person | workflow_step | subagent | automated | likely_program (AI thinks so)
+    run_id = Column(Text, nullable=True)  # the same for all steps of one workflow run
+    run = Column(Private, nullable=True)  # names of the workflow, step and worktree; see kiro_atif._run
     guidance = Column(JSONB(none_as_null=True), nullable=True)  # path -> {hash, loaded}; none: unknown
     versions = Column(JSONB, nullable=False, default=dict)
     blob = Column(Text, nullable=True)  # none once the text has expired
@@ -258,6 +262,7 @@ class Session(Base):
         UniqueConstraint("user_id", "agent", "external_id", name="uq_session_owner"),
         Index("ix_sessions_user_started", "user_id", "started_at"),
         Index("ix_sessions_repo_started", "repo_id", "started_at"),
+        Index("ix_sessions_user_run", "user_id", "run_id"),
     )
 
 
@@ -312,6 +317,8 @@ class Issue(Base):
     ignored_until_sessions = Column(Integer, nullable=True)  # an ignored issue comes back above this count
     sessions = Column(Integer, nullable=False, default=0)
     people = Column(Integer, nullable=False, default=0)
+    level = Column(Text, nullable=False, default="problem", server_default="problem")  # problem | habit | maybe
+    detail = Column(Private, nullable=True)  # what it is made of: see group.py
     credits = Column(Float, nullable=True)
     first_seen = Column(DateTime(timezone=True), nullable=False)
     last_seen = Column(DateTime(timezone=True), nullable=False)

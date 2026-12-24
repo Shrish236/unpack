@@ -197,7 +197,7 @@ function ApproveCode({ code, me }: { code: string; me: Me }) {
                 {options.length > 0 && <label>Results go to <select value={target} onChange={(e) => setTeam(e.target.value)}><option value="">only me</option>{options.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>}
                 <h3>What Unpack does</h3>
                 <ul className="bullets">
-                  <li><b>What is sent:</b> your Kiro sessions in git repositories, from the last 90 days and from now on: messages, commands, file changes, and the rules and skills they used. Passwords and keys are removed first.</li>
+                  <li><b>What is sent:</b> your Kiro sessions, also those outside a git repository, from the last 90 days and from now on: messages, commands, file changes, and the rules and skills they used. Passwords and keys are removed first.</li>
                   <li><b>Who sees it:</b> only you see your sessions. {target ? "Your team sees counts and short evidence for repeated problems, without names." : "Nothing is shared."}</li>
                   <li><b>AI:</b> a small AI review runs on this machine through your own Kiro sign-in. It uses your Kiro credits, at most {me.settings.daily_credits} a day.{d.server_ai && ` To write fixes for repeated problems, short parts of sessions also go to ${d.server_ai}.`}</li>
                   <li><b>Your choice:</b> you can turn off AI, leave out repositories, send no text, or delete everything at any time in the settings.</li>

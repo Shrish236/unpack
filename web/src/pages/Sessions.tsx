@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Me, SessionRow } from "../api";
-import { Copy, Gate, go, Head, Link, num, OutcomeChip, OUTCOME, Panel, plural, useAddress, useApi, when } from "../ui";
+import { Copy, Gate, go, Head, Link, num, OutcomeChip, OUTCOME, Panel, plural, RunChip, useAddress, useApi, when } from "../ui";
 
 export const installCommand = (me: Me) => `curl -fsSL ${me.server}/install.sh | sh`;
 
@@ -28,7 +28,7 @@ export function Sessions({ me }: { me: Me }) {
     go(`/?${s}`);
   };
   const ask = new URLSearchParams({ limit: String(limit) });
-  for (const k of ["repo", "outcome", "problems"]) if (search.get(k)) ask.set(k, search.get(k)!);
+  for (const k of ["repo", "outcome", "problems", "started_by"]) if (search.get(k)) ask.set(k, search.get(k)!);
   for (const k of ["after", "before"]) {
     const v = search.get(k);
     if (!v) continue;
@@ -60,6 +60,11 @@ export function Sessions({ me }: { me: Me }) {
                     {Object.entries(OUTCOME).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}
                   </select>
                 </label>
+                <label>Started by
+                  <select value={search.get("started_by") ?? ""} onChange={(e) => set("started_by", e.target.value)}>
+                    <option value="">All</option><option value="person">You</option><option value="program">Workflows and other programs</option>
+                  </select>
+                </label>
                 <label>From <input type="date" value={search.get("after") ?? ""} onChange={(e) => set("after", e.target.value)} /></label>
                 <label>To <input type="date" value={search.get("before") ?? ""} onChange={(e) => set("before", e.target.value)} /></label>
                 <label className="check"><input type="checkbox" checked={search.has("problems")} onChange={(e) => set("problems", e.target.checked ? "true" : "")} /> Only with problems</label>
@@ -72,9 +77,10 @@ export function Sessions({ me }: { me: Me }) {
                       <Link href={`/sessions/${s.id}`} className="item">
                         <span className="item-main">
                           <b>{s.title}</b>
-                          <small>{s.repo.name} · {when(s.started_at)} · {s.model || "unknown model"}{!s.finished && " · still open"}</small>
+                          <small>{s.repo.name}{s.run.worktree && ` (worktree ${s.run.worktree})`} · {when(s.started_at)} · {s.model || "unknown model"}{!s.finished && " · still open"}</small>
                         </span>
                         <span className="item-side">
+                          <RunChip run={s.run} />
                           {s.problems > 0 && <span className="chip warn">{plural(s.problems, "problem")}</span>}
                           <OutcomeChip o={s.outcome} />
                           <span className="figure">{s.credits === null ? "cost unknown" : `${num(s.credits)} credits`}</span>

@@ -46,6 +46,11 @@ class Log:
         self.records.append({"id": f"r{self.n}", "timestamp": ts, "payload": {"type": kind, **payload}})
         return self
 
+    def model(self, name: str, files: str = "") -> Log:
+        """As when a person picks a model: the log notes it with the next message, session.json keeps only the last one."""
+        self.meta["modelId"] = name
+        return self.rec("agent_note", content=f"<session_context>\nOnly the last <session_context> block is current.\n{files}The current model is {name}.\n</session_context>")
+
     def user(self, text: str) -> Log:
         self.rec("user", content=text)
         self.turn_no += 1

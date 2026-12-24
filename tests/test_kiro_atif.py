@@ -223,3 +223,29 @@ def test_what_was_loaded_is_in_the_common_format() -> None:
     assert steering["extensions"][EXT]["loaded_path"] == ".kiro/steering/my db.md"
     mine = _load("skill::a", "file:///Users/ana/.kiro/skills/a/SKILL.md")
     assert mine["extensions"][EXT]["loaded_path"] == "~/.kiro/skills/a/SKILL.md"
+
+
+def test_each_turn_has_the_model_that_worked_on_it() -> None:
+    log = Log().model("opus").user("Plan it").say("A plan.").end().user("Go on").say("More.").end()
+    log.model("sonnet", files="notes.txt:\nThe current model is haiku.\n").user("Build it").say("Built.").end()
+    log.user("The current model is wrong.").say("Oh.").end()
+    log.meta["modelId"] = "haiku"  # chosen after the last message, so it did nothing
+    for text in (log.atif(), without_text(log.atif())):
+        tl = build_timeline(text)
+        assert not validation_errors(text) and [t["model"] for t in tl.turns] == ["opus", "opus", "sonnet", "sonnet"]
+        assert tl.models == ["opus", "sonnet"] and tl.model == "sonnet"
+        assert [(s.get("model") or {}).get("name") for s in _steps(text) if s["source"] == "agent"] == ["opus", "opus", None, None]
+
+
+def test_the_model_when_the_log_names_none_or_only_its_display_name() -> None:
+    old = Log().user("Hi").say("Hi.").end().timeline()
+    assert old.models == ["m-1"] and "model" not in old.turns[0]
+    log = Log().model("Fast One 2").user("Hi").say("Hi.").end().model("Auto (model selected dynamically on the server)").user("Hi").say("Hi.").end()
+    log.meta["contextSnapshotModelDisplay"] = {"modelId": "fast-1", "display": "Fast One 2"}
+    assert log.timeline().models == ["fast-1", "auto"]
+
+
+def test_models_of_copied_turns_do_not_count() -> None:
+    log = Log().model("opus").user("Plan it").say("A plan.").end().model("sonnet").user("Build it").say("Built.").end()
+    log.meta |= {"parentSessionId": "sess_0", "createdAt": next(r["timestamp"] for r in log.records if r["payload"].get("content") == "Build it")}
+    assert log.timeline().models == ["sonnet"]

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from .guidance import DEFAULT_AGENTS
 from .kiro_transcript import (
     DENIED_STATUSES,
     KiroSessionMeta,
@@ -30,7 +31,7 @@ from .kiro_transcript import (
 )
 from .schema import ATIF_VERSION, EXT, UNKNOWN
 
-CONVERTER_VERSION = 3
+CONVERTER_VERSION = 9
 MAX_TEXT = 200_000  # characters kept per message or tool output; longer ones are marked as cut
 
 # Kiro tool name -> ATIF shared action name. Names from CLI 2.x, 3.x and the desktop app.
@@ -164,6 +165,9 @@ def _canonical(name: str, args: dict[str, Any], exit_code: int | None) -> dict[s
     return {"type": kind, kind: body}
 
 
+_MODEL_NOTE = re.compile(r"(?m)^The current model is (.{1,200}?)\.?\s*$")
+
+
 def _cut(text: str) -> tuple[str, dict[str, Any] | None]:
     if len(text) <= MAX_TEXT:
         return text, None
@@ -190,8 +194,10 @@ class _Trajectory:
     unknown: Counter[str] = field(default_factory=Counter)
     malformed: int = 0
     children: dict[str, dict[str, Any]] = field(default_factory=dict)
+    workflows: dict[str, str] = field(default_factory=dict)  # started from here: id -> name
     _compaction: dict[str, Any] = field(default_factory=dict)
     credits: dict[str, float] = field(default_factory=dict)
+    model: str = ""  # the one in use now, as far as the log says it
     _calls: dict[str, tuple[Any, dict[str, Any]]] = field(default_factory=dict)
     _exec_turn: dict[str, dict[str, Any]] = field(default_factory=dict)
     _asked: Counter[str] = field(default_factory=Counter)
@@ -205,7 +211,7 @@ class _Trajectory:
         self.turns.append({
             "turn": len(self.turns) + 1, "started_at": ts or None, "complete": False,
             "first_step": len(self.steps) + 1,
-        })
+        } | ({"model": self.model} if self.model else {}))
         return self.turns[-1]
 
     def step(self, source: str, ts: str, rec_id: str, **body: Any) -> dict[str, Any]:
@@ -273,6 +279,8 @@ class _Trajectory:
             self._metadata(ts, rec_id, p)
         elif rec_type == "usage_summary":
             self._usage(p)
+        elif rec_type == "agent_note":
+            self._context_note(p)
         elif rec_type == "turn_end":
             t = self.turn()
             t["complete"] = True
@@ -283,12 +291,29 @@ class _Trajectory:
         elif rec_type not in _QUIET:
             self.unknown[rec_type or "no_type"] += 1
 
+    def _context_note(self, p: dict[str, Any]) -> None:
+        """Kiro tells the agent which model it is with the first message, and again with the first one after a switch."""
+        text = _flatten_text(p.get("content"))
+        said = _MODEL_NOTE.findall(text) if text.startswith("<session_context>") else []
+        if not said:
+            return
+        self.model = "auto" if said[-1].startswith("Auto (") else said[-1]  # attached files come before it
+        if self.turns and not self.turns[-1]["complete"] and not self.turns[-1].get("execution_id"):
+            self.turns[-1]["model"] = self.model  # its message was written first
+
     def _user(self, ts: str, rec_id: str, p: dict[str, Any]) -> None:
         text = _flatten_text(p.get("content")).strip()
         if p.get("steeringClearedIds") or not text:
             return
         mid = str(p.get("source") or "").lower() == "steer"
         synthetic = p.get("syntheticUserMessageReason")
+        kiro = (p.get("_meta") or {}).get("kiro") if isinstance(p.get("_meta"), dict) else None
+        notice = kiro.get("notification") if isinstance(kiro, dict) else None
+        if isinstance(notice, dict):  # Kiro telling the agent how a workflow goes, in the place of a person's message
+            self._workflow_news(ts, rec_id, text, notice)
+            return
+        if isinstance(kiro, dict) and kiro.get("syntheticUserMessageReason"):
+            synthetic = kiro["syntheticUserMessageReason"]
         open_turn = bool(self.turns) and not self.turns[-1]["complete"]
         if synthetic:
             self.step("system", ts, rec_id, content=[_text_part(text)],
@@ -298,6 +323,24 @@ class _Trajectory:
             self.new_turn(ts)
         self.step("user", ts, rec_id, content=[_text_part(text)],
                   ext={"kind": "mid_turn_message" if mid else "prompt"})
+
+    def _workflow_news(self, ts: str, rec_id: str, text: str, notice: dict[str, Any]) -> None:
+        try:
+            news = json.loads(text)
+        except ValueError:
+            news = None
+        step = notice.get("nodeName")
+        if isinstance(news, dict):
+            what = str(notice.get("eventType") or "").replace("_", " ")
+            step = news.get("nodeId")
+            if news.get("workflowId") and what == "run start":
+                self.workflows[str(news["workflowId"])] = str(news.get("workflowName") or "")
+            text = f"{step or 'Workflow'}: {news.get('status') or what}"
+            if news.get("capturedOutput"):
+                text += f"\n{_flatten_text(news['capturedOutput'])}"
+        elif step:
+            text = f"{step}: {text}"
+        self.step("system", ts, rec_id, content=[_text_part(text)], ext={"kind": "workflow_news"})
 
     def _assistant(self, ts: str, rec_id: str, p: dict[str, Any]) -> None:
         op = str(p.get("operationType") or "Say")
@@ -496,6 +539,72 @@ def _mark_copied(traj: _Trajectory, created_at: str) -> None:
     traj.credits = {}
 
 
+def first_message(lines: Iterable[str]) -> str:
+    """The first thing said to the agent, by whoever started it."""
+    for line in lines:
+        try:
+            kind, _, p = _unwrap_record(json.loads(line))
+        except (ValueError, AttributeError):
+            continue
+        if kind == "user" and (text := _flatten_text(p.get("content")).strip()):
+            return text
+    return ""
+
+
+def _run(meta: dict[str, Any], lines: list[str], main: _Trajectory, worktree: str, origin: dict[str, Any]) -> dict[str, Any]:
+    """Who started the session, and which workflow and worktree it is part of. Empty for a plain session of a person.
+
+    `kind`: "workflow_step" (one step of a workflow), "subagent" (started by another agent), "automated" (Kiro ran without a
+    window to answer in, as scripts do) or "person", which only means that Kiro noted nothing else. `origin` is what the machine shows
+    besides (see cli/kiro/origins.py)."""
+    kiro = (meta.get("_meta") or {}).get("kiro") if isinstance(meta.get("_meta"), dict) else None
+    kiro = kiro if isinstance(kiro, dict) else {}
+    server = kiro.get("serverSession") if isinstance(kiro.get("serverSession"), dict) else {}
+    flow = next((w for w in (kiro.get("workflow"), meta.get("workflow")) if isinstance(w, dict) and w.get("workflowId")), None)
+    out: dict[str, Any] = {"kind": "person"}
+    if flow or server.get("role") == "workflow-step":
+        flow = flow or {}
+        out = {"kind": "workflow_step", "run_id": flow.get("workflowId"), "workflow": flow.get("workflowName"), "step": flow.get("nodeId"),
+               "iteration": flow.get("iteration") if isinstance(flow.get("iteration"), int) else None}
+    elif server.get("role") == "subagent" or meta.get("createdReason") == "subagent":
+        out = {"kind": "subagent", "step": server.get("agentId")}
+    elif kiro.get("nonInteractive") is True or origin.get("tool_run"):
+        out = {"kind": "automated"}
+    if out["kind"] in ("workflow_step", "subagent"):
+        out["started_by"] = server.get("ownerSessionId") or meta.get("parentSessionId") or meta.get("rootConversationId")
+        out["original_request"] = _original_request(lines)
+    out |= {k: origin.get(k) for k in ("tool", "same_instructions", "right_after", "at_once")}
+    if worktree:
+        out["worktree"] = worktree
+    if main.workflows:
+        out["started"] = [{"run_id": k, "workflow": v} for k, v in main.workflows.items()][:50]
+    out = {k: v[:4000] if isinstance(v, str) else v for k, v in out.items() if v not in (None, "")}
+    return {} if out == {"kind": "person"} else out
+
+
+def _original_request(lines: list[str]) -> str:
+    """What the person asked for at the very start. Kiro gives it to every step."""
+    for line in lines[:50]:
+        if "contextItems" not in line:
+            continue
+        try:
+            items = json.loads(line)["payload"]["contextItems"]
+            for i in items:
+                if i.get("name") == "Original user request":
+                    said = re.findall(r"<message index=\"\d+\">\s*(.*?)\s*</message>", str(i.get("content")), re.DOTALL)
+                    return "\n".join(said)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return ""
+
+
+def _agents(last: str, guidance: dict[str, Any] | None) -> dict[str, Any]:
+    """Which agents ran the session, as far as seen: Kiro notes only the one chosen last. `agents_known`: what they were given is known too."""
+    names = [str(n) for n in (guidance or {}).get("agents_seen") or ([last] if last else [])]
+    files = (guidance or {}).get("agents") or {}
+    return {"agents": names, "agents_known": all(n in files or n in DEFAULT_AGENTS for n in names)}
+
+
 def convert_kiro_session(
     *,
     session_meta: dict[str, Any] | None,
@@ -521,17 +630,27 @@ def convert_kiro_session(
     parent = str(raw_meta.get("parentSessionId") or "")
     if parent and meta.created_at:
         _mark_copied(main, meta.created_at)
+    shown = raw_meta.get("contextSnapshotModelDisplay")
+    if isinstance(shown, dict) and shown.get("modelId"):  # the log may have its display name
+        for t in main.turns:
+            if t.get("model") == shown.get("display"):
+                t["model"] = str(shown["modelId"])
     guidance_ext: Any = UNKNOWN
     agent: dict[str, Any] = {"name": "kiro-cli"}
-    if meta.model_id:
-        agent["model"] = {"name": meta.model_id}
+    # session.json has only the model that was chosen last, perhaps after the last message.
+    if model := next((t["model"] for t in reversed(main.turns) if t.get("model")), meta.model_id):
+        agent["model"] = {"name": model}
+        of = {t["turn"]: t.get("model") for t in main.turns}
+        for s in main.steps:  # in this format, a step without a model used the one above
+            if s["source"] == "agent" and (its := of.get(s["extensions"][EXT]["turn"])) and its != model:
+                s["model"] = {"name": its}
     if guidance is not None:
         agent["skills"] = [
             {"name": s["name"], "version": s["content_hash"]} | ({"description": s["description"]} if s.get("description") else {})
             for s in guidance.get("skills", []) if s.get("name") and s.get("loads") != "never"
         ]
         agent["mcp_servers"] = [{"name": m["name"]} for m in guidance.get("mcp_servers", []) if m.get("name")]
-        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "description", "patterns", "loads", "problem", "problem_detail")
+        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "description", "patterns", "loads", "problem", "problem_detail", "given_by")
         guidance_ext = [
             {k: g[k] for k in keep if k in g}
             for kind in ("steering", "skills", "repo_docs") for g in guidance.get(kind, [])
@@ -568,7 +687,9 @@ def convert_kiro_session(
             "converter": f"kiro/{CONVERTER_VERSION}",
             "capture_mode": capture_mode,
             "agent_mode": meta.agent_mode or UNKNOWN,
+            **_agents(meta.agent_mode, guidance),
             "forked_from": parent or None,
+            **({"run": run} if (run := _run(raw_meta, lines, main, str((repo or {}).get("worktree") or ""), (repo or {}).get("origin") or {})) else {}),
             "guidance_available": guidance_ext,
             "turns": main.turns,
             "credits": {k: round(v, 6) for k, v in main.credits.items()} or UNKNOWN,

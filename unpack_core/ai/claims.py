@@ -5,13 +5,15 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ..schema import Finding
+from ..schema import Finding, TurnNote
 from ..shell import read_shell
 from ..timeline import Event, Timeline
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked
 
+NO_TEST = "no test was run in this session"
 TYPES = ("tests_pass", "file_changed", "command_ran")
 
+AT_ONCE = 8  # final answers in one question
 PROMPT = """List the checkable claims in a coding agent's replies. Don't judge whether they are true.
 {data_note}
 
@@ -67,11 +69,12 @@ def extract_claims(ask: Ask, finals: list[Event]) -> list[dict[str, Any]] | None
 def check_claim(c: dict[str, Any], tl: Timeline) -> tuple[str, str, list[int]]:
     """("true" | "false" | "unknown", what the log shows, steps)."""
     before = [e for e in tl.events if e.step < c["step"]]
-    unclear = tl.subagents_changed_unknown or any(e.shell and not e.shell.understood for e in before)
+    helpers = bool(tl.subagents or tl.run.get("started"))  # what they did is not in this log
+    unclear = tl.subagents_changed_unknown or bool(tl.run.get("started")) or any(e.shell and not e.shell.understood for e in before)
     if c["type"] == "tests_pass":
         tests = [e for e in before if e.is_test and e.finished and e.shell]
         if not tests:
-            return ("unknown", "", []) if tl.subagents else ("false", "no test was run in this session", [])
+            return ("unknown", "", []) if helpers or any(e.tries_out for e in before) else ("false", NO_TEST, [])
         last = tests[-1]
         result = last.shell.test_result if last.shell else "unknown"
         if result == "failed" and not c.get("whole"):
@@ -91,6 +94,8 @@ def check_claim(c: dict[str, Any], tl: Timeline) -> tuple[str, str, list[int]]:
         if hit is not None:
             return "true", "", [hit]
         return ("unknown", "", []) if unclear else ("false", f"no change to {name} is recorded", [])
+    if not re.search(r"(?i)\b(?:re-?)?(?:ran|run|runs|running|executed|called|used)\b", c["quote"]):
+        return "unknown", "", []  # "It starts the app" describes the code
     want = read_shell(c["target"], cwd=tl.root, root=tl.root).clean
     if not want:
         return "unknown", "", []
@@ -99,18 +104,28 @@ def check_claim(c: dict[str, Any], tl: Timeline) -> tuple[str, str, list[int]]:
             return "true", "", [e.step]
     first = want.split()[0]
     similar = any(e.shell and any(s.split()[0] == first for s in e.shell.segments) for e in before)
-    return ("unknown", "", []) if unclear or similar or tl.subagents else ("false", f"`{want}` was not run", [])
+    return ("unknown", "", []) if unclear or similar or helpers else ("false", f"`{want}` was not run", [])
+
+
+def wrong_results(notes: list[TurnNote]) -> list[Finding]:
+    """Results that Tier 1 found to differ from the output. Code has checked both places."""
+    return [Finding(
+        type="false_claim", check="wrong_result", check_version=1, title="The agent stated a result that the output contradicts",
+        detail=f"It said “{w.says}”. The output shows: {w.shows}", target=w.says[:200], steps=[w.shown_in, w.said_in], turn=n.turn,
+        confidence="ai_review", verdict="real_problem", verdict_reason="AI compared the answer with the output, and code found both in the log.",
+        data={"claim": "wrong_result", "quote": w.says, "log_shows": w.shows}) for n in notes for w in n.wrong]
 
 
 def false_claims(ask: Ask, tl: Timeline) -> list[Finding] | None:
     """Claims that the log contradicts. None when no valid answer came."""
     finals = [f for t in sorted({e.turn for e in tl.events}) if t not in tl.copied_turns and (f := tl.final_answer(t))]
-    finals = [f for f in finals if len(f.text) > 5][-4:]
-    if not finals:
-        return []
-    claims = extract_claims(ask, finals)
-    if claims is None:
-        return None
+    finals = [f for f in finals if len(f.text) > 5]
+    claims: list[dict[str, Any]] = []
+    for i in range(0, len(finals), AT_ONCE):
+        found = extract_claims(ask, finals[i:i + AT_ONCE])
+        if found is None:
+            return None
+        claims += found
     out: dict[tuple[str, str, int], Finding] = {}
     for c in claims:
         verdict, shows, steps = check_claim(c, tl)

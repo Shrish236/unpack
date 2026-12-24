@@ -12,12 +12,14 @@ from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from unpack_core.ai.problems import KINDS as PROBLEM_KINDS
 from unpack_core.checks import check_versions, run_checks
 from unpack_core.checks.loading import loaded_at
 from unpack_core.checks.skills import mcp_use
 from unpack_core.guidance import explain
 from unpack_core.kiro_transcript import sanitize_for_pg
 from unpack_core.schema import (
+    EXT,
     FINDING_FORMAT,
     Finding,
     SessionSummary,
@@ -65,6 +67,7 @@ class GuidanceIn(BaseModel):
     problem: str | None = Field(default="", max_length=40)
     problem_detail: str | None = Field(default="", max_length=500)
     came_later: bool | None = None
+    given_by: str | None = Field(default=None, max_length=200)
 
 
 class CommandsIn(BaseModel):
@@ -102,6 +105,12 @@ def group_key(repo_id: int, f: Finding) -> str:
     return keyed_hash(str(repo_id), f.type, target_of(f))
 
 
+HABITS = {
+    "human_correction", "rewritten_later", "untested_edit", "ends_with_failing_tests", "outside_limits", "impossible_suggestion", "repeated_read",
+    "repeated_failure", "missing_tool", "blocked_by_settings", "drift", *PROBLEM_KINDS,
+}
+
+
 def target_of(f: Finding) -> str:
     """What the problem is about, without details that differ from session to session."""
     rule = f.data.get("rule")
@@ -109,10 +118,8 @@ def target_of(f: Finding) -> str:
         return f"{rule.get('path', '')}: {' '.join(str(rule['text']).split())}"
     if f.type == "false_claim":
         return str(f.data.get("claim", ""))
-    if f.type in ("human_correction", "rewritten_later", "untested_edit", "ends_with_failing_tests", "outside_limits", "impossible_suggestion"):
-        return ""  # the habit is the problem, not the one file
-    if f.type == "repeated_read":
-        return ""
+    if f.type in HABITS:
+        return ""  # the habit is the problem, not the one file or command
     return " ".join(f.target.split())[:500]
 
 
@@ -129,6 +136,9 @@ def _parse(raw: bytes) -> Upload:
         first = exc.errors()[0] if hasattr(exc, "errors") else {}
         where = ".".join(str(p) for p in first.get("loc", ()))
         raise ApiError(422, "invalid_upload", f"{where}: {first.get('msg', 'not valid')}") from exc  # never the value itself
+
+
+RUN_KINDS = ("person", "workflow_step", "subagent", "automated")
 
 
 def _figures(up: Upload) -> dict[str, Any]:
@@ -172,13 +182,16 @@ def _figures(up: Upload) -> dict[str, Any]:
         return t if t.tzinfo else t.replace(tzinfo=UTC)
 
     try:
-        tools = tools_used(up.session)
+        tools, models = tools_used(up.session), build_timeline(up.session).models
     except (KeyError, TypeError, AttributeError):
-        tools = None
+        tools, models = None, []
+    run = ((head.get("extensions") or {}).get(EXT) or {}).get("run")
+    run = run if isinstance(run, dict) and run.get("kind") in RUN_KINDS else {}
     started = min(_time(head.get("start_time")) or datetime.now(UTC), datetime.now(UTC) + timedelta(minutes=5))
     return {
-        "title": head.get("title"), "model": str(((head.get("agent") or {}).get("model") or {}).get("name") or "unknown")[:200],
+        "title": head.get("title"), "model": ", ".join(str(m)[:200] for m in models[:10]) or "unknown",
         "started_at": started, "ended_at": _time(head.get("end_time")) or _time(last), "tools": tools,
+        "run_kind": "likely_program" if run.get("kind", "person") == "person" and up.summary.started_by == "program" else run.get("kind", "person"), "run_id": str(run["run_id"])[:200] if run.get("run_id") else None, "run": run or None,
     }
 
 
@@ -203,7 +216,7 @@ def guidance_used(up: Upload) -> dict[str, Any] | None:
     for g in up.guidance:
         used = loaded_at(tl, g.model_dump()) is not None
         out[g.path] = {"hash": g.content_hash, "loaded": used, "kind": g.kind, "scope": g.scope, "name": g.name,
-                       "loads": g.loads, "why": explain(g.model_dump())}
+                       "loads": g.loads, "why": explain(g.model_dump()), "given_by": g.given_by}
     return out
 
 
@@ -305,9 +318,27 @@ async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, 
     return row, True
 
 
+def level_of(kind: str, severity: str, verdict: str) -> str | None:
+    """How much a result says. "problem": something went wrong. "habit": small by itself, but it adds up when it happens again and again.
+    "maybe": a question that no review has answered. None: it was fine, nobody can tell, or it isn't the repository's business."""
+    if verdict in ("justified", "not_enough_evidence", "wrong"):
+        return None
+    if severity == "problem" or verdict == "real_problem":
+        return "problem"
+    if kind == "rule_broken" or kind.startswith("guidance_"):
+        return None  # asked for by the person, or about a personal file
+    return "habit" if severity == "info" else "maybe"
+
+
 def counts(f: Finding) -> bool:
     """A result that says something went wrong, as far as anyone can tell."""
-    return f.severity == "problem" and f.verdict not in ("justified", "not_enough_evidence")
+    return level_of(f.type, f.severity, f.verdict) == "problem"
+
+
+def belongs(issue_level: str, kind: str, severity: str, verdict: str) -> bool:
+    """Whether a result is one of the cases that a repeated problem of this level is made of."""
+    level = level_of(kind, severity, verdict)
+    return level == "problem" if issue_level == "problem" else level is not None
 
 
 async def save_findings(db: AsyncSession, row: Session, findings: list[Finding]) -> None:
@@ -342,7 +373,7 @@ async def recheck(db: AsyncSession, row: Session) -> bool:
     merged = []
     for f in fresh:
         o = old.get(f.key)
-        if o is not None and o.verdict != "not_reviewed":
+        if o is not None and (o.verdict != "not_reviewed" or o.verdict_reason):
             f = f.model_copy(update={"verdict": o.verdict, "verdict_reason": o.verdict_reason, "cause": o.cause})
         merged.append(f)
     have = {f.key for f in merged}

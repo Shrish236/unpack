@@ -1,6 +1,6 @@
 import { useEffect, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { useMutation, useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { api, ApiError, type Outcome } from "./api";
+import { api, ApiError, type Outcome, type SessionRow } from "./api";
 
 // Addresses: the browser's own history, without a library.
 
@@ -8,6 +8,37 @@ export function go(to: string) {
   history.pushState(null, "", to);
   dispatchEvent(new PopStateEvent("popstate"));
   scrollTo(0, 0);
+}
+
+/** The event or turn that the address points at, as in #step-31 or #turn-4. */
+export const placeInAddress = () => ({ step: Number(/^#step-(\d+)$/.exec(location.hash)?.[1] ?? 0), turn: Number(/^#turn-(\d+)$/.exec(location.hash)?.[1] ?? 0) });
+
+/** Goes to a place in the list of turns, which opens the turn, scrolls to the place and marks it. */
+export function PlaceLink({ to, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { to: `step-${number}` | `turn-${number}` }) {
+  return (
+    <a {...rest} href={`#${to}`} onClick={(e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+      e.preventDefault();
+      if (location.hash !== `#${to}`) history.pushState(null, "", `#${to}`);
+      dispatchEvent(new Event("show-place"));
+    }} />
+  );
+}
+export const EventLink = ({ step }: { step: number }) => <PlaceLink to={`step-${step}`}>Event {step}</PlaceLink>;
+
+/** Puts an element below the page's header. Rows that were never drawn have only a guessed height, so one jump lands in the wrong place:
+ * it is repeated until the element stays where it is. */
+export function bringIntoView(el: HTMLElement) {
+  let still = 0, last = NaN, frames = 0;
+  const step = () => {
+    el.scrollIntoView({ behavior: "instant", block: "start" });
+    const top = el.getBoundingClientRect().top;
+    still = Math.abs(top - last) < 1 ? still + 1 : 0;
+    last = top;
+    if (still < 5 && ++frames < 60) id = requestAnimationFrame(step);
+  };
+  let id = requestAnimationFrame(step);
+  return () => cancelAnimationFrame(id);
 }
 
 export function useAddress() {
@@ -53,6 +84,14 @@ export function Gate<T>({ q, children }: { q: UseQueryResult<T, Error>; children
     </Panel>
   );
 }
+
+const RUN: Record<SessionRow["run"]["kind"], [string, string]> = {
+  person: ["", ""], workflow_step: ["Workflow", "One step of a workflow run, started by a program"],
+  subagent: ["Started by an agent", "Another agent started this session"], automated: ["Automated run", "Kiro ran from a script or command, with nobody there to answer"],
+  likely_program: ["Probably automated", "Kiro noted nothing, but the AI summary (Tier 2) thinks that a program ran this session"],
+};
+/** Who started a session, if it was no person. */
+export const RunChip = ({ run }: { run: SessionRow["run"] }) => RUN[run.kind][0] ? <span className="chip agent" title={RUN[run.kind][1]}>{run.tool && run.kind === "automated" ? run.tool : RUN[run.kind][0]}{run.step && `: ${run.step}`}</span> : null;
 
 export function Panel({ title, aside, children, className = "" }: { title?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string }) {
   return (

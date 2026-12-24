@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 from cli import paths
@@ -18,7 +19,12 @@ from unpack_core.ai import PROMPT_VERSION, AIUnavailable
 log = logging.getLogger("unpack.ai")
 MODEL = "claude-haiku-4.5"  # the best score for its price on our labelled sessions
 DAILY_CREDITS = 100.0
+AT_ONCE = 4  # questions to Kiro at the same time; with more, Kiro refuses some of them
 ESTIMATE = 0.03  # credits reserved for one call; the real figure replaces it
+_calls = threading.BoundedSemaphore(AT_ONCE)
+_PASSES = re.compile(r"(?i)rate limit|too many requests|timed out|temporar")  # a used-up month doesn't pass
+STOPPING = "Unpack is stopping"
+WAITS = (5.0, 20.0, 60.0)  # seconds before asking again
 AGENT = {
     "name": "unpack-review",
     "description": "Answers one question about recorded data",
@@ -104,11 +110,11 @@ def run_kiro(binary: str, prompt: str, model: str, timeout: float) -> tuple[str,
 class KiroAI:
     """`ask(prompt)` for unpack_core.ai. Raises AIUnavailable when no call may or can be made."""
 
-    def __init__(self, store: Store, *, limit: float = DAILY_CREDITS, model: str = MODEL, timeout: float = 90,
-                 at_limit: str = "today's credit limit is reached") -> None:
+    def __init__(self, store: Store, *, limit: float = DAILY_CREDITS, model: str = MODEL, timeout: float = 150,
+                 at_limit: str = "today's credit limit is reached", stop: threading.Event | None = None) -> None:
         self.at_limit = at_limit
+        self.stop = stop or threading.Event()
         self.store, self.limit, self.model, self.timeout = store, limit, model, timeout
-        self.failures = 0
 
     def __call__(self, prompt: str) -> str:
         key = hashlib.sha256(f"{PROMPT_VERSION}|{self.model}|{prompt}".encode(errors="replace")).hexdigest()
@@ -117,16 +123,22 @@ class KiroAI:
         binary = kiro_binary()
         if binary is None:
             raise AIUnavailable("kiro-cli was not found")
-        reservation = self.store.reserve(self.limit, ESTIMATE)
-        if reservation is None:
-            raise AIUnavailable(self.at_limit)
-        text, credits, error, started = run_kiro(binary, prompt, self.model, self.timeout)
-        # A failed call may still have cost something, so without a figure the estimate stays.
-        self.store.settle(reservation, credits if credits else (ESTIMATE if started else 0))
-        if text and not error:
-            self.failures = 0
-            self.store.keep_answer(key, text)
-            return text
-        self.failures += 1
+        error = ""
+        for wait in (0.0, *WAITS):
+            if self.stop.wait(wait):
+                raise AIUnavailable(STOPPING)
+            with _calls:
+                if self.stop.is_set():
+                    raise AIUnavailable(STOPPING)
+                reservation = self.store.reserve(self.limit, ESTIMATE)
+                if reservation is None:
+                    raise AIUnavailable(self.at_limit)
+                text, credits, error, started = run_kiro(binary, prompt, self.model, self.timeout)
+                # A failed call may still have cost something, so without a figure the estimate stays.
+                self.store.settle(reservation, credits if credits else (ESTIMATE if started else 0))
+            if text and not error:
+                self.store.keep_answer(key, text)
+                return text
+            if not _PASSES.search(error) or (wait and "timed out" in error):  # one more try is enough for a question that takes too long
+                break
         raise AIUnavailable(error)
-

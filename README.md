@@ -9,17 +9,35 @@ Works with [Kiro](https://kiro.dev) today. Other agents need only a converter to
 
 1. **Checks each session on your machine.** Fixed code measures facts: rules that were broken, skills that were not loaded, commands that
    failed again and again, work that ended with failing tests, corrections you had to make.
-2. **Lets a small AI review the results**, through your own Kiro sign-in and inside a daily credit limit. It judges whether a problem had a
-   good reason, and finds claims that are not true ("all tests pass") and work that drifted from the request. Code checks its answers.
-3. **Finds what keeps coming back** across the sessions of a repository, on the server.
+2. **Lets a small AI review each session**, through your own Kiro sign-in and inside a daily credit limit.
+   - *Tier 1* reads the session turn by turn and hands its notes on to the next turn. It also judges whether a problem had a good reason, and
+     finds claims that are not true ("all tests pass"). Long tool output is shortened; no turn and no tool call is left out.
+     After the notes on a turn it also judges what the fixed checks found there. It adds a one-line reason, or takes back a finding that a check got
+     wrong. That needs an event in the log as proof and a second look; the session page then lists it only under "How Unpack finds these".
+     It looks for seven more kinds of problems in each turn: a broken condition, work left undone without a word, a shortcut, an error that was
+     passed over, wasted work, a wrong assumption and a risky action. Code checks the proof of each, and a second reading must agree. What the person was told about is no problem.
+   - *Tier 2* compares the whole session with the request, and looks for the same kinds of problems across turns. For a long session it starts from an overview of every turn.
+   - Code checks the answers of both.
+3. **Finds what keeps coming back** across the sessions of a repository, on the server. A clear problem is listed from 3 sessions on; small things
+   and open questions also need a tenth of all sessions. *Tier 3* describes what the sessions have in common.
 4. **Suggests one small change** to your steering or skill files. You can edit it and open a pull request from the website; Unpack never merges.
 5. **Compares sessions before and after** the change, and says so when there is not enough data.
 
+**Custom agents.** Unpack notes which Kiro agent ran a session. What the agent's own file lists as `file://` is given to it in full, although the
+log doesn't say so, and counts as loaded. Of `skill://` files the agent gets the name and the description, and loads the rest when it needs it. Kiro
+stores only the agent chosen last, so after a switch inside an older session the first one isn't known.
+
 What was measured and what an AI judged is always marked. What is not known is shown as unknown, never as zero.
-All checks are marked experimental until they are at least 90% right on a labelled set (`scripts/score.py`).
+The page of a session starts with how it ended, what was asked and what happened, and a row of its turns that shows where the trouble was. Below come the
+problems one by one, each with its reason and what to do next time, and then every turn with its events.
+
+The checks count as new, and the session page says so, until they are at least 90% right on a labelled set (`scripts/score.py`).
+
+Steps of a Kiro workflow, sessions started by another agent and runs from a script are analysed too, and marked as such. Their instructions don't count as a person's words. So are runs of Kiro Crew. Where Kiro notes nothing, for example when your own script starts sessions one by one, the AI summary judges who ran the session. It sees how many messages there were, how long the waits were, and how many other sessions began with the same instructions. The website marks that as a guess. A session in a git worktree belongs to the repository the worktree was made from, also after the worktree is deleted; where nothing tells which one it was, it is listed under `local/unknown-repository`.
 
 ## Privacy
 
+- Sessions outside a git repository are listed under the name of their folder. `unpack ignore local/folder` leaves one out.
 - Passwords and keys are removed on your machine, before anything is stored or sent.
 - Only you can open your sessions. Your team sees counts and short evidence without names.
 - Session texts are encrypted on the server and deleted after 90 days, results after a year. Both can be changed.
@@ -71,6 +89,7 @@ is taken, add `--port 8010`.
 | `unpack status` | How many sessions were looked at, sent, and reviewed by AI |
 | `unpack server` | Whether the local server runs, and where its settings and logs are. Also `start`, `stop` and `restart`. |
 | `unpack only owner/name` | Look at this repository alone |
+| `unpack days all` | Look at older sessions too, not only those of the last 90 days |
 | `unpack check` | In a repository: how each steering and skill file loads, and which can never load. Needs no server. |
 
 **Fixes need no API key.** For each one, Unpack starts a new Kiro session (or Claude Code, if there is no Kiro) with your own sign-in: no tools, no

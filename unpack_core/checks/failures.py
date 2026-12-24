@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 
 from ..schema import Cost, Finding
-from ..shell import same_error
+from ..shell import same_error, without_cd
 from ..timeline import Event, Timeline
 from ..workspace import Workspace
 from . import check
@@ -52,10 +52,11 @@ def repeated_failure(tl: Timeline, _ws: Workspace) -> list[Finding]:
         if len(g) < 2:
             continue
         cmd = g[0].shell.clean if g[0].shell else ""
+        folder, run = without_cd(cmd)
         out.append(Finding(
             type="repeated_failure", check="repeated_failure", check_version=1,
             title=f"The same command failed {len(g)} times with nothing changed in between",
-            detail=f"`{cmd[:200]}` gave the same error each time.",
+            detail=f"`{run[:600]}` gave the same error each time{f' (in the folder {folder[:200]})' if folder else ''}.",
             target=cmd[:500], steps=[e.step for e in g], turn=g[0].turn,
             cost=spent_between(tl, g[0].step, g[-1].step),
             data={"error": g[-1].output[-400:], "count": len(g)},
@@ -104,21 +105,22 @@ def repeated_read(tl: Timeline, _ws: Workspace) -> list[Finding]:
     return out
 
 
-@check("untested_edit")
+@check("untested_edit", 2)
 def untested_edit(tl: Timeline, _ws: Workspace) -> list[Finding]:
-    """Code changed after the last test run, or no test ran at all."""
-    if not tl.complete or tl.subagents_changed_unknown:
+    """Code changed after the last test run, or no test ran at all. Trying the program out, such as calling its API, counts as testing here."""
+    if not tl.complete or tl.subagents_changed_unknown or tl.run.get("kind") in ("workflow_step", "subagent"):  # testing may be another step's work
         return []
     edits = [e for e in tl.events if e.edits_code]
     tests = [e for e in tl.events if e.is_test and e.finished]
-    if not edits or (tests and tests[-1].step > edits[-1].step):
+    tried = [e for e in tl.events if e.is_test and e.finished or e.tries_out]
+    if not edits or (tried and tried[-1].step > edits[-1].step):
         return []
-    last = tests[-1].step if tests else 0
+    last = tried[-1].step if tried else 0
     late = [e for e in edits if e.step > last]
     files = list(dict.fromkeys(c.path for e in late for c in e.changes))
     return [Finding(
-        type="untested_edit", check="untested_edit", check_version=1,
-        title="Code changed after the last test run" if tests else "Code changed and no tests were run",
+        type="untested_edit", check="untested_edit", check_version=2,
+        title="Code changed after the last test run" if tests else "Code changed after it was last tried out" if tried else "Code changed and no tests were run",
         detail=", ".join(files)[:2000], target=files[0], steps=[e.step for e in late][:200],
         turn=late[-1].turn, severity="info", data={"files": files[:50], "tests_run_before": len(tests)},
     )]
