@@ -1,0 +1,10 @@
+{
+ "answer": {
+  "code": "inv_CODE",
+  "expires_at": "2026-12-01T10:00:00Z",
+  "id": "id-28",
+  "install": "curl -fsSL https://unpack.test/install.sh | sh -s -- --invite inv_CODE",
+  "link": "https://unpack.test/join?code=inv_CODE"
+ },
+ "path": "/api/teams/id-2/invites"
+}

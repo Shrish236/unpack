@@ -130,7 +130,7 @@ function TeamView({ t }: { t: Team }) {
           {t.members.map((m) => (
             <li key={m.login} className="row member">
               <b>{m.login}{m.you && " (you)"}</b>
-              {admin ? <select aria-label={`Role of ${m.login}`} value={m.role} onChange={(e) => change.mutate(() => api(`${at}/members/${m.login}`, "PATCH", { role: e.target.value }))}><option value="admin">admin</option><option value="member">member</option></select> : <span className="chip">{m.role}</span>}
+              {admin ? <select aria-label={`Role of ${m.login}`} value={m.role} onChange={(e) => { const role = e.target.value; change.mutate(() => api(`${at}/members/${m.login}`, "PATCH", { role })); }}><option value="admin">admin</option><option value="member">member</option></select> : <span className="chip">{m.role}</span>}
               {admin && !m.you && <Danger label="Remove" sure={`This removes ${m.login} and deletes their sessions in this team.`} onYes={() => change.mutate(() => api(`${at}/members/${m.login}`, "DELETE"))} />}
             </li>
           ))}

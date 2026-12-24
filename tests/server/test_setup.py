@@ -20,7 +20,8 @@ from server.app.main import app
 from server.app.models import Repo
 
 from .payload import rule_break, send, upload
-from .test_issues import GOOD, RAW, GitHub, _snapshot, ai  # noqa: F401  (a fixture)
+from .stand_ins import RAW, GitHub
+from .test_issues import GOOD, _snapshot
 
 PEM = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
     serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
@@ -156,7 +157,7 @@ async def test_a_local_server_answers_only_to_its_own_name(browser) -> None:
     assert (await browser.get("/api/me", headers={"Host": "evil.example:8000"})).status_code == 400
 
 
-async def _local_issue(browser, ai) -> tuple[str, str]:  # noqa: F811
+async def _local_issue(browser, ai) -> tuple[str, str]:
     from server.app.analysis.group import group_repo
     from server.app.models import User
 
@@ -179,7 +180,7 @@ async def _local_issue(browser, ai) -> tuple[str, str]:  # noqa: F811
     return iid, (await browser.get(f"/api/issues/{iid}")).json()["fix"]["id"]
 
 
-async def test_each_missing_step_says_what_to_press_and_a_merge_is_noticed(browser, hub, ai) -> None:  # noqa: F811
+async def test_each_missing_step_says_what_to_press_and_a_merge_is_noticed(browser, hub, ai) -> None:
     iid, fid = await _local_issue(browser, ai)
 
     async def _open() -> dict:

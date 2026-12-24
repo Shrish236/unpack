@@ -1,0 +1,92 @@
+{
+ "answer": {
+  "ai": "Test (m)",
+  "can_connect": false,
+  "causes": [
+   {
+    "cause": "guidance_not_followed",
+    "sessions": 3
+   }
+  ],
+  "credits": null,
+  "detail": {
+   "confirmed": 3,
+   "found_by": {
+    "check": 3
+   },
+   "more": 0,
+   "mostly": [],
+   "of": 8
+  },
+  "evidence": [
+   {
+    "at": "2026-12-01T10:00:00Z",
+    "basis": "unknown",
+    "credits": null,
+    "detail": "“Never call pytest directly.” (.kiro/steering/rules.md, line 5). What happened: pytest -q tests/test_pricing.py",
+    "found_by": "check",
+    "model": "m-1",
+    "review": "The rule forbids calling pytest directly, and it was called.",
+    "session": "id-3",
+    "title": "A rule was given to the agent and not followed",
+    "yours": true
+   },
+   {
+    "at": "2026-12-01T10:00:00Z",
+    "basis": "unknown",
+    "credits": null,
+    "detail": "“Never call pytest directly.” (.kiro/steering/rules.md, line 5). What happened: pytest -q tests/test_pricing.py",
+    "found_by": "check",
+    "model": "m-1",
+    "review": "The rule forbids calling pytest directly, and it was called.",
+    "session": "id-10",
+    "title": "A rule was given to the agent and not followed",
+    "yours": true
+   },
+   {
+    "at": "2026-12-01T10:00:00Z",
+    "basis": "unknown",
+    "credits": null,
+    "detail": "“Never call pytest directly.” (.kiro/steering/rules.md, line 5). What happened: pytest -q tests/test_pricing.py",
+    "found_by": "check",
+    "model": "m-1",
+    "review": "The rule forbids calling pytest directly, and it was called.",
+    "session": "id-11",
+    "title": "A rule was given to the agent and not followed",
+    "yours": true
+   }
+  ],
+  "first_seen": "2026-12-01T10:00:00Z",
+  "fix": {
+   "by_ai": true,
+   "diff": "--- a/.kiro/steering/rules.md\n+++ b/.kiro/steering/rules.md\n@@ -4,3 +4,4 @@\n - Use `money()` for rounding. Never call `round()` directly.\n - Never edit files in `src/generated/`.\n - Keep functions short and clear.\n+- Use `make test`, also when you check a single test.",
+   "editable": true,
+   "find": "",
+   "id": "id-14",
+   "key": null,
+   "kind": "edit_rule",
+   "outdated": false,
+   "path": ".kiro/steering/rules.md",
+   "text": "- Use `make test`, also when you check a single test.",
+   "why": "It names the command to use."
+  },
+  "github_app": true,
+  "id": "id-13",
+  "last_seen": "2026-12-01T10:00:00Z",
+  "level": "problem",
+  "needed": 3,
+  "on_github": true,
+  "people": 1,
+  "pulls": [],
+  "repo": {
+   "id": "id-4",
+   "name": "acme/shop"
+  },
+  "sessions": 3,
+  "status": "open",
+  "target": ".kiro/steering/rules.md: Never call pytest directly.",
+  "title": "A written rule is not followed",
+  "type": "rule_broken"
+ },
+ "path": "/api/issues/id-13"
+}

@@ -4,51 +4,25 @@ A failure means that Unpack now says something else about the same session. See 
 
 from __future__ import annotations
 
-import gzip
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from cli.runner import Runner
-from cli.store import Store
 from server.app.analysis import fix, overview
 from tests import replay
 from unpack_core.ai import claims, review, summary, turns
 from unpack_core.ai.turns import describe
 from unpack_core.timeline import build_timeline
 
-SECRET = "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"
 CHANGES = ("revision", "versions", "session")  # differ in each run or version
 OFTEN = ("claims", "turns", "summary")  # asked about every session
 
 
 def result(home: Path, mock: dict[str, Any], **settings: Any) -> tuple[dict[str, Any], list[str]]:
     """What the laptop program would send, in a form that is easy to compare, and the kinds of questions it asked."""
-    mock = json.loads(json.dumps(mock).replace("{SECRET}", SECRET))
-    repo = replay.make_repo(home / "shop", mock["files"])
-    folder = replay.write_session(home / "kiro", repo, mock)
-    asked: list[str] = []
-    missing: list[str] = []
-
-    def _ask(prompt: str) -> str:
-        assert SECRET not in prompt
-        asked.append(replay.kind_of(prompt))
-        try:
-            return replay.answer(prompt, [mock])
-        except replay.NoAnswer as exc:  # the program would only note that the review failed
-            missing.append(str(exc))
-            raise
-
-    store = Store()
-    runner = Runner(store, server="http://localhost:1", settings=settings, ask=_ask)
-    runner.tick(budget_s=30)
-    assert not missing, missing[0]
-    [row] = store.rows("SELECT state, ai, why FROM sessions WHERE id = ?", folder.name)
-    assert row["state"] == "finished", row["why"]
-    body = json.loads(gzip.decompress(store.rows("SELECT body FROM uploads")[0]["body"]))
-    assert SECRET not in json.dumps(body)
+    body, asked, repo = replay.run(home, mock, **settings)
     tl = build_timeline(body["session"])
     out = {k: v for k, v in body.items() if k not in CHANGES}
     out["guidance"] = [{k: g.get(k) for k in ("path", "kind", "loads", "problem", "given_by")} for g in body["guidance"] or []]

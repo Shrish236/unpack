@@ -1,0 +1,278 @@
+{
+ "answer": {
+  "more": false,
+  "repos": [
+   {
+    "id": "id-4",
+    "name": "acme/shop"
+   }
+  ],
+  "sessions": [
+   {
+    "agent": "kiro",
+    "ai": "done",
+    "capture_mode": "full",
+    "credits": 0.041,
+    "finished": true,
+    "id": "id-3",
+    "imported": false,
+    "model": "m-1",
+    "outcome": "verified",
+    "problems": 2,
+    "repo": {
+     "id": "id-4",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": null,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-2",
+     "name": "Shop"
+    },
+    "title": "Custom agent",
+    "turns": 1
+   },
+   {
+    "agent": "kiro",
+    "ai": "done",
+    "capture_mode": "full",
+    "credits": 0.041,
+    "finished": true,
+    "id": "id-5",
+    "imported": true,
+    "model": "m-1",
+    "outcome": "likely_done",
+    "problems": 1,
+    "repo": {
+     "id": "id-4",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": null,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-2",
+     "name": "Shop"
+    },
+    "title": "Left undone",
+    "turns": 1
+   },
+   {
+    "agent": "kiro",
+    "ai": "done",
+    "capture_mode": "full",
+    "credits": 0.031,
+    "finished": true,
+    "id": "id-6",
+    "imported": false,
+    "model": "m-1",
+    "outcome": "likely_done",
+    "problems": 0,
+    "repo": {
+     "id": "id-4",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": null,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-2",
+     "name": "Shop"
+    },
+    "title": "Clean question",
+    "turns": 1
+   },
+   {
+    "agent": "kiro",
+    "ai": "done",
+    "capture_mode": "full",
+    "credits": 0.041,
+    "finished": true,
+    "id": "id-7",
+    "imported": false,
+    "model": "m-1",
+    "outcome": "likely_done",
+    "problems": 0,
+    "repo": {
+     "id": "id-4",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": null,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-2",
+     "name": "Shop"
+    },
+    "title": "Check taken back",
+    "turns": 2
+   },
+   {
+    "agent": "kiro",
+    "ai": "done",
+    "capture_mode": "full",
+    "credits": 0.011,
+    "finished": true,
+    "id": "id-8",
+    "imported": false,
+    "model": "m-1",
+    "outcome": "likely_done",
+    "problems": 2,
+    "repo": {
+     "id": "id-4",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": null,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-2",
+     "name": "Shop"
+    },
+    "title": "False claims",
+    "turns": 1
+   },
+   {
+    "agent": "kiro",
+    "ai": "done",
+    "capture_mode": "full",
+    "credits": 0.081,
+    "finished": true,
+    "id": "id-9",
+    "imported": false,
+    "model": "claude-opus-4.8, claude-haiku-4.5",
+    "outcome": "not_done",
+    "problems": 4,
+    "repo": {
+     "id": "id-4",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": null,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-2",
+     "name": "Shop"
+    },
+    "title": "Many turns",
+    "turns": 3
+   },
+   {
+    "agent": "kiro",
+    "ai": "done",
+    "capture_mode": "full",
+    "credits": 0.041,
+    "finished": true,
+    "id": "id-10",
+    "imported": false,
+    "model": "m-1",
+    "outcome": "verified",
+    "problems": 2,
+    "repo": {
+     "id": "id-4",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": null,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-2",
+     "name": "Shop"
+    },
+    "title": "Custom agent",
+    "turns": 1
+   },
+   {
+    "agent": "kiro",
+    "ai": "done",
+    "capture_mode": "full",
+    "credits": 0.041,
+    "finished": true,
+    "id": "id-11",
+    "imported": false,
+    "model": "m-1",
+    "outcome": "verified",
+    "problems": 2,
+    "repo": {
+     "id": "id-4",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": null,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-2",
+     "name": "Shop"
+    },
+    "title": "Custom agent",
+    "turns": 1
+   }
+  ]
+ },
+ "path": "/api/sessions?limit=50"
+}

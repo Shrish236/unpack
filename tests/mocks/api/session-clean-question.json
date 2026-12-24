@@ -1,0 +1,220 @@
+{
+ "answer": {
+  "agent": "kiro",
+  "ai": "done",
+  "capture_mode": "full",
+  "corrections": 0,
+  "credits": 0.031,
+  "ended_at": "2026-12-01T10:00:00Z",
+  "failed_calls": 0,
+  "findings": [],
+  "finished": true,
+  "guidance": [],
+  "id": "id-6",
+  "imported": false,
+  "model": "m-1",
+  "outcome": "likely_done",
+  "problems": 0,
+  "repo": {
+   "id": "id-4",
+   "name": "acme/shop"
+  },
+  "run": {
+   "at_once": null,
+   "kind": "person",
+   "right_after": null,
+   "same_instructions": null,
+   "step": "",
+   "tool": "",
+   "workflow": "",
+   "worktree": ""
+  },
+  "same_run": {
+   "parent": null,
+   "steps": []
+  },
+  "started_at": "2026-12-01T10:00:00Z",
+  "summary": {
+   "check_ideas": [],
+   "context_peak_pct": null,
+   "credits": 0.031,
+   "duration_ms": 1500,
+   "failed_tool_calls": 0,
+   "files_changed": [],
+   "goal": "Understand how errors are logged in the codebase.",
+   "human_corrections": 0,
+   "main_cause": "",
+   "outcome": "likely_done",
+   "outcome_reason": "The agent finished with an answer.",
+   "started_by": "person",
+   "started_by_why": "A casual, single question with no fixed format or workflow structure indicates a person asking for information.",
+   "summary": "The agent read src/app.py, searched for logger references in the src directory, and found a logger named 'shop' in src/log.py. It answered that errors are logged through that logger.",
+   "tool_calls": 3,
+   "turn_notes": [
+    {
+     "events": [
+      1,
+      3,
+      4,
+      5
+     ],
+     "note": "Asked: How do we log errors? Did: Read src/app.py, grepped for 'logger' in src/, found logger named 'shop' in src/log.py, answered that errors are logged through that logger.",
+     "trouble": "",
+     "turn": 1,
+     "wrong": []
+    }
+   ],
+   "turns": 1,
+   "written_by": "ai"
+  },
+  "team": {
+   "id": "id-2",
+   "name": "Shop"
+  },
+  "text_expires": "2026-12-01T10:00:00Z",
+  "timeline": {
+   "agents": [
+    ""
+   ],
+   "events": [
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "user",
+     "name": "",
+     "note": "prompt",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 1,
+     "test": false,
+     "text": "How do we log errors?",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "git status",
+     "kind": "shell",
+     "name": "execute_bash",
+     "note": "",
+     "output": "Output:\nnothing to commit\n\nExit Code: 0",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 2,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "read",
+     "name": "read_file",
+     "note": "",
+     "output": "<file>...</file>",
+     "path": "src/app.py",
+     "paths": [],
+     "state": "ok",
+     "step": 3,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "grep -rn 'logger' src",
+     "kind": "shell",
+     "name": "execute_bash",
+     "note": "",
+     "output": "Output:\nsrc/log.py:3: logger = getLogger('shop')\n\nExit Code: 0",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 4,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "say",
+     "name": "",
+     "note": "",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 5,
+     "test": false,
+     "text": "Through the logger 'shop' in src/log.py.",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    }
+   ],
+   "skills": [],
+   "start": {
+    "branch": null,
+    "commit": "38c0c9cc4f83be4fded2f9d8014fbf53c05dc276"
+   },
+   "turns": [
+    {
+     "complete": true,
+     "credits": 0.03,
+     "duration_ms": 1500,
+     "ended_at": "2026-12-01T10:00:00Z",
+     "execution_id": "exec-1",
+     "first_step": 1,
+     "last_step": 5,
+     "started_at": "2026-12-01T10:00:00Z",
+     "stop_reason": "end_turn",
+     "turn": 1
+    }
+   ]
+  },
+  "title": "Clean question",
+  "tool_calls": 3,
+  "tools": [],
+  "turns": 1,
+  "versions": {
+   "checks": {
+    "ends_with_failing_tests": 1,
+    "guidance_load_failed": 1,
+    "guidance_not_given": 1,
+    "guidance_setup": 1,
+    "human_correction": 1,
+    "impossible_suggestion": 1,
+    "mcp_failing": 1,
+    "missing_tool": 1,
+    "outside_limits": 1,
+    "repeated_failure": 1,
+    "repeated_read": 1,
+    "rewritten_later": 1,
+    "rule_broken": 1,
+    "skill_followed": 2,
+    "skill_not_loaded": 2,
+    "untested_edit": 2
+   },
+   "cli": "0.3.16",
+   "converter": 9,
+   "prompts": 9
+  }
+ },
+ "path": "/api/sessions/id-6"
+}

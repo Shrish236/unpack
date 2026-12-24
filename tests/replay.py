@@ -7,6 +7,7 @@ a piece of text that the question must hold. So a new wording of a prompt doesn'
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import re
@@ -15,6 +16,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+from cli.runner import Runner
+from cli.store import Store
+
+SECRET = "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"
 MOCKS = Path(__file__).parent / "mocks"
 ROOT = "/work/shop"  # where the repository lies in the stored sessions
 BEFORE = "2026-11-01T00:00:00Z"  # the files were there when the sessions began
@@ -97,6 +102,34 @@ def write_session(kiro: Path, repo: Path, mock: dict[str, Any], age: float = 100
     for f in folder.iterdir():
         os.utime(f, (when, when))
     return folder
+
+
+def run(home: Path, mock: dict[str, Any], **settings: Any) -> tuple[dict[str, Any], list[str], Path]:
+    """The real laptop program reads the session, with the stored answers in place of an AI. Returns what it would send,
+    the kinds of questions it asked, and the repository."""
+    mock = json.loads(json.dumps(mock).replace("{SECRET}", SECRET))
+    repo = make_repo(home / "shop", mock["files"])
+    folder = write_session(home / "kiro", repo, mock)
+    asked: list[str] = []
+    missing: list[str] = []
+
+    def _ask(prompt: str) -> str:
+        assert SECRET not in prompt
+        asked.append(kind_of(prompt))
+        try:
+            return answer(prompt, [mock])
+        except NoAnswer as exc:  # the program would only note that the review failed
+            missing.append(str(exc))
+            raise
+
+    store = Store()
+    Runner(store, server="http://localhost:1", settings=settings, ask=_ask).tick(budget_s=30)
+    assert not missing, missing[0]
+    [row] = store.rows("SELECT state, ai, why FROM sessions WHERE id = ?", folder.name)
+    assert row["state"] == "finished", row["why"]
+    body = json.loads(gzip.decompress(store.rows("SELECT body FROM uploads")[0]["body"]))
+    assert SECRET not in json.dumps(body)
+    return body, asked, repo
 
 
 def compare(name: str, got: Any, folder: str = "expected") -> None:

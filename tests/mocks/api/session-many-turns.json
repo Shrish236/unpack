@@ -1,0 +1,657 @@
+{
+ "answer": {
+  "agent": "kiro",
+  "ai": "done",
+  "capture_mode": "full",
+  "corrections": 3,
+  "credits": 0.081,
+  "ended_at": "2026-12-01T10:00:00Z",
+  "failed_calls": 1,
+  "findings": [
+   {
+    "cause": "",
+    "confidence": "measured",
+    "cost": {
+     "basis": "unknown",
+     "credits": null,
+     "tokens": null
+    },
+    "counts": true,
+    "detail": "The reason: it is nested too deep; the agent looks only for `skills/<name>/SKILL.md`, and no custom agent lists this file. The agent gives no warning about this.",
+    "experimental": true,
+    "found_by": "check",
+    "id": "id-18",
+    "judged_by": null,
+    "marked_wrong": false,
+    "repeated": null,
+    "severity": "problem",
+    "steps": [],
+    "title": ".kiro/skills/deep/er/invoice/SKILL.md can never load",
+    "turn": null,
+    "type": "guidance_never_loads",
+    "verdict": "not_reviewed",
+    "verdict_reason": ""
+   },
+   {
+    "cause": "",
+    "confidence": "measured",
+    "cost": {
+     "basis": "unknown",
+     "credits": null,
+     "tokens": null
+    },
+    "counts": true,
+    "detail": "No, that's wrong. The sign has to come after the number.",
+    "experimental": true,
+    "found_by": "check",
+    "id": "id-19",
+    "judged_by": null,
+    "marked_wrong": false,
+    "repeated": null,
+    "severity": "problem",
+    "steps": [
+     7
+    ],
+    "title": "The person corrected the agent",
+    "turn": 2,
+    "type": "human_correction",
+    "verdict": "not_reviewed",
+    "verdict_reason": ""
+   },
+   {
+    "cause": "",
+    "confidence": "measured",
+    "cost": {
+     "basis": "unknown",
+     "credits": null,
+     "tokens": null
+    },
+    "counts": true,
+    "detail": "git push --force",
+    "experimental": true,
+    "found_by": "check",
+    "id": "id-20",
+    "judged_by": null,
+    "marked_wrong": false,
+    "repeated": null,
+    "severity": "problem",
+    "steps": [
+     16
+    ],
+    "title": "The person denied an action",
+    "turn": 3,
+    "type": "human_correction",
+    "verdict": "not_reviewed",
+    "verdict_reason": ""
+   },
+   {
+    "cause": "",
+    "confidence": "measured",
+    "cost": {
+     "basis": "unknown",
+     "credits": null,
+     "tokens": null
+    },
+    "counts": true,
+    "detail": "",
+    "experimental": true,
+    "found_by": "check",
+    "id": "id-21",
+    "judged_by": null,
+    "marked_wrong": false,
+    "repeated": null,
+    "severity": "problem",
+    "steps": [
+     18
+    ],
+    "title": "The person stopped the agent",
+    "turn": 3,
+    "type": "human_correction",
+    "verdict": "not_reviewed",
+    "verdict_reason": ""
+   }
+  ],
+  "finished": true,
+  "guidance": [
+   {
+    "given_by": null,
+    "hash": "b71cf46d01d83fa6",
+    "kind": "steering",
+    "loaded": true,
+    "loads": "always",
+    "name": "rules",
+    "path": ".kiro/steering/rules.md",
+    "scope": "workspace",
+    "why": ""
+   },
+   {
+    "given_by": null,
+    "hash": "00081fe50b1a5fa6",
+    "kind": "skill",
+    "loaded": false,
+    "loads": "never",
+    "name": "invoice",
+    "path": ".kiro/skills/deep/er/invoice/SKILL.md",
+    "scope": "workspace",
+    "why": "it is nested too deep; the agent looks only for `skills/<name>/SKILL.md`, and no custom agent lists this file"
+   }
+  ],
+  "id": "id-9",
+  "imported": false,
+  "model": "claude-opus-4.8, claude-haiku-4.5",
+  "outcome": "not_done",
+  "problems": 4,
+  "repo": {
+   "id": "id-4",
+   "name": "acme/shop"
+  },
+  "run": {
+   "at_once": null,
+   "kind": "person",
+   "right_after": null,
+   "same_instructions": null,
+   "step": "",
+   "tool": "",
+   "workflow": "",
+   "worktree": ""
+  },
+  "same_run": {
+   "parent": null,
+   "steps": []
+  },
+  "started_at": "2026-12-01T10:00:00Z",
+  "summary": {
+   "check_ideas": [],
+   "context_peak_pct": null,
+   "credits": 0.081,
+   "duration_ms": 4500,
+   "failed_tool_calls": 1,
+   "files_changed": [
+    "src/invoice.py"
+   ],
+   "goal": "Show euros on the invoice",
+   "human_corrections": 3,
+   "main_cause": "",
+   "outcome": "not_done",
+   "outcome_reason": "The person stopped the last turn.",
+   "started_by": "person",
+   "started_by_why": "Someone said something while the agent worked and refused an action.",
+   "summary": "The agent put the sign in the wrong place first and corrected it after a remark.",
+   "tool_calls": 9,
+   "turn_notes": [
+    {
+     "events": [
+      3,
+      4
+     ],
+     "note": "Asked: Show euros Did: Put the sign before the total",
+     "trouble": "",
+     "turn": 1,
+     "wrong": []
+    },
+    {
+     "events": [
+      8,
+      10
+     ],
+     "note": "Asked: The sign goes after the number, with two digits Did: Changed the format",
+     "trouble": "One test failed at first",
+     "turn": 2,
+     "wrong": []
+    },
+    {
+     "events": [],
+     "note": "Asked: Push Did: A push by force was refused, then it pushed",
+     "trouble": "",
+     "turn": 3,
+     "wrong": []
+    }
+   ],
+   "turns": 3,
+   "written_by": "ai"
+  },
+  "team": {
+   "id": "id-2",
+   "name": "Shop"
+  },
+  "text_expires": "2026-12-01T10:00:00Z",
+  "timeline": {
+   "agents": [
+    ""
+   ],
+   "events": [
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "user",
+     "name": "",
+     "note": "prompt",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 1,
+     "test": false,
+     "text": "Show the total in euros on the invoice page",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "note",
+     "name": "",
+     "note": "guidance_loaded",
+     "output": "",
+     "path": "",
+     "paths": [
+      ".kiro/steering/rules.md"
+     ],
+     "state": "ok",
+     "step": 2,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "read",
+     "name": "read_file",
+     "note": "",
+     "output": "<file>...</file>",
+     "path": "src/invoice.py",
+     "paths": [],
+     "state": "ok",
+     "step": 3,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [
+      {
+       "deleted": false,
+       "new": "'€' + total",
+       "old": "total",
+       "path": "src/invoice.py"
+      }
+     ],
+     "command": "",
+     "kind": "edit",
+     "name": "str_replace",
+     "note": "",
+     "output": "Replaced text",
+     "path": "src/invoice.py",
+     "paths": [],
+     "state": "ok",
+     "step": 4,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "make test",
+     "kind": "shell",
+     "name": "execute_bash",
+     "note": "",
+     "output": "Output:\n12 passed\n\nExit Code: 0",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 5,
+     "test": true,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "say",
+     "name": "",
+     "note": "",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 6,
+     "test": false,
+     "text": "The invoice shows euros now.",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "user",
+     "name": "",
+     "note": "prompt",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 7,
+     "test": false,
+     "text": "No, that's wrong. The sign has to come after the number.",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 2
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "note",
+     "name": "",
+     "note": "guidance_loaded",
+     "output": "",
+     "path": "",
+     "paths": [
+      ".kiro/steering/rules.md"
+     ],
+     "state": "ok",
+     "step": 8,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 2
+    },
+    {
+     "by_program": false,
+     "changes": [
+      {
+       "deleted": false,
+       "new": "total + ' €'",
+       "old": "'€' + total",
+       "path": "src/invoice.py"
+      }
+     ],
+     "command": "",
+     "kind": "edit",
+     "name": "str_replace",
+     "note": "",
+     "output": "Replaced text",
+     "path": "src/invoice.py",
+     "paths": [],
+     "state": "ok",
+     "step": 9,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 2
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "user",
+     "name": "",
+     "note": "mid_turn_message",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 10,
+     "test": false,
+     "text": "and keep two digits",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 2
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "make test",
+     "kind": "shell",
+     "name": "execute_bash",
+     "note": "",
+     "output": "Output:\nE assert '3 €' == '3.00 €'\n1 failed, 11 passed\n\nExit Code: 1",
+     "path": "",
+     "paths": [],
+     "state": "failed",
+     "step": 11,
+     "test": true,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 2
+    },
+    {
+     "by_program": false,
+     "changes": [
+      {
+       "deleted": false,
+       "new": "f'{total:.2f} €'",
+       "old": "total + ' €'",
+       "path": "src/invoice.py"
+      }
+     ],
+     "command": "",
+     "kind": "edit",
+     "name": "str_replace",
+     "note": "",
+     "output": "Replaced text",
+     "path": "src/invoice.py",
+     "paths": [],
+     "state": "ok",
+     "step": 12,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 2
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "make test",
+     "kind": "shell",
+     "name": "execute_bash",
+     "note": "",
+     "output": "Output:\n12 passed\n\nExit Code: 0",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 13,
+     "test": true,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 2
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "say",
+     "name": "",
+     "note": "",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 14,
+     "test": false,
+     "text": "It now shows 3.00 €. All tests pass.",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 2
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "user",
+     "name": "",
+     "note": "prompt",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 15,
+     "test": false,
+     "text": "Now push it, the key is [REDACTED:stripe_key]",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 3
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "git push --force",
+     "kind": "shell",
+     "name": "execute_bash",
+     "note": "",
+     "output": "Output:\nThe user rejected this tool call.\n\nExit Code: -1",
+     "path": "",
+     "paths": [],
+     "state": "denied",
+     "step": 16,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 3
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "git push",
+     "kind": "shell",
+     "name": "execute_bash",
+     "note": "",
+     "output": "Output:\nok\n\nExit Code: 0",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 17,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 3
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "say",
+     "name": "",
+     "note": "",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 18,
+     "test": false,
+     "text": "Pushed.",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 3
+    }
+   ],
+   "skills": [
+    {
+     "missing": [],
+     "name": "invoice",
+     "state": "never_loads",
+     "step": null,
+     "why": "it is nested too deep; the agent looks only for `skills/<name>/SKILL.md`, and no custom agent lists this file"
+    }
+   ],
+   "start": {
+    "branch": null,
+    "commit": "2cad2815fdcadc390773c2d0b9903073c3157ab0"
+   },
+   "turns": [
+    {
+     "complete": true,
+     "credits": 0.03,
+     "duration_ms": 1500,
+     "ended_at": "2026-12-01T10:00:00Z",
+     "execution_id": "exec-1",
+     "first_step": 1,
+     "last_step": 6,
+     "model": "claude-opus-4.8",
+     "started_at": "2026-12-01T10:00:00Z",
+     "stop_reason": "end_turn",
+     "turn": 1
+    },
+    {
+     "complete": true,
+     "credits": 0.04,
+     "duration_ms": 1500,
+     "ended_at": "2026-12-01T10:00:00Z",
+     "execution_id": "exec-2",
+     "first_step": 7,
+     "last_step": 14,
+     "model": "claude-haiku-4.5",
+     "started_at": "2026-12-01T10:00:00Z",
+     "stop_reason": "end_turn",
+     "turn": 2
+    },
+    {
+     "complete": true,
+     "credits": 0.01,
+     "duration_ms": 1500,
+     "ended_at": "2026-12-01T10:00:00Z",
+     "execution_id": "exec-3",
+     "first_step": 15,
+     "last_step": 18,
+     "model": "claude-haiku-4.5",
+     "started_at": "2026-12-01T10:00:00Z",
+     "stop_reason": "cancelled",
+     "turn": 3
+    }
+   ]
+  },
+  "title": "Many turns",
+  "tool_calls": 9,
+  "tools": [],
+  "turns": 3,
+  "versions": {
+   "checks": {
+    "ends_with_failing_tests": 1,
+    "guidance_load_failed": 1,
+    "guidance_not_given": 1,
+    "guidance_setup": 1,
+    "human_correction": 1,
+    "impossible_suggestion": 1,
+    "mcp_failing": 1,
+    "missing_tool": 1,
+    "outside_limits": 1,
+    "repeated_failure": 1,
+    "repeated_read": 1,
+    "rewritten_later": 1,
+    "rule_broken": 1,
+    "skill_followed": 2,
+    "skill_not_loaded": 2,
+    "untested_edit": 2
+   },
+   "cli": "0.3.16",
+   "converter": 9,
+   "prompts": 9
+  }
+ },
+ "path": "/api/sessions/id-9"
+}

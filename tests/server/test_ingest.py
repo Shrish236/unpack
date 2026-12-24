@@ -16,7 +16,7 @@ from server.app.models import Session, SessionFinding
 from tests.kiro_log import SNAPSHOT, Log
 
 from .conftest import make_team
-from .payload import clean, rule_break, send, upload
+from .payload import clean, days_ago, rule_break, send, upload
 
 
 def _files() -> list[Path]:
@@ -215,6 +215,7 @@ async def test_all_models_of_a_session_are_shown(ana) -> None:
 
 async def test_session_page_shows_skills_tools_and_where_it_began(ana) -> None:
     log = Log().user("Fix the stock").steering()
+    log.meta["createdAt"] = days_ago(3)
     for out, ok in (("error: timeout", False), ("3", True)):
         log.tool("tool_call", {"tool_id": "tool::stock::get"}, out, ok)
     sha = "0123456789abcdef0123456789abcdef01234567"

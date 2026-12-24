@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,13 +26,18 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKER = os.environ.get("PYTEST_XDIST_WORKER", "gw0")
 
 
-def until(what: Callable[[], Any], seconds: float = 40, why: str = "it did not happen in time") -> Any:
+def until(what: Callable[[], Any], seconds: float = 40, why: str | Callable[[], str] = "it did not happen in time") -> Any:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if found := what():
             return found
         time.sleep(0.2)
-    raise AssertionError(why)
+    raise AssertionError(why() if callable(why) else why)
+
+
+def days_ago(n: float) -> str:
+    """The repository page looks at recent weeks only, so a story with fixed dates would fail some day."""
+    return (datetime.now(UTC) - timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def clean_env(**more: Any) -> dict[str, str]:
@@ -52,7 +58,7 @@ class Stack:
             self.port = s.getsockname()[1]
         self.url = self.hub.home = f"http://localhost:{self.port}"
         self.programs: dict[str, subprocess.Popen[bytes]] = {}
-        self.db = f"unpack_e2e_{WORKER}"
+        self.db = f"unpack_e2e_{WORKER}_{os.getpid()}"  # programs left behind by a run that was killed must not take the jobs of this one
         self._sql(f'DROP DATABASE IF EXISTS "{self.db}" WITH (FORCE)', f'CREATE DATABASE "{self.db}" OWNER unpack')
         self.kiro_log = tmp / "server-kiro.log"
         self.env = clean_env(
@@ -61,8 +67,12 @@ class Stack:
             DATA_DIR=self.tmp / "data", CLI_DIR=self.tmp / "no-wheels", DEV_VIEWER_LOGIN="ana" if one_person else "", GITHUB_API_URL=self.hub.url,
             GITHUB_WEB_URL=self.hub.url, LOCAL_AI="kiro", GROUP_DELAY_SECONDS=1, UNPACK_STATE_DIR=self.tmp / "state",
             UNPACK_CONFIG_PATH=self.tmp / "unpack/config.json", UNPACK_KIRO_BIN=fake_kiro(tmp / "server-bin", self.kiro_log))
-        subprocess.run([sys.executable, "-m", "alembic", "-c", "server/alembic.ini", "upgrade", "head"], cwd=ROOT, env=self.env, check=True, capture_output=True)
-        self.start()
+        try:
+            subprocess.run([sys.executable, "-m", "alembic", "-c", "server/alembic.ini", "upgrade", "head"], cwd=ROOT, env=self.env, check=True, capture_output=True)
+            self.start()
+        except BaseException:
+            self.close()
+            raise
 
     @staticmethod
     def _sql(*lines: str) -> None:
@@ -86,7 +96,7 @@ class Stack:
                 return httpx.get(f"{self.url}/readyz", timeout=5).status_code == 200
             except httpx.HTTPError:
                 return False
-        until(_ready, 40, f"the server did not start: {self.logs()[-3000:]}")
+        until(_ready, 40, lambda: f"the server did not start: {self.logs()[-3000:]}")
 
     def stop(self) -> None:
         for p in self.programs.values():
@@ -100,7 +110,11 @@ class Stack:
         self.programs = {}
 
     def logs(self) -> str:
-        return "\n".join(p.read_text(errors="replace") for p in self.tmp.glob("*.log"))
+        """What the programs wrote, and the jobs of the worker."""
+        with psycopg2.connect(self.env["DATABASE_URL"]) as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, type, status, attempts, created_at::time, run_after::time, last_error FROM jobs ORDER BY id")
+            jobs = "\n".join(" ".join(map(str, row)) for row in cur.fetchall())
+        return "\n".join([*(p.read_text(errors="replace") for p in self.tmp.glob("*.log")), jobs])
 
     def close(self) -> None:
         self.stop()
@@ -155,7 +169,7 @@ class Computer:
         """Kiro writes a session: the stored one, perhaps under another id and at another time."""
         mock = replay.load(name)
         more = {"id": sid} if sid else {}
-        return replay.write_session(self.kiro, self.repo, mock, age, **more | ({"createdAt": at} if at else {})).name
+        return replay.write_session(self.kiro, self.repo, mock, age, **more | {"createdAt": at or days_ago(1)}).name
 
     def unpack(self, *args: str, ok: bool = True, typed: str | None = None) -> str:
         res = subprocess.run([sys.executable, "-m", "cli", *args], cwd=self.repo if self.repo.exists() else self.home, env=self.env, input=typed,
@@ -184,6 +198,12 @@ class Computer:
         lines = self.kiro_log.read_text().splitlines() if self.kiro_log.exists() else []
         assert not [x for x in lines if x.startswith("NO ANSWER")], lines
         return [x for x in lines if x != "delete"]
+
+
+def issue_of(web: httpx.Client, kind: str) -> dict:
+    [repo] = web.get("/api/repos").json()
+    found = web.get(f"/api/repos/{repo['id']}").json()["issues"]
+    return next((i for i in found if i["type"] == kind), {})
 
 
 @pytest.fixture

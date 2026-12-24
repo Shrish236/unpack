@@ -10,7 +10,7 @@ import httpx
 
 from tests import replay
 
-from .conftest import Computer, Stack, until
+from .conftest import Computer, Stack, days_ago, issue_of, until
 
 RULE = ".kiro/steering/rules.md"
 
@@ -35,12 +35,6 @@ def background(laptop: Computer) -> str:
     return laptop.unpack("status").split("Background")[1].splitlines()[0]
 
 
-def issue_of(web: httpx.Client, kind: str) -> dict:
-    [repo] = web.get("/api/repos").json()
-    found = web.get(f"/api/repos/{repo['id']}").json()["issues"]
-    return next((i for i in found if i["type"] == kind), {})
-
-
 def test_from_sessions_to_a_fix_that_helped(stack: Stack, computer) -> None:
     laptop: Computer = computer("laptop", stack)
     laptop.clone(files())
@@ -53,8 +47,8 @@ def test_from_sessions_to_a_fix_that_helped(stack: Stack, computer) -> None:
 
     # Three sessions in which the agent broke the same rule, and one in which it did something else wrong.
     for n in range(3):
-        laptop.session("custom-agent", f"sess_before_{n}", at=f"2026-12-0{n + 1}T10:00:00.000Z")
-    laptop.session("left-undone", at="2026-12-03T12:00:00.000Z")
+        laptop.session("custom-agent", f"sess_before_{n}", at=days_ago(9 - n))
+    laptop.session("left-undone", at=days_ago(5))
     assert "sent 4" in laptop.unpack("sync")
     assert laptop.asked().count("turns") >= 2
     status = laptop.unpack("status")
@@ -70,7 +64,7 @@ def test_from_sessions_to_a_fix_that_helped(stack: Stack, computer) -> None:
     assert {f["found_by"] for f in detail["findings"]} == {"check", "tier1"}
 
     # The worker groups them, writes an overview and suggests a fix.
-    issue = until(lambda: (i := issue_of(web, "rule_broken")) and i["has_fix"] and i, why=stack.logs()[-3000:])
+    issue = until(lambda: (i := issue_of(web, "rule_broken")) and i["has_fix"] and i, why=lambda: stack.logs()[-3000:])
     assert issue["sessions"] == 3 and issue["level"] == "problem" and "left_undone" not in str(issue)
     [repo] = web.get("/api/repos").json()
     overview = until(lambda: web.get(f"/api/repos/{repo['id']}").json()["overview"])

@@ -1,0 +1,29 @@
+{
+ "answer": {
+  "avatar_url": null,
+  "devices": 1,
+  "login": "ana",
+  "server": "https://unpack.test",
+  "settings": {
+   "ai_enabled": true,
+   "daily_credits": 100.0,
+   "excluded_repos": [],
+   "metadata_only": false
+  },
+  "teams": [
+   {
+    "id": "id-1",
+    "name": "ana",
+    "personal": true,
+    "role": "admin"
+   },
+   {
+    "id": "id-2",
+    "name": "Shop",
+    "personal": false,
+    "role": "admin"
+   }
+  ]
+ },
+ "path": "/api/me"
+}
