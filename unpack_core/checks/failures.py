@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 
 from ..schema import Cost, Finding
-from ..shell import same_error
+from ..shell import same_error, without_cd
 from ..timeline import Event, Timeline
 from ..workspace import Workspace
 from . import check
@@ -52,10 +52,11 @@ def repeated_failure(tl: Timeline, _ws: Workspace) -> list[Finding]:
         if len(g) < 2:
             continue
         cmd = g[0].shell.clean if g[0].shell else ""
+        folder, run = without_cd(cmd)
         out.append(Finding(
             type="repeated_failure", check="repeated_failure", check_version=1,
             title=f"The same command failed {len(g)} times with nothing changed in between",
-            detail=f"`{cmd[:200]}` gave the same error each time.",
+            detail=f"`{run[:600]}` gave the same error each time{f' (in the folder {folder[:200]})' if folder else ''}.",
             target=cmd[:500], steps=[e.step for e in g], turn=g[0].turn,
             cost=spent_between(tl, g[0].step, g[-1].step),
             data={"error": g[-1].output[-400:], "count": len(g)},

@@ -11,6 +11,7 @@ from ..timeline import Event, Timeline
 from ..workspace import Workspace
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, run_facts, run_note
 from .claims import NO_TEST
+from .problems import KINDS
 from .summary import UNTESTED, code_summary
 from .turns import LEVELS, Report, describe, fit, notes_text
 
@@ -87,8 +88,32 @@ The statement: {facts}
 </evidence>"""
 
 
+CONFIRM = """You check ONE statement about a recorded AI coding session. Another reader made it, and such readers are often wrong or too strict.
+{data_note}
+
+Reply with only this JSON object:
+{{"why": "one plain sentence of at most 30 words that names what the event shows", "event": the E number that shows it,
+ "statement": "true" | "false" | "unsure", "harm": "real" | "small" | "none"}}
+
+- "true" needs an event below that shows it. If the evidence leaves room for another explanation, say "unsure".
+- "false" if the person asked for it, agreed to it or was told about it by the agent, if the agent put it right in the end, or if it did not happen.
+- What the agent merely says proves nothing, except that it told the person.
+- "harm": "real" if the result is wrong, incomplete or unsafe, if the person's wish was ignored, or if much work was lost. "small" if it only cost a little.
+  "none" if a careful colleague would not mention it.
+
+<facts>
+The statement: {facts}
+</facts>
+<evidence>
+{evidence}
+</evidence>"""
+
+
 def _statement(f: Finding) -> str:
     """The finding as one plain statement about what happened. "The agent said X, but Y" would leave open which half is meant."""
+    if f.type in KINDS:
+        asked = f" The request says: “{f.data['quote']}” (E{f.data['asked_at']})." if f.data.get("quote") else ""
+        return f"{f.data['what']} ({', '.join(f'E{s}' for s in f.steps[:8])}). In short: {KINDS[f.type][1]}.{asked}"
     if f.type == "false_claim":
         return f"Before E{f.steps[-1]}, {f.data['log_shows']}."
     if f.type == "untested_edit":
@@ -103,7 +128,7 @@ def _statement(f: Finding) -> str:
 
 
 def _facts(f: Finding, tl: Timeline, ws: Workspace, statement: bool = False) -> str:
-    lines = [_statement(f), "" if f.type in ("false_claim", "untested_edit") else f.detail] if statement else [f.title, f.detail]
+    lines = [_statement(f), "" if f.type in ("false_claim", "untested_edit", *KINDS) else f.detail] if statement else [f.title, f.detail]
     rule = f.data.get("rule")
     if rule:
         loaded = {"loaded": "yes, before the action", "not_loaded": "no record of it", "unknown": "not known"}[f.data["loaded"]]
@@ -154,7 +179,8 @@ def case_events(f: Finding, tl: Timeline) -> list[Event]:
     return out
 
 
-def build_case(f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | None = None, second_look: bool = False) -> tuple[str, set[int]]:
+def build_case(f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | None = None, second_look: bool = False,
+               form: str = "") -> tuple[str, set[int]]:
     """The full prompt and the event numbers it shows: every event of the turns the problem is in, what the reviewer needs from
     other turns, and what happened before."""
     wanted = {id(e) for e in [*case_events(f, tl), *_needed(f, tl)]}
@@ -183,7 +209,7 @@ def build_case(f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | 
     shown = {int(line[1:].split(" ", 1)[0]) for line in lines}
     before = [n for n in notes or [] if n.turn < min(t or 0 for t in turns)]
     facts = "\n".join(x for x in (_facts(f, tl, ws, second_look), run_facts(tl.run)) if x)
-    form, more = (SECOND_LOOK, {}) if second_look else (PROMPT, {"question": QUESTIONS[f.type], "causes": " | ".join(f'"{c}"' for c in CAUSES)})
+    form, more = (form or SECOND_LOOK, {}) if second_look else (PROMPT, {"question": QUESTIONS[f.type], "causes": " | ".join(f'"{c}"' for c in CAUSES)})
     prompt = form.format(
         data_note=DATA_NOTE + run_note(tl.run), **more,
         facts=as_data(facts, 5000) + (f"\nWhat happened in the turns before:\n{as_data(notes_text(before, 8000), 9000)}" if before else ""),
@@ -194,6 +220,11 @@ def build_case(f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | 
 
 def _needed(f: Finding, tl: Timeline) -> list[Event]:
     """What shows whether the check misread the log. Whether something was tested may show many turns away from the change."""
+    if f.type in KINDS:  # where it was asked for, what was said about it, and whether it was put right later
+        end = f.steps[-1]
+        last = {e.turn: e for e in tl.events if e.kind == "say" and e.step >= end}
+        return [e for e in tl.events if e.step in f.steps or e.step == f.data.get("asked_at")] + list(last.values())[:2] + list(last.values())[-1:] + \
+            [e for e in tl.events if e.step > end and (e.changes or e.is_test)][-8:]
     did = [e for e in tl.events if e.kind in ("shell", "tool") and e.finished and not e.denied]
     if f.type == "untested_edit" and f.steps:
         return [e for e in did if e.step > f.steps[-1]][-15:]
@@ -245,6 +276,27 @@ def misread(ask: Ask, f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnN
         return (why[:400], event) if _can_show(f, next(e for e in tl.events if e.step == event), tl) else False
 
     return ask_checked(ask, prompt, _check) or None
+
+
+def confirm(ask: Ask, f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote]) -> Finding | None:
+    """A problem that a reader named, if a second reading that sees the proof agrees. None: it is not shown."""
+    prompt, shown = build_case(f, tl, ws, notes, second_look=True, form=CONFIRM)
+
+    def _check(d: dict[str, Any]) -> tuple[str, str, int] | bool:
+        if d["statement"] not in ("true", "false", "unsure") or d["harm"] not in ("real", "small", "none"):
+            raise BadAnswer("statement must be true, false or unsure, and harm real, small or none")
+        if d["statement"] != "true" or d["harm"] == "none":
+            return False
+        event, why = int(str(d["event"]).lstrip("E")), " ".join(str(d["why"]).split())
+        if event not in shown or not why:
+            raise BadAnswer("event must be the number of an E-line that is shown, and why must not be empty")
+        return d["harm"], why[:400], event
+
+    if not (sure := ask_checked(ask, prompt, _check)):
+        return None
+    harm, why, event = sure
+    return f.model_copy(update={"verdict": "real_problem" if harm == "real" else "not_reviewed", "verdict_reason": why, "severity": "problem" if harm == "real" else "info",
+                                "data": {**f.data, "review_events": [event]}})
 
 
 def _taken_back(f: Finding, why: str, event: int) -> Finding:

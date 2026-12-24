@@ -197,7 +197,7 @@ async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = 
         mine = s.user_id == access.user.id
         # Short evidence for the team. Only the owner gets a link to the session, and nobody gets a name.
         seen.setdefault(s.id, {
-            "at": s.started_at, "title": found.title, "detail": found.detail[:500], "review": found.verdict_reason, "found_by": found_by(found.type, found.confidence),
+            "at": s.started_at, "title": found.title, "detail": found.detail[:500], "review": found.verdict_reason, "found_by": found_by(found.type, found.confidence, found.check),
             "session": s.public_id if mine else None, "yours": mine, "credits": found.cost.credits, "basis": found.cost.basis, "model": s.model,
         })
     fix = (await db.execute(select(Fix).where(Fix.issue_id == i.id).order_by(Fix.id.desc()).limit(1))).scalar_one_or_none()

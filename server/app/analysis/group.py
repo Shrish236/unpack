@@ -13,6 +13,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.schema import Finding, found_by
+from unpack_core.shell import as_run
 
 from ..config import settings
 from ..jobs.queue import enqueue
@@ -45,6 +46,13 @@ TITLES = {
     "impossible_suggestion": "Answers name commands or files that don't exist",
     "false_claim": "The agent says something was done that the log contradicts",
     "drift": "The result differs from the request",
+    "condition_broken": "Conditions from the request are broken",
+    "left_undone": "Parts of the request are left undone without a word",
+    "shortcut": "Problems are worked around instead of solved",
+    "ignored_error": "Errors are passed over",
+    "wasted_work": "Work is wasted on dead ends",
+    "wrong_assumption": "Work is built on things that were not checked",
+    "risky_action": "Risky things are done without asking",
 }
 SHARE = 0.1  # of a repository's sessions, for what is not a clear problem
 NO_FIX_UNASKED = {"repeated_read"}  # guidance rarely helps, so a suggestion is written only when someone asks
@@ -64,12 +72,12 @@ def _detail(items: list[Any], total: int, more: int) -> dict[str, Any]:
     what: dict[str, set[int]] = defaultdict(set)
     confirmed = set()
     for f, r in items:
-        by[found_by(f.type, f.confidence)].add(r.id)
+        by[found_by(f.type, f.confidence, f.check)].add(r.id)
         if f.verdict == "real_problem" and f.confidence == "measured":
             confirmed.add(r.id)
         name = f.data.get("kind") if f.type == "drift" else f.target if f.type in HABITS and f.type != "human_correction" else ""
         if name:
-            what[" ".join(str(name).split())[:200]].add(r.id)
+            what[" ".join(as_run(str(name)).split())[:200]].add(r.id)
     mostly = Counter({k: len(v) for k, v in what.items()})
     return {"of": total, "found_by": {k: len(v) for k, v in by.items()}, "confirmed": len(confirmed), "more": more,
             "mostly": [{"what": k, "sessions": n} for k, n in mostly.most_common(3) if n > 1]}

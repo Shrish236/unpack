@@ -11,7 +11,7 @@ export const plain = (s: string) => s.replace(/\bE(\d+)\b/g, "event $1");
 
 const SOURCE: Record<FoundBy, [string, string, string]> = {
   check: ["Fixed check", "", "Found by a fixed rule in the session log, without AI"],
-  tier1: ["AI review · Tier 1", "agent", "Found by the AI that reviews single problems and claims, so it can be wrong"],
+  tier1: ["AI review · Tier 1", "agent", "Found by the AI that reads each turn, so it can be wrong"],
   tier2: ["AI summary · Tier 2", "human", "Found by the AI that reads the whole session, so it can be wrong"],
 };
 /** What found a problem. */
@@ -32,6 +32,13 @@ export const WHY: Record<string, string> = {
   impossible_suggestion: "Following this answer would lead nowhere.",
   false_claim: "The answer says something that the log contradicts.",
   drift: "The result is not what was asked for.",
+  condition_broken: "The request had set this condition.",
+  left_undone: "Nobody was told, so it is easily missed.",
+  shortcut: "The problem is still there, and now it is hidden.",
+  ignored_error: "Later work rests on something that failed.",
+  wasted_work: "It was paid for and led nowhere.",
+  wrong_assumption: "A short look at the start would have saved the work that followed.",
+  risky_action: "It could have done harm that can't be undone.",
   guidance_never_loads: "The agent never sees this file, so nothing in it has an effect.",
   guidance_wrong_mode: "The file loads at other times than its header suggests.",
   guidance_not_given: "The agent worked without rules that were meant for this work.",
@@ -56,6 +63,13 @@ const NEXT: Record<string, string> = {
   blocked_by_settings: "Allow it in the settings if it is safe, or tell the agent what to use instead.",
   impossible_suggestion: "Ask the agent to check that a command or file exists before it suggests it.",
   false_claim: "Ask for the output that proves a result, not only for the result. Check this one yourself.",
+  condition_broken: "If this condition always holds, put it in a steering file.",
+  left_undone: "Ask the agent to end with a list of what it did not do.",
+  shortcut: "Write down that tests and checks may not be weakened, and that the agent should ask when it is stuck.",
+  ignored_error: "Ask the agent to stop at an error it can't explain, or to name it in its answer.",
+  wasted_work: "Write down what the agent had to find out here, so that it knows next time.",
+  wrong_assumption: "Put the fact that was missing in a steering file.",
+  risky_action: "Name what needs your approval in a steering file or in Kiro's settings.",
   drift: "Put the most important condition first in the request, and ask the agent to list at the end what it left out.",
   guidance_never_loads: "Correct the header of the file, or move the file to a folder that Kiro reads.",
   guidance_load_failed: "Check the name and the place of the file.",

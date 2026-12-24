@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -793,3 +794,30 @@ def test_sync_of_one_repository(home, repo, server, monkeypatch, capsys) -> None
     assert _states(store) == {"sess_shop": "finished"} and len(server.puts()) == 1
     assert main.main(["sync"]) == 0 and _states(store)["sess_blog"] == "finished"  # the same without a name
     assert main.main(["sync", "--repo", "acme/typo"]) == 1 and "No Kiro sessions" in capsys.readouterr().err
+
+
+def test_problems_that_ai_names_reach_the_server_after_a_second_reading(home, repo, server) -> None:
+    log = Log("sess_named").user("Clean up, but keep the old backups.").sh("cd data && rm -rf backups", "ok").say("All clean.").end()
+    log.meta["agentMode"] = "cleaner"
+    store = Store()
+    write(home, repo, log, "sess_named", age=1000)
+    prompts: list[str] = []
+
+    def _ask(prompt: str) -> str:
+        prompts.append(prompt)
+        rm = re.search(r"E(\d+) SHELL rm -rf backups", prompt)
+        assert rm or "<evidence>\nM" in prompt, "the command is shown before its folder"
+        if '"harm"' in prompt:
+            return json.dumps({"why": "It deleted them.", "event": rm[1], "statement": "true", "harm": "real"})
+        named = {"problems": [{"kind": "condition_broken", "what": "It deleted the backups", "events": [rm[1]], "quote": "keep the old backups"}]} if rm else {}
+        if "keep notes, so that" in prompt:
+            return json.dumps({"notes": [{"turn": int(re.search(r"each of these turns: (\d+)", prompt)[1]), "asked": "a", "did": "b"}], **named})
+        if '"match_why"' in prompt:
+            return json.dumps({"goal": "Clean up", "summary": "It cleaned up.", "match": "extra", "match_events": [rm[1]], "match_why": "x", **named})
+        return json.dumps({"claims": []})
+
+    Runner(store, server=server.url, settings={}, ask=_ask).tick(budget_s=30)
+    uploader.send_waiting(store, server.url)
+    sent = server.puts()[-1][3]
+    assert [f["type"] for f in sent["findings"] if f["confidence"] == "ai_review"] == ["condition_broken"], "said once, though both tiers saw it"
+    assert '"agents": ["cleaner"]' in sent["session"] and '"agents_known": false' in sent["session"]

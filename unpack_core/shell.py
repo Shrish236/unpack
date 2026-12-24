@@ -79,6 +79,9 @@ _NOT_STARTED = re.compile(
 )
 
 
+_NO_FILE = re.compile(r"/(?:dev|proc|sys)(?:/|$)")  # `< /dev/null` reads nothing
+
+
 @dataclass
 class ShellFacts:
     """What one shell call did. Paths are relative to the workspace when they are inside it."""
@@ -288,8 +291,26 @@ def read_shell(
             facts.ran_tests = facts.own_tests = True
             facts.test_result = _own_result(plain)
     for name_ in ("reads", "writes", "deletes"):
-        setattr(facts, name_, list(dict.fromkeys(getattr(facts, name_))))
+        setattr(facts, name_, [p for p in dict.fromkeys(getattr(facts, name_)) if not _NO_FILE.match(p)])
+    facts.moves = [m for m in facts.moves if not any(_NO_FILE.match(p) for p in m)]
     return facts
+
+
+_CD = re.compile(r"""\s*(?:\(\s*)?cd\s+(?:--\s+)?("[^"\n]*"|'[^'\n]*'|(?:\\.|[^\s;&|\\'"])+)[ \t]*(?:&&|;|\n)\s*(?=\S)""")
+
+
+def without_cd(command: str) -> tuple[str, str]:
+    """(folder, the command itself) for `cd folder && command`. Agents begin most commands that way, and it says nothing about what was run."""
+    folder = ""
+    while m := _CD.match(command):
+        folder, command = posixpath.join(folder, m[1].strip("'\"")), command[m.end():]
+    return folder, command
+
+
+def as_run(command: str) -> str:
+    """The command first, then where it ran, so that a cut never hides what was run."""
+    folder, rest = without_cd(command)
+    return f"{rest.strip()}  [in {folder}]" if folder else command
 
 
 def _redirects(

@@ -46,7 +46,7 @@ const ran = (d: SessionDetail): [string, string][] => {
 };
 
 const LOADS: Record<string, string> = { always: "every time", on_match: "for matching files", on_description: "by its description", on_request: "only when named" };
-const SKILL = { never_loads: "can never load", not_loaded: "not loaded", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
+const SKILL = { never_loads: "can never load", not_loaded: "not loaded", given: "given in full by the custom agent", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
 /** What a reader needs in the first ten seconds: how it ended, what was wanted, what happened, and where the trouble was. */
 function Glance({ d, turns }: { d: SessionDetail; turns: Turn[] }) {
   const problems = problemsOf(d), n = problems.length, cases = problems.flat().length, models = modelsOf(turns);
@@ -98,7 +98,7 @@ export function Session({ id }: { id: string }) {
         {(d) => (
           <>
             <Head title={d.title} crumbs={<><Link href="/">My sessions</Link><b>/</b><Link href={`/repos/${d.repo.id}`}>{d.repo.name}</Link></>}>
-              {when(d.started_at)} · {d.agent} · {d.model || "unknown model"}
+              {when(d.started_at)} · {d.agent} · {d.model || "unknown model"}{d.timeline?.agents?.some(Boolean) ? <> · {d.timeline.agents.map((a, i) => <span key={a}>{i > 0 && ", then "}{a ? <>custom agent <b>{a}</b></> : "Kiro's own agent"}</span>)}</> : null}
               {d.timeline?.start.commit && <> · began at commit <code>{d.timeline.start.commit.slice(0, 8)}</code>{d.timeline.start.branch && <> on <code>{d.timeline.start.branch}</code></>}</>}
             </Head>
             <Story d={d} />
@@ -109,7 +109,7 @@ export function Session({ id }: { id: string }) {
               </Panel>
               <Panel title="Guidance the agent had">
                 {d.guidance === null ? <p className="quiet">Unknown for this session.</p> : d.guidance.length === 0 ? <p className="quiet">None.</p> :
-                  <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> <span className="quiet">{g.loaded ? "loaded" : "not loaded"}{g.loads && LOADS[g.loads] && `, loads ${LOADS[g.loads]}`}</span>
+                  <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> <span className="quiet">{g.given_by ? `given in full by the custom agent ${g.given_by}` : <>{g.loaded ? "loaded" : "not loaded"}{g.loads && LOADS[g.loads] && `, loads ${LOADS[g.loads]}`}</>}</span>
                     {g.why && <div className="small error">{g.why}</div>}</li>)}</ul>}
               </Panel>
               <Panel title="Loaded by description">

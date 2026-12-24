@@ -12,6 +12,7 @@ from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from unpack_core.ai.problems import KINDS as PROBLEM_KINDS
 from unpack_core.checks import check_versions, run_checks
 from unpack_core.checks.loading import loaded_at
 from unpack_core.checks.skills import mcp_use
@@ -66,6 +67,7 @@ class GuidanceIn(BaseModel):
     problem: str | None = Field(default="", max_length=40)
     problem_detail: str | None = Field(default="", max_length=500)
     came_later: bool | None = None
+    given_by: str | None = Field(default=None, max_length=200)
 
 
 class CommandsIn(BaseModel):
@@ -105,7 +107,7 @@ def group_key(repo_id: int, f: Finding) -> str:
 
 HABITS = {
     "human_correction", "rewritten_later", "untested_edit", "ends_with_failing_tests", "outside_limits", "impossible_suggestion", "repeated_read",
-    "repeated_failure", "missing_tool", "blocked_by_settings", "drift",
+    "repeated_failure", "missing_tool", "blocked_by_settings", "drift", *PROBLEM_KINDS,
 }
 
 
@@ -214,7 +216,7 @@ def guidance_used(up: Upload) -> dict[str, Any] | None:
     for g in up.guidance:
         used = loaded_at(tl, g.model_dump()) is not None
         out[g.path] = {"hash": g.content_hash, "loaded": used, "kind": g.kind, "scope": g.scope, "name": g.name,
-                       "loads": g.loads, "why": explain(g.model_dump())}
+                       "loads": g.loads, "why": explain(g.model_dump()), "given_by": g.given_by}
     return out
 
 

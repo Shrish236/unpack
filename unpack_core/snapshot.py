@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .guidance import agent_skills, mark_reachable, mark_same_names, read_file
+from .guidance import Agents, agent_file, covers, mark_reachable, mark_same_names, read_file
 
 MAX_FILE_BYTES = 32_000
 MAX_FILES_PER_KIND = 40
 MAX_AGENT_BYTES = 200_000
+MAX_LOOKED = 5000
 
 def _read_markdown_item(path: Path, rel_path: str, scope: str, *, kind: str = "steering") -> dict[str, Any] | None:
     try:
@@ -38,23 +41,60 @@ def _skill_files(base: Path) -> list[Path]:
     return sorted({p.with_name("SKILL.md") if p.with_name("SKILL.md").is_file() else p for p in found}, key=str)[:MAX_FILES_PER_KIND]
 
 
-def _agents(repo_root: Path, kiro_dir: Path) -> dict[str, list[str]]:
-    """The skills that each custom agent lists. Paths in the repository are relative to it, others start with `~/`."""
-    out: dict[str, list[str]] = {}
-    for base in (kiro_dir / "agents", repo_root / ".kiro" / "agents"):
+def _agents(repo_root: Path, kiro_dir: Path) -> Agents:
+    """The files that each custom agent lists. Paths in the repository are relative to it, others start with `~/`."""
+    out: Agents = {}
+
+    def _short(x: str) -> str:
+        x = re.sub(r"^\$(?:HOME|\{HOME\})(?=/)", "~", x.replace("\\", "/"))
+        for root, short in ((repo_root.as_posix(), ""), (kiro_dir.parent.as_posix(), "~/")):
+            x = short + x[len(root) + 1:] if x.startswith(root + "/") else x
+        return re.sub(r"^(?:\./)+", "", x)
+
+    for base in (kiro_dir / "agents", repo_root / ".kiro" / "agents"):  # an agent of the repository is used before a personal one of the same name
         for p in sorted(base.rglob("*"))[:300] if base.is_dir() else []:
             if p.suffix not in (".json", ".md") or p.name == "SKILL.md" or not p.is_file():
                 continue
             try:
-                listed = agent_skills(p.read_bytes()[:MAX_AGENT_BYTES].decode("utf-8", errors="replace"), is_json=p.suffix == ".json")
+                found = agent_file(p.read_bytes()[:MAX_AGENT_BYTES].decode("utf-8", errors="replace"), is_json=p.suffix == ".json")
             except OSError:
                 continue
-            for x in listed:
-                x = re.sub(r"^\$(?:HOME|\{HOME\})(?=/)", "~", x.replace("\\", "/"))
-                for root, short in ((repo_root.as_posix(), ""), (kiro_dir.parent.as_posix(), "~/")):
-                    x = short + x[len(root) + 1:] if x.startswith(root + "/") else x
-                out.setdefault(p.stem, []).append(re.sub(r"^(?:\./)+", "", x))
+            if found is not None:
+                out[found[0] or p.stem] = {kind: [_short(x) for x in listed][:200] for kind, listed in found[1].items()}
     return out
+
+
+def _files_below(repo_root: Path, pattern: str) -> Iterator[str]:
+    """Files of the repository that a pattern may mean. It never looks through more than a few thousand."""
+    fixed = pattern.split("*", 1)[0].split("{", 1)[0].split("?", 1)[0].split("[", 1)[0]
+    if fixed == pattern:
+        yield pattern
+        return
+    looked = 0
+    for folder, below, names in os.walk(repo_root / fixed.rpartition("/")[0]):
+        below[:] = sorted(d for d in below if d not in ("node_modules", ".git", ".venv"))
+        for name in sorted(names):
+            looked += 1
+            if looked > MAX_LOOKED:
+                return
+            yield (Path(folder) / name).relative_to(repo_root).as_posix()
+
+
+def _listed_elsewhere(repo_root: Path, agents: Agents, known: set[str]) -> list[dict[str, Any]]:
+    """Files of the repository that a custom agent lists and that lie outside the folders Kiro looks in."""
+    out: dict[str, dict[str, Any]] = {}
+    for kind, listed in (("skill", "skills"), ("repo_doc", "files")):
+        for pattern in dict.fromkeys(p for a in agents.values() for p in a[listed]):
+            if pattern.startswith(("/", "~")) or ".." in pattern.split("/"):
+                continue
+            for rel in _files_below(repo_root, pattern):
+                if rel in known or rel in out or not rel.endswith(".md") or not covers([pattern], rel) or not (repo_root / rel).is_file():
+                    continue
+                if len(out) >= MAX_FILES_PER_KIND:
+                    return list(out.values())
+                if item := _read_markdown_item(repo_root / rel, rel, "workspace", kind="skill" if rel.endswith("/SKILL.md") else kind):
+                    out[rel] = item
+    return list(out.values())
 
 
 def _read_mcp_servers(path: Path, scope: str) -> list[dict[str, Any]]:
@@ -147,8 +187,10 @@ def capture_workspace_snapshot(
             item = _read_markdown_item(skill_md, rel, scope, kind="skill")
             if item:
                 skills.append(item)
-    mark_reachable(skills, _agents(repo_root, agents_dir or user_kiro))
+    agents = _agents(repo_root, agents_dir or user_kiro)
+    mark_reachable(steering, skills, agents)
     mark_same_names(steering, skills)
+    agent_docs = _listed_elsewhere(repo_root, agents, {i["path"] for i in [*steering, *skills, *repo_docs]})
 
     # MCP server definitions (metadata only, no env values)
     mcp_servers.extend(_read_mcp_servers(repo_root / ".kiro" / "settings" / "mcp.json", "workspace"))
@@ -165,4 +207,6 @@ def capture_workspace_snapshot(
         "repo_docs": repo_docs,
         "mcp_servers": mcp_servers,
         "specs": specs,
+        "agents": agents,
+        "agent_docs": agent_docs,
     }

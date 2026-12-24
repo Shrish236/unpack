@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.checks import RELEASED
 from unpack_core.checks.skills import skill_use
+from unpack_core.guidance import DEFAULT_AGENTS
 from unpack_core.schema import found_by
 from unpack_core.timeline import build_timeline
 from unpack_core.workspace import Workspace
@@ -149,7 +150,7 @@ def finding_json(r: SessionFinding, known: dict[str, dict[str, Any]]) -> dict[st
         "id": r.public_id, "type": b["type"], "title": b["title"], "detail": b["detail"], "steps": b["steps"], "turn": b["turn"],
         "severity": b["severity"], "confidence": b["confidence"], "verdict": b["verdict"], "verdict_reason": b["verdict_reason"],
         "cause": b["cause"], "cost": b["cost"], "marked_wrong": r.marked_wrong, "experimental": b["check"] not in RELEASED,
-        "found_by": found_by(b["type"], b["confidence"]), "judged_by": "tier1" if b["confidence"] == "measured" and b["verdict"] != "not_reviewed" else None,
+        "found_by": found_by(b["type"], b["confidence"], b["check"]), "judged_by": "tier1" if b["confidence"] == "measured" and b["verdict"] != "not_reviewed" else None,
         "counts": counted, "repeated": known.get(r.group_key) if counted else None,
     }
 
@@ -166,12 +167,12 @@ def timeline_json(atif_text: str, guidance: list[dict[str, Any]] | None) -> dict
     head = json.loads(atif_text.split("\n", 2)[1]).get("trajectory") or {}
     vcs = ((head.get("environments") or [{}])[0] or {}).get("vcs") or {}
     events = [{
-        "step": e.step, "turn": e.turn, "kind": e.kind, "name": e.name, "text": _cut(e.text), "command": _cut(e.command, 1000), "path": e.path,
+        "step": e.step, "turn": e.turn, "kind": e.kind, "name": e.name, "text": _cut(e.text), "command": _cut(e.command, 4000), "path": e.path,
         "output": _cut(e.output), "note": e.note, "paths": e.ext.get("paths", [])[:20], "test": e.is_test, "tried": e.tries_out, "by_program": e.by_program, "time": e.time,
         "state": "denied" if e.denied else "unfinished" if not e.finished else "failed" if e.failed else "ok",
         "changes": [{"path": c.path, "old": _cut(c.old or "", 1500), "new": _cut(c.new or "", 1500), "deleted": c.deleted} for c in e.changes[:20]],
     } for e in tl.events]
-    return {"events": events, "turns": tl.turns, "skills": skills, "start": {"branch": vcs.get("branch"), "commit": vcs.get("commit")}}
+    return {"events": events, "turns": tl.turns, "skills": skills, "agents": ["" if a in DEFAULT_AGENTS else a for a in tl.agents], "start": {"branch": vcs.get("branch"), "commit": vcs.get("commit")}}
 
 
 @router.get("/api/sessions/{session_id}")

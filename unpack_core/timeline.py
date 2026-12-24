@@ -93,6 +93,8 @@ class Timeline:
     guidance: Any = UNKNOWN  # list of {path, kind, content_hash, ...} or "unknown"
     subagents: list[dict[str, Any]] = field(default_factory=list)
     credits: dict[str, float] = field(default_factory=dict)
+    agents: list[str] = field(default_factory=list)  # who ran it: Kiro's own agent or custom ones
+    agents_known: bool = True  # False: a custom agent whose file isn't known, so nobody can say what it was given
     run: dict[str, Any] = field(default_factory=dict)  # see kiro_atif._run; empty for a plain session of a person
 
     @property
@@ -131,6 +133,8 @@ class Timeline:
     def loaded_guidance(self, before: int | None = None) -> dict[str, int]:
         """path -> first step at which the log shows the file being given to, or read by, the agent."""
         out: dict[str, int] = {}
+        if len(self.agents) == 1 and isinstance(self.guidance, list):  # after a switch it isn't known from when on
+            out = {g["path"]: 0 for g in self.guidance if g.get("given_by")}
         for e in self.events:
             if before is not None and e.step >= before:
                 break
@@ -296,6 +300,7 @@ def build_timeline(atif_text: str) -> Timeline:
         capture_mode=ext.get("capture_mode", "full"),
         guidance=ext.get("guidance_available", UNKNOWN),
         credits=ext["credits"] if isinstance(ext.get("credits"), dict) else {},
+        agents=[str(n) for n in ext.get("agents") or []], agents_known=ext.get("agents_known") is not False,
         run=ext["run"] if isinstance(ext.get("run"), dict) else {},
     )
     for s in steps[main_id]:

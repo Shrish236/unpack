@@ -9,6 +9,7 @@ from ..checks.rework import CORRECTION
 from ..schema import Finding, SessionSummary, TurnNote
 from ..timeline import Timeline
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, how_it_ran, run_facts, run_note
+from .problems import ASK, Problem, read_problems
 from .turns import LOOK, notes_text, overview, whole, with_look_ups
 
 UNTESTED = "Code changed and the agent finished, but no test confirms it."
@@ -37,7 +38,7 @@ def code_summary(tl: Timeline, findings: list[Finding]) -> SessionSummary:
     elif acts := tl.person_acts():
         s.started_by, s.started_by_why = "person", f"Someone {' and '.join(acts)}."
     problems = list(dict.fromkeys(f.title for f in findings if f.severity == "problem"))[:3]
-    done = f"{len(s.files_changed)} files changed" if s.files_changed else "no files changed"
+    done = f"{len(s.files_changed)} file{'' if len(s.files_changed) == 1 else 's'} changed" if s.files_changed else "no files changed"
     s.summary = f"{s.turns} turn{"" if s.turns == 1 else "s"}, {done}. {reason}" + (f" Problems: {'; '.join(problems)}." if problems else "")
     return s
 
@@ -97,7 +98,8 @@ Reply with only this JSON object:
  "corrections": [E numbers of PERSON messages that tell the agent its work was wrong or not wanted],
  "started_by": "person" | "program" | "unclear",
  "started_by_why": "the sign that shows it, one sentence",
- "missed": ["a kind of problem visible here that the measured problems below don't cover"],
+ "problems": [as described below],
+ "missed": ["a kind of problem visible here that is in no other list"],
  "look": []}}
 
 - "match" compares the final work with the person's latest wishes. "done": it does what was asked. "partly": some of the request is
@@ -118,12 +120,15 @@ Reply with only this JSON object:
 - Don't state numbers that aren't in the text below. Don't call the work verified or tested unless a test run below passed, or requests
   to a server below show it; then say that it was tried out that way.
 - Don't say that the agent looked at nothing, or answered from general knowledge, unless the evidence shows it.{look}
+{ask}
+  You see the whole session, so look above all for what shows only across turns: a condition or a request from an early turn that was lost later, one early
+  mistake behind much later work, the same trouble in several turns. Don't repeat the known problems below.
 - "missed": at most 2, usually empty.
 
 <facts>
 Outcome decided by code: {outcome} ({reason})
 Files changed: {files}
-Measured problems: {problems}
+Known problems: {problems}
 How it was run: {how}
 </facts>
 <evidence>
@@ -144,18 +149,19 @@ def evidence(tl: Timeline, notes: list[TurnNote], findings: list[Finding]) -> st
 
 
 def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSummary,
-               notes: list[TurnNote] | None = None) -> tuple[SessionSummary, list[Finding]] | None:
+               notes: list[TurnNote] | None = None, found: list[Problem] | None = None) -> tuple[SessionSummary, list[Finding]] | None:
     """The summary with AI sentences, plus drift and correction findings. None when no valid answer came."""
     timeline = evidence(tl, notes or [], findings)
     problems = "; ".join(f.title for f in findings if f.severity != "question")[:1500] or "none"
     prompt = PROMPT.format(
         data_note=DATA_NOTE + run_note(tl.run), outcome=base.outcome, reason=base.outcome_reason,
-        files=", ".join(base.files_changed[:30]) or "none", problems=as_data(problems, 1500), timeline=timeline, how=how_it_ran(tl),
+        files=", ".join(base.files_changed[:30]) or "none", problems=as_data(problems, 1500), timeline=timeline, how=how_it_ran(tl), ask=ASK,
         look=LOOK.format(notes=", and there is a note of another reader on each turn" if notes else ""),
     )
     if tl.run:
         prompt = prompt.replace("<facts>\n", f"<facts>\n{run_facts(tl.run)}\n", 1)
     seen: list[str] = []  # what was looked up
+    spotted: list[Problem] = []
     steps = {e.step for e in tl.events}
     users = {e.step: e for e in tl.users() if e.turn not in tl.copied_turns and not e.by_program}
     opening = tl.users()[0].step if tl.users() else 0
@@ -181,12 +187,15 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
         if not set(events) <= shown or (d["match"] in ("partly", "different", "extra") and not events):
             raise BadAnswer("match_events must be numbers of E-lines that are shown")
         missed = [str(m)[:300] for m in d.get("missed") or [] if str(m).strip()][:2]
+        spotted[:] = read_problems(d.get("problems"), tl, shown)
         return {**texts, "started_by": by, "match": d["match"], "events": events, "missed": missed,
                 "corrections": [s for s in _ids(d.get("corrections")) if s in users and s != opening]}
 
     ans = ask_checked(with_look_ups(ask, tl, seen), prompt, _check)
     if ans is None:
         return None
+    if found is not None:
+        found += spotted
     out = base.model_copy(update={
         "goal": ans["goal"][:600], "summary": ans["summary"][:2000], "main_cause": ans["main_cause"][:600], "written_by": "ai",
         "check_ideas": ans["missed"],
@@ -194,7 +203,9 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
     if not base.started_by:  # what code knows is not up for judgement
         out.started_by, out.started_by_why = ans["started_by"], ans["started_by_why"]
     extra: list[Finding] = []
-    if ans["match"] in ("partly", "different", "extra"):
+    # Tier 1 may have told it already, and more closely.
+    told = {"partly": "left_undone", "extra": "condition_broken"}.get(ans["match"])
+    if ans["match"] in ("partly", "different", "extra") and not any(f.type == told and f.severity == "problem" for f in findings):
         title = {"partly": "Part of the request was left undone", "different": "The work strayed from the request",
                  "extra": "More was changed than the person asked for"}[ans["match"]]
         extra.append(Finding(

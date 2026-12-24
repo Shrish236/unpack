@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from .guidance import DEFAULT_AGENTS
 from .kiro_transcript import (
     DENIED_STATUSES,
     KiroSessionMeta,
@@ -30,7 +31,7 @@ from .kiro_transcript import (
 )
 from .schema import ATIF_VERSION, EXT, UNKNOWN
 
-CONVERTER_VERSION = 8
+CONVERTER_VERSION = 9
 MAX_TEXT = 200_000  # characters kept per message or tool output; longer ones are marked as cut
 
 # Kiro tool name -> ATIF shared action name. Names from CLI 2.x, 3.x and the desktop app.
@@ -597,6 +598,13 @@ def _original_request(lines: list[str]) -> str:
     return ""
 
 
+def _agents(last: str, guidance: dict[str, Any] | None) -> dict[str, Any]:
+    """Which agents ran the session, as far as seen: Kiro notes only the one chosen last. `agents_known`: what they were given is known too."""
+    names = [str(n) for n in (guidance or {}).get("agents_seen") or ([last] if last else [])]
+    files = (guidance or {}).get("agents") or {}
+    return {"agents": names, "agents_known": all(n in files or n in DEFAULT_AGENTS for n in names)}
+
+
 def convert_kiro_session(
     *,
     session_meta: dict[str, Any] | None,
@@ -642,7 +650,7 @@ def convert_kiro_session(
             for s in guidance.get("skills", []) if s.get("name") and s.get("loads") != "never"
         ]
         agent["mcp_servers"] = [{"name": m["name"]} for m in guidance.get("mcp_servers", []) if m.get("name")]
-        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "description", "patterns", "loads", "problem", "problem_detail")
+        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "description", "patterns", "loads", "problem", "problem_detail", "given_by")
         guidance_ext = [
             {k: g[k] for k in keep if k in g}
             for kind in ("steering", "skills", "repo_docs") for g in guidance.get(kind, [])
@@ -679,6 +687,7 @@ def convert_kiro_session(
             "converter": f"kiro/{CONVERTER_VERSION}",
             "capture_mode": capture_mode,
             "agent_mode": meta.agent_mode or UNKNOWN,
+            **_agents(meta.agent_mode, guidance),
             "forked_from": parent or None,
             **({"run": run} if (run := _run(raw_meta, lines, main, str((repo or {}).get("worktree") or ""), (repo or {}).get("origin") or {})) else {}),
             "guidance_available": guidance_ext,

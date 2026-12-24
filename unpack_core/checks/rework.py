@@ -6,6 +6,7 @@ import re
 from collections import Counter, defaultdict
 
 from ..schema import Cost, Finding
+from ..shell import as_run
 from ..timeline import Event, Timeline
 from ..workspace import Workspace
 from . import check
@@ -123,7 +124,7 @@ def human_correction(tl: Timeline, _ws: Workspace) -> list[Finding]:
         elif e.kind == "user" and not e.by_program and e.step != first and CORRECTION.search(e.text):
             _add(e, "words", "The person corrected the agent", e.text, [e.step])
     for (_turn, by), evs in denied.items():
-        what = "; ".join(dict.fromkeys(e.command or f"{e.name} {e.path}".strip() for e in evs))
+        what = "; ".join(dict.fromkeys(as_run(e.command) or f"{e.name} {e.path}".strip() for e in evs))
         n = len(evs)
         if by == "user":
             title = "The person denied an action" if n == 1 else f"The person denied {n} actions"

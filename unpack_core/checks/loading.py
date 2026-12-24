@@ -15,6 +15,8 @@ from . import check
 
 def loaded_at(tl: Timeline, item: dict[str, Any]) -> Event | None:
     """The first event with which the agent got this file."""
+    if item.get("given_by"):  # by the custom agent's own file, which the log doesn't note
+        return tl.events[0] if tl.events else None
     path = item["path"]
     folder = path.rsplit("/", 1)[0] if item.get("kind") == "skill" else None
     for e in tl.events:
@@ -58,10 +60,11 @@ def guidance_setup(tl: Timeline, ws: Workspace) -> list[Finding]:
 @check("guidance_not_given")
 def guidance_not_given(tl: Timeline, ws: Workspace) -> list[Finding]:
     """The file should have loaded in this session, and the log shows that it didn't."""
-    if not any(e.note == "guidance_loaded" for e in tl.events):
-        return []  # this log doesn't record loading, or nothing was loaded at all
+    if not tl.agents_known or not any(e.note == "guidance_loaded" for e in tl.events):
+        return []  # it isn't known what this agent gets, this log doesn't record loading, or nothing was loaded at all
     out = []
     always = [i for i in ws.guidance if i.get("loads") == "always" and i.get("scope") == "workspace" and i.get("kind") == "steering"]
+    always = [i for i in always if not i.get("given_by")]
     given = {i["path"] for i in always if loaded_at(tl, i)}
     for item in always:
         if given and item["path"] not in given and not item.get("came_later"):

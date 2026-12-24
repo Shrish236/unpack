@@ -19,7 +19,9 @@ from typing import Any
 
 from unpack_core.ai import PROMPT_VERSION, AIUnavailable
 from unpack_core.ai.claims import false_claims, wrong_results
+from unpack_core.ai.problems import Problem, as_findings
 from unpack_core.ai.review import (
+    confirm,
     reports_on,
     review_finding,
     take_answers,
@@ -29,6 +31,7 @@ from unpack_core.ai.review import (
 from unpack_core.ai.summary import ai_summary, code_summary
 from unpack_core.ai.turns import read_turns
 from unpack_core.checks import check_versions, run_checks
+from unpack_core.guidance import for_agents
 from unpack_core.kiro_atif import CONVERTER_VERSION, convert_kiro_session, rfc3339
 from unpack_core.schema import (
     FINDING_FORMAT,
@@ -63,7 +66,7 @@ log = logging.getLogger("unpack.runner")
 IDLE_SECONDS = 15 * 60
 IMPORT_DAYS = 90  # `unpack days` changes it
 AI_REST_SECONDS = 10 * 60
-KINDS = ("steering", "skills", "repo_docs")
+KINDS = ("steering", "skills", "repo_docs", "agent_docs")
 
 
 def strip_text(findings: list[Finding], summary: SessionSummary) -> None:
@@ -106,7 +109,8 @@ def _outdated(item: dict[str, Any]) -> bool:
 
 def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
     """The guidance seen first, plus files that appeared later. Edits made during a session don't count against it."""
-    out = {**now, "git": first.get("git") or now.get("git")}
+    out = {**now, "git": first.get("git") or now.get("git"), "agents": {**now.get("agents", {}), **first.get("agents", {})},
+           "agents_seen": first.get("agents_seen", [])}
     for kind in KINDS:
         old = {i["path"]: i for i in first.get(kind, [])}
         fresh = {i["path"]: i for i in now.get(kind, [])}
@@ -344,6 +348,8 @@ class Runner:
             return "open"
 
         guidance = self._guidance(row, project, imported, meta)
+        if guidance is not None:  # Kiro keeps only the agent chosen last, so each one is noted when it is seen
+            guidance["agents_seen"] = list(dict.fromkeys([*guidance.get("agents_seen", []), *filter(None, [str(meta.get("agentMode") or "")])]))
         scanner = SecretScanner(root)
         for p in places:  # the folder that was opened may hold keys of its own
             if Path(p) != root and Path(p).is_dir():
@@ -351,7 +357,7 @@ class Runner:
         redactions: dict[str, int] = {}
         lines, redactions = scanner.redact_value(lines, redactions)
         subs, redactions = scanner.redact_value(subs, redactions)
-        clean_guidance = scanner.redact_value(guidance, {})[0] if guidance else None
+        clean_guidance = scanner.redact_value(for_agents(guidance, guidance["agents_seen"]), {})[0] if guidance else None
         meta = scanner.redact_value(meta, {})[0]
         git = (guidance or {}).get("git") or {}
         repo_info = {"remote_url": _public_url(ref.get("remote_url")), "commit": git.get("commit"),
@@ -408,7 +414,7 @@ class Runner:
         if root is None or project.kind not in ("repo", "folder") or (imported and project.kind == "folder"):
             return None
         kept = json.loads(gzip.decompress(row["snapshot"])) if row is not None and row["snapshot"] else None
-        if imported and kept is not None and all(not _outdated(i) for kind in KINDS for i in kept.get(kind, [])):
+        if imported and kept is not None and "agents" in kept and all(not _outdated(i) for kind in KINDS for i in kept.get(kind, [])):
             return kept
         git: dict[str, str | None] = {}
         began = None
@@ -423,7 +429,7 @@ class Runner:
                 then = snapshot_at(root, began) if began is not None else None
             except (OSError, subprocess.SubprocessError, tarfile.TarError):
                 then = None
-            return then | {"git": git} if then is not None else None
+            return then | {"git": git or (kept or {}).get("git") or {}} if then is not None else kept
         now = capture_workspace_snapshot(root) | {"git": git}
         return merge_snapshots(kept, now) if kept else now
 
@@ -438,7 +444,8 @@ class Runner:
         try:
             findings = findings + (false_claims(ask, tl) or [])
             reports = reports_on(findings, tl, ws)
-            notes = read_turns(ask, tl, list(reports.values()))
+            found: list[Problem] = []
+            notes = read_turns(ask, tl, list(reports.values()), found)
             findings = take_answers(ask, findings, reports, tl, ws, notes)
             summary = without_misread(summary, findings, tl).model_copy(update={"turn_notes": notes})
             todo = worth_reviewing(findings)
@@ -446,10 +453,18 @@ class Runner:
             for n, judged in zip(places, at_once(lambda f: review_finding(ask, f, tl, ws, notes), todo), strict=True):
                 findings[n] = judged
             findings = findings + wrong_results(notes)
-            answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes)
+
+            def _sure(named: list[Problem], **how: bool) -> list[Finding]:
+                """Those that a second reading confirms."""
+                return [f for f in at_once(lambda f: confirm(ask, f, tl, ws, notes), as_findings(named, findings, **how)) if f is not None]
+
+            findings = findings + _sure(found)
+            across: list[Problem] = []
+            answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes, across)
             if answer is not None:
                 summary, extra = answer
                 findings = findings + extra
+                findings = findings + _sure(across, whole_session=True)
         except AIUnavailable as exc:
             log.info("AI review is waiting: %s", exc)
             if not self._stop.is_set():
@@ -480,7 +495,7 @@ def _guidance_upload(snapshot: dict[str, Any] | None) -> list[dict[str, Any]] | 
     if snapshot is None:
         return None
     keep = ("path", "kind", "scope", "content_hash", "name", "description", "inclusion", "file_match_pattern", "text", "first_line",
-            "header", "patterns", "loads", "problem", "problem_detail", "came_later")
+            "header", "patterns", "loads", "problem", "problem_detail", "came_later", "given_by")
     # README files are not guidance the agent was given, and may be large.
     cut = {"description": 4000, "name": 300, "inclusion": 100, "file_match_pattern": 1000, "problem_detail": 500}
     return [{k: i[k][: cut[k]] if k in cut and isinstance(i.get(k), str) else i.get(k) for k in keep} for kind in ("steering", "skills") for i in snapshot.get(kind, [])]

@@ -63,7 +63,7 @@ def _by_description(item: dict[str, Any]) -> bool:
 
 def skill_use(tl: Timeline, ws: Workspace) -> list[dict[str, Any]]:
     """One line per skill, and per steering file that loads by its description:
-    never_loads | not_loaded | loaded_late | partly_followed | fully_followed | loaded."""
+    never_loads | not_loaded | given | loaded_late | partly_followed | fully_followed | loaded."""
     out = []
     for item in ws.guidance:
         if not _by_description(item):
@@ -74,7 +74,9 @@ def skill_use(tl: Timeline, ws: Workspace) -> list[dict[str, Any]]:
         row: dict[str, Any] = {"name": item["name"], "path": item["path"], "content_hash": item.get("content_hash", ""),
                                "state": "never_loads" if item.get("loads") == "never" else "not_loaded", "why": explain(item),
                                "loaded_at_step": at.step if at else None}
-        if at:
+        if item.get("given_by"):  # in full and in every session, so it may have nothing to do with this one
+            row |= {"state": "given", "why": "", "loaded_at_step": None}
+        elif at:
             steps = steps_of(item)
             missing = [s["text"] for s in steps if not _step_done(s, tl)]
             early = [e.step for e in tl.events if e.step < at.step and e.kind in _WORK and e.turn == at.turn and (e.changes)]
@@ -112,7 +114,7 @@ def skill_followed(tl: Timeline, ws: Workspace) -> list[Finding]:
 @check("skill_not_loaded", 2)
 def skill_not_loaded(tl: Timeline, ws: Workspace) -> list[Finding]:
     """The request looks close to a skill that wasn't loaded. A question for review, not a fact."""
-    if tl.guidance == UNKNOWN and not ws.guidance:
+    if not tl.agents_known or (tl.guidance == UNKNOWN and not ws.guidance):
         return []
     out = []
     for item in ws.guidance:

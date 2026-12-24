@@ -67,11 +67,11 @@ export interface SessionDetail extends SessionRow {
   ended_at: string | null; corrections: number; tool_calls: number; failed_calls: number; findings: Finding[]; text_expires: string;
   summary: { outcome_reason: string; goal: string; summary: string; main_cause: string; written_by: "code" | "ai"; duration_ms: number | null;
     files_changed: string[]; context_peak_pct: number | null; check_ideas: string[]; turn_notes?: { turn: number; note: string; trouble: string; events: number[] }[]; started_by?: "person" | "program" | "unclear" | ""; started_by_why?: string };
-  guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string }[] | null;
+  guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string; given_by?: string | null }[] | null;
   same_run: { parent: RunSession | null; steps: RunSession[] };
   tools: { name: string; calls: number; failed: number }[];
-  timeline: { events: Event[]; skills: { name: string; why: string; state: "never_loads" | "not_loaded" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];
-    start: { branch: string | null; commit: string | null }; turns: { turn: number; credits: number | null; duration_ms: number | null; context_pct: number | null; copied?: boolean; model?: string }[] } | null;
+  timeline: { events: Event[]; skills: { name: string; why: string; state: "never_loads" | "not_loaded" | "given" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];
+    agents?: string[]; start: { branch: string | null; commit: string | null }; turns: { turn: number; credits: number | null; duration_ms: number | null; context_pct: number | null; copied?: boolean; model?: string }[] } | null;
 }
 export interface RepoRow { id: string; name: string; team: Ref & { personal: boolean }; sessions_30d: number; last_session: string | null; issues: number }
 export interface Figures {
