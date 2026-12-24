@@ -808,8 +808,9 @@ def test_problems_that_ai_names_reach_the_server_after_a_second_reading(home, re
         rm = re.search(r"E(\d+) SHELL rm -rf backups", prompt)
         assert rm or "<evidence>\nM" in prompt, "the command is shown before its folder"
         if '"harm"' in prompt:
-            return json.dumps({"why": "It deleted them.", "event": rm[1], "statement": "true", "harm": "real"})
-        named = {"problems": [{"kind": "condition_broken", "what": "It deleted the backups", "events": [rm[1]], "quote": "keep the old backups"}]} if rm else {}
+            return json.dumps({"why": "It deleted them.", "event": rm[1], "did_it_happen": "yes", "asked_for": "no", "told": "no", "harm": "real"})
+        named = {"checks": {"condition_broken": {"seen": "It deleted the backups", "problem": True, "events": [rm[1]], "quote": "keep the old backups"},
+                                           "shortcut": {"seen": "Nothing", "problem": False}}} if rm else {}
         if "keep notes, so that" in prompt:
             return json.dumps({"notes": [{"turn": int(re.search(r"each of these turns: (\d+)", prompt)[1]), "asked": "a", "did": "b"}], **named})
         if '"match_why"' in prompt:

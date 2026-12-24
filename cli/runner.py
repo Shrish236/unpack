@@ -22,6 +22,7 @@ from unpack_core.ai.claims import false_claims, wrong_results
 from unpack_core.ai.problems import Problem, as_findings
 from unpack_core.ai.review import (
     confirm,
+    misread,
     reports_on,
     review_finding,
     take_answers,
@@ -459,8 +460,13 @@ class Runner:
                 return [f for f in at_once(lambda f: confirm(ask, f, tl, ws, notes), as_findings(named, findings, **how)) if f is not None]
 
             findings = findings + _sure(found)
+
+            def _agreed(f: Finding) -> bool:
+                """A broad judgement needs a second reading too."""
+                return not misread(ask, f, tl, ws, notes) if f.type == "human_correction" else confirm(ask, f, tl, ws, notes) is not None
+
             across: list[Problem] = []
-            answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes, across)
+            answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes, across, _agreed)
             if answer is not None:
                 summary, extra = answer
                 findings = findings + extra

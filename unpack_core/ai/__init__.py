@@ -16,7 +16,7 @@ from typing import Any
 from ..timeline import Timeline
 
 Ask = Callable[[str], str]
-PROMPT_VERSION = 8
+PROMPT_VERSION = 9
 
 
 class AIUnavailable(Exception):
@@ -28,18 +28,19 @@ class BadAnswer(ValueError):
 
 
 def parse_json(text: str) -> dict[str, Any]:
-    """The last JSON object in a reply, with or without a code fence around it."""
+    """The last JSON object in a reply, with or without a code fence or a remark around it. Small models often write [E1, E5] without quotation marks."""
+    text = re.sub(r'("(?:[^"\\]|\\.)*")|\bE(\d+)\b', lambda m: m[1] or m[2], text)
     decoder = json.JSONDecoder()
     best: dict[str, Any] | None = None
-    i = 0
+    size = i = 0
     while (i := text.find("{", i)) != -1:
         try:
             obj, end = decoder.raw_decode(text, i)
         except ValueError:
             i += 1
             continue
-        if isinstance(obj, dict):
-            best = obj
+        if isinstance(obj, dict) and (end - i) * 2 >= size:  # a remark after the answer may hold a small object of its own
+            best, size = obj, end - i
         i = end
     if best is None:
         raise BadAnswer("reply with one JSON object")

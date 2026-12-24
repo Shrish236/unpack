@@ -94,6 +94,8 @@ def check_claim(c: dict[str, Any], tl: Timeline) -> tuple[str, str, list[int]]:
         if hit is not None:
             return "true", "", [hit]
         return ("unknown", "", []) if unclear else ("false", f"no change to {name} is recorded", [])
+    if not re.search(r"(?i)\b(?:re-?)?(?:ran|run|runs|running|executed|called|used)\b", c["quote"]):
+        return "unknown", "", []  # "It starts the app" describes the code
     want = read_shell(c["target"], cwd=tl.root, root=tl.root).clean
     if not want:
         return "unknown", "", []

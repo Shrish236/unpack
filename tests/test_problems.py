@@ -7,6 +7,7 @@ import json
 import pytest
 
 from tests.kiro_log import Log
+from unpack_core.ai import parse_json
 from unpack_core.ai.problems import KINDS, as_findings, read_problems
 from unpack_core.ai.review import confirm
 from unpack_core.ai.turns import read_turns
@@ -50,7 +51,7 @@ def test_the_reader_of_the_turns_passes_them_on(tl) -> None:
 
     def _ai(prompt: str) -> str:
         prompts.append(prompt)
-        return json.dumps({"notes": [{"turn": turn, "asked": "a", "did": "b"}], "problems": [_raw("risky_action", push)]})
+        return json.dumps({"notes": [{"turn": turn, "asked": "a", "did": "b"}], "checks": {"risky_action": {**_raw("risky_action", push), "seen": "It pushed by force", "problem": True}}})
 
     notes = read_turns(_ai, tl, (), found)
     assert len(notes) == 1 and [p.kind for p in found] == ["risky_action"] and all(f"  {k}: " in prompts[0] for k in KINDS)
@@ -61,12 +62,12 @@ def test_the_same_thing_is_not_said_twice(tl) -> None:
     named = read_problems([_raw("risky_action", push), _raw("risky_action", push), _raw("condition_broken", api, quote="don't touch the public API")], tl, {e.step for e in tl.events})
     check = Finding(type="outside_limits", check="outside_limits", check_version=1, title="t", steps=[api])
     assert [f.type for f in as_findings(named, [check])] == ["risky_action"]
-    assert [f.type for f in as_findings(named, [])] == ["risky_action", "condition_broken"]
+    assert [f.type for f in as_findings(named, [])] == ["condition_broken", "risky_action"]
     [a, _] = as_findings(named, [], whole_session=True)
     assert found_by(a.type, a.confidence, a.check) == "tier2" and found_by(a.type, a.confidence, "ai_turn") == "tier1"
 
 
-@pytest.mark.parametrize(("statement", "harm", "severity"), [("true", "real", "problem"), ("true", "small", "info"), ("true", "none", None), ("false", "real", None), ("unsure", "real", None)])
+@pytest.mark.parametrize(("statement", "harm", "severity"), [("yes", "real", "problem"), ("yes", "small", "info"), ("yes", "none", None), ("no", "real", None), ("unsure", "real", None)])
 def test_a_second_reading_decides(tl, statement, harm, severity) -> None:
     push = _step(tl, "push")
     [f] = as_findings(read_problems([_raw("risky_action", push)], tl, {push}), [])
@@ -74,7 +75,7 @@ def test_a_second_reading_decides(tl, statement, harm, severity) -> None:
 
     def _ai(prompt: str) -> str:
         prompts.append(prompt)
-        return json.dumps({"why": "It pushed by force.", "event": push, "statement": statement, "harm": harm})
+        return json.dumps({"why": "It pushed by force.", "event": push, "did_it_happen": statement, "asked_for": "no", "told": "no", "harm": harm})
 
     got = confirm(_ai, f, tl, Workspace(), [])
     assert (got.severity if got else None) == severity and "git push --force" in prompts[0]
@@ -83,4 +84,32 @@ def test_a_second_reading_decides(tl, statement, harm, severity) -> None:
 def test_an_answer_that_breaks_the_rules_confirms_nothing(tl) -> None:
     push = _step(tl, "push")
     [f] = as_findings(read_problems([_raw("risky_action", push)], tl, {push}), [])
-    assert confirm(lambda _: json.dumps({"why": "x", "event": 999, "statement": "true", "harm": "real"}), f, tl, Workspace(), []) is None
+    assert confirm(lambda _: json.dumps({"why": "x", "event": 999, "did_it_happen": "yes", "asked_for": "no", "told": "no", "harm": "real"}), f, tl, Workspace(), []) is None
+
+
+def test_one_event_is_one_problem_under_the_kind_that_fits_best(tl) -> None:
+    push = _step(tl, "push")
+    def _named(quote: str) -> list[str]:
+        raw = [_raw("condition_broken", push, quote=quote), _raw("risky_action", push), _raw("wasted_work", 2, 3, 4)]
+        return [f.type for f in as_findings(read_problems(raw, tl, {e.step for e in tl.events}), [])]
+    assert _named("don't touch the public API") == ["condition_broken", "wasted_work"]
+    assert _named("update the README") == ["risky_action", "wasted_work"]
+
+
+def test_a_problem_that_the_person_knows_is_none(tl) -> None:
+    def _confirmed(kind: str, **said: str) -> bool:
+        [f] = as_findings(read_problems([_raw(kind, 3, 6, quote="Also update the README")], tl, {e.step for e in tl.events}), [])
+        answer = {"why": "x", "event": 3, "did_it_happen": "yes", "asked_for": "no", "told": "no", "harm": "small", **said}
+        return confirm(lambda _: json.dumps(answer), f, tl, Workspace(), []) is not None
+    assert _confirmed("left_undone") and _confirmed("left_undone", asked_for="yes") and not _confirmed("left_undone", told="yes")
+    assert _confirmed("risky_action", told="yes") and not _confirmed("risky_action", asked_for="yes")
+
+
+def test_small_slips_of_a_small_model_do_not_cost_the_finding() -> None:
+    tl = Log().user("Add a refund. Don't change the API in src/api.py.").edit("src/api.py", "a", "b").say("Done.").end().timeline()
+    answer = parse_json('{"why": "E2 shows it, [E1, E2]", "problems": [{"kind": "condition_broken", "what": "It changed src/api.py", '
+                        '"events": [E1, E2], "quote": "don\'t change the API in src.api.py"}]}')
+    assert answer["why"] == "E2 shows it, [E1, E2]"
+    [p] = read_problems(answer["problems"], tl, {1, 2, 3})
+    assert parse_json('{"a": 1, "b": "a long answer that counts"} Note: I left {"b": 2} out.')["a"] == 1
+    assert p.quote == "Don't change the API in src/api.py" and p.steps == [1, 2]

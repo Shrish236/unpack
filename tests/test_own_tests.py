@@ -23,6 +23,7 @@ URL = "https://api.example.dev/v1/orders"
     ("node check.js", "✅ login status 200\n❌ orders status 500\n✅ health status 200", True, "failed"),
     ("newman run orders.json", "30 passed", True, "passed"),
     ("npm run e2e", "12 passed", True, "passed"),
+    ("./deploy-docs.sh", "Uploading 40 files\nWARN: 6 files failed: 403 Forbidden\nDone", False, "unknown"),
     ("cat results.txt", "30/30 passed", False, "unknown"),
     ("grep passed log.txt", "30 passed", False, "unknown"),
     ("python create_test_data.py", "made 30 rows", False, "unknown"),

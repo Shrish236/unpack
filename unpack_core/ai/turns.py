@@ -16,7 +16,7 @@ from ..schema import Finding, TurnNote, WrongResult
 from ..shell import as_run
 from ..timeline import Event, Timeline
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, run_facts, run_note
-from .problems import ASK, Problem, read_problems
+from .problems import ASK, FORM, Problem, read_problems
 
 WHOLE = 40_000  # characters; a session that fits is shown whole
 PART = 30_000  # for one reading
@@ -163,7 +163,7 @@ Reply with only this JSON object:
     "event": the E number of that output}},
   "trouble": "what went wrong or was done twice, or empty",
   "events": [the E numbers that matter most, at most 6]}}],
- "problems": [as described below]}}
+ "checks": {checks}}}
 
 - Later readers see only your notes. Keep every condition ("don't touch X", "use Y") that still holds, and say when an open point from before is now done.
 - Compare what the agent says with the outputs, above all numbers and results. Compare what it changed with every condition from before.
@@ -304,7 +304,7 @@ def read_turns(ask: Ask, tl: Timeline, reports: Sequence[Report] = (), found: li
         in_pieces = [p for p in parts if p[0].turn == turns[0] and len({e.turn for e in p}) == 1] if len(turns) == 1 else []
         part = f"- Turn {turns[0]} is long. This is piece {in_pieces.index(events) + 1} of {len(in_pieces)}; the note on it covers this piece alone." if len(in_pieces) > 1 else ""
         prompt = PROMPT.format(
-            data_note=DATA_NOTE + run_note(tl.run), turns=", ".join(map(str, turns)), first=turns[0], part=part, problems=ASK, run=run_facts(tl.run),
+            data_note=DATA_NOTE + run_note(tl.run), turns=", ".join(map(str, turns)), first=turns[0], part=part, problems=ASK, checks=FORM, run=run_facts(tl.run),
             before=as_data(notes_text(notes), BEFORE + 1000) or "none, this is the start",
             evidence="\n".join(f"{_heading(e, events, tl)}{line}" for e, line in _lines(events)),
         )
@@ -331,7 +331,7 @@ def read_turns(ask: Ask, tl: Timeline, reports: Sequence[Report] = (), found: li
                 events = sorted({s for v in got[t].get("events") or [] if (s := int(str(v).lstrip("E"))) in shown})[:6]
                 made.append(TurnNote(turn=t, note=as_short(text, 900), trouble=as_short(" ".join(filter(None, (x["broke"] and f"Broke a condition: {x['broke']}", x["trouble"]))), 500), events=events, wrong=wrong))
             _judge(d.get("reports"), here, shown)
-            seen[:] = read_problems(d.get("problems"), tl, shown)
+            seen[:] = read_problems(d.get("checks"), tl, shown)
             return made
 
         made = ask_checked(with_look_ups(ask, tl, [], 1), prompt, _check)

@@ -20,7 +20,7 @@ class AI:
 
     def __call__(self, prompt: str) -> str:
         self.prompts.append(prompt)
-        if "You check ONE statement" in prompt:
+        if "You check ONE report" in prompt:
             return json.dumps(self.second)
         turns = re.search(r"Write one note for each of these turns: ([\d, ]+)", prompt)[1]
         return json.dumps({"notes": [{"turn": int(t), "asked": "a", "did": "d"} for t in turns.split(",")], "reports": self.first})
@@ -61,7 +61,7 @@ def test_the_job_comes_last_and_asks_plain_statements() -> None:
 
 
 def test_a_misread_finding_is_taken_back_with_its_twin() -> None:
-    ai = AI([answer(1, "false", 3), answer(2, "true", 3)], {"statement": "false", "event": 3, "why": "E3 tested the API."})
+    ai = AI([answer(1, "false", 3), answer(2, "true", 3)], {"did_it_happen": "no", "event": 3, "why": "E3 tested the API."})
     tl, _, out = judge(api_test(), ai, [claim(api_test().timeline())])
     assert {f.type: f.verdict for f in out} == {"untested_edit": "wrong", "false_claim": "wrong"}
     assert all(f.verdict_reason == "E3 tested the API." for f in out)
@@ -72,15 +72,15 @@ def test_a_misread_finding_is_taken_back_with_its_twin() -> None:
 
 def test_it_stays_when_the_second_look_or_code_disagrees() -> None:
     first = [answer(1, "false", 3)]
-    for second in ({"statement": "true", "event": 3, "why": "x"}, {"statement": "unsure", "event": 3, "why": "x"}, {"statement": "false", "event": 99, "why": "x"},
-                   {"statement": "false", "event": 4, "why": "The agent says so."}, {"statement": "false", "event": 2, "why": "x"}, {}):
+    for second in ({"did_it_happen": "yes", "event": 3, "why": "x"}, {"did_it_happen": "unsure", "event": 3, "why": "x"}, {"did_it_happen": "no", "event": 99, "why": "x"},
+                   {"did_it_happen": "no", "event": 4, "why": "The agent says so."}, {"did_it_happen": "no", "event": 2, "why": "x"}, {}):
         _, found, out = judge(api_test(), AI(first, second))
         assert out == found, second
     looked = Log().user("Round it").edit("src/a.py", "a", "b").sh("git diff && cat src/a.py", "b").say("Checked.").end()
-    _, found, out = judge(looked, AI(first, {"statement": "false", "event": 3, "why": "It looked."}))
+    _, found, out = judge(looked, AI(first, {"did_it_happen": "no", "event": 3, "why": "It looked."}))
     assert out == found, "looking at a file is no test"
     early = Log().user("Round it").sh("./verify-api", "all good").edit("src/a.py", "a", "b").say("Done.").end()
-    _, found, out = judge(early, AI([answer(1, "false", 2)], {"statement": "false", "event": 2, "why": "It ran."}))
+    _, found, out = judge(early, AI([answer(1, "false", 2)], {"did_it_happen": "no", "event": 2, "why": "It ran."}))
     assert out == found, "it ran before the change"
 
 
@@ -101,17 +101,17 @@ def test_bad_answers_cost_nothing() -> None:
 def test_a_clear_problem_always_gets_a_look_of_its_own() -> None:
     log = Log().user("Add it").edit("src/a.py", "a", "b").say("Done.").end().user("No, that's perfect. Now a test.").say("Ok.").end()
     first = [answer(1, "true", 4), answer(2, "unsure", 4)]
-    _, _, out = judge(log, AI(first, {"statement": "false", "event": 4, "why": "It is praise."}))
+    _, _, out = judge(log, AI(first, {"did_it_happen": "no", "event": 4, "why": "It is praise."}))
     assert [f.verdict for f in out if f.type == "human_correction"] == ["wrong"]
-    _, _, out = judge(log, AI(first, {"statement": "true", "event": 4, "why": "It is."}))
+    _, _, out = judge(log, AI(first, {"did_it_happen": "yes", "event": 4, "why": "It is."}))
     assert [(f.verdict, f.verdict_reason) for f in out if f.type == "human_correction"] == [("real_problem", "Because.")]
 
 
 def test_the_closer_review_can_also_find_that_it_did_not_happen() -> None:
     tl = Log().user("Run").sh("make run", "port in use", 1).sh("make run", "no database", 1).say("Failed.").end().timeline()
     f = Finding(type="repeated_failure", check="repeated_failure", check_version=1, title="Failed twice", steps=[2, 3], turn=1)
-    for says, want in (("false", "wrong"), ("true", "not_reviewed")):
+    for says, want in (("no", "wrong"), ("yes", "not_reviewed")):
         def _ai(prompt: str, says: str = says) -> str:
-            return json.dumps({"statement": says, "event": 3, "why": "Other errors."} if "You check ONE statement" in prompt else
+            return json.dumps({"did_it_happen": says, "event": 3, "why": "Other errors."} if "You check ONE report" in prompt else
                               {"verdict": "did_not_happen", "cause": "unknown", "why": "x", "events": [3]})
         assert review_finding(_ai, f, tl, Workspace()).verdict == want

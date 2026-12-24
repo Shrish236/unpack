@@ -287,7 +287,8 @@ def read_shell(
     else:
         plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
         marks = len(_MARKS.findall(plain)) >= 3 and _ABOUT_TESTS.search(plain)
-        if own or (runs_code and (_TALLY.search(plain) or marks)):
+        tally = _TALLY.search(plain) and re.search(r"(?i)pass|succe", plain)  # "6 files failed: 403" of an upload is no test
+        if own or (runs_code and (tally or marks)):
             facts.ran_tests = facts.own_tests = True
             facts.test_result = _own_result(plain)
     for name_ in ("reads", "writes", "deletes"):

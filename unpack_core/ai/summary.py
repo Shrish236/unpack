@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from ..checks.rework import CORRECTION
 from ..schema import Finding, SessionSummary, TurnNote
 from ..timeline import Timeline
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, how_it_ran, run_facts, run_note
-from .problems import ASK, Problem, read_problems
+from .problems import ASK, DID, FORM, PLAIN, Problem, read_problems
 from .turns import LOOK, notes_text, overview, whole, with_look_ups
 
 UNTESTED = "Code changed and the agent finished, but no test confirms it."
@@ -98,7 +99,7 @@ Reply with only this JSON object:
  "corrections": [E numbers of PERSON messages that tell the agent its work was wrong or not wanted],
  "started_by": "person" | "program" | "unclear",
  "started_by_why": "the sign that shows it, one sentence",
- "problems": [as described below],
+ "checks": {checks},
  "missed": ["a kind of problem visible here that is in no other list"],
  "look": []}}
 
@@ -149,13 +150,14 @@ def evidence(tl: Timeline, notes: list[TurnNote], findings: list[Finding]) -> st
 
 
 def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSummary,
-               notes: list[TurnNote] | None = None, found: list[Problem] | None = None) -> tuple[SessionSummary, list[Finding]] | None:
-    """The summary with AI sentences, plus drift and correction findings. None when no valid answer came."""
+               notes: list[TurnNote] | None = None, found: list[Problem] | None = None,
+               check: Callable[[Finding], bool] = lambda _: True) -> tuple[SessionSummary, list[Finding]] | None:
+    """The summary with AI sentences, plus those drift and correction findings that `check` agrees with. None when no valid answer came."""
     timeline = evidence(tl, notes or [], findings)
     problems = "; ".join(f.title for f in findings if f.severity != "question")[:1500] or "none"
     prompt = PROMPT.format(
         data_note=DATA_NOTE + run_note(tl.run), outcome=base.outcome, reason=base.outcome_reason,
-        files=", ".join(base.files_changed[:30]) or "none", problems=as_data(problems, 1500), timeline=timeline, how=how_it_ran(tl), ask=ASK,
+        files=", ".join(base.files_changed[:30]) or "none", problems=as_data(problems, 1500), timeline=timeline, how=how_it_ran(tl), ask=ASK, checks=FORM,
         look=LOOK.format(notes=", and there is a note of another reader on each turn" if notes else ""),
     )
     if tl.run:
@@ -187,7 +189,7 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
         if not set(events) <= shown or (d["match"] in ("partly", "different", "extra") and not events):
             raise BadAnswer("match_events must be numbers of E-lines that are shown")
         missed = [str(m)[:300] for m in d.get("missed") or [] if str(m).strip()][:2]
-        spotted[:] = read_problems(d.get("problems"), tl, shown)
+        spotted[:] = read_problems(d.get("checks"), tl, shown)
         return {**texts, "started_by": by, "match": d["match"], "events": events, "missed": missed,
                 "corrections": [s for s in _ids(d.get("corrections")) if s in users and s != opening]}
 
@@ -203,26 +205,30 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
     if not base.started_by:  # what code knows is not up for judgement
         out.started_by, out.started_by_why = ans["started_by"], ans["started_by_why"]
     extra: list[Finding] = []
-    # Tier 1 may have told it already, and more closely.
-    told = {"partly": "left_undone", "extra": "condition_broken"}.get(ans["match"])
-    if ans["match"] in ("partly", "different", "extra") and not any(f.type == told and f.severity == "problem" for f in findings):
+    said = any(p.kind in PLAIN for p in spotted) or any(f.type in (*PLAIN, "outside_limits") and f.severity == "problem" for f in findings)
+    did = any(e.kind in DID for e in tl.events if e.step in ans["events"])  # an offer or an answer changes nothing
+    if (ans["match"] in ("partly", "different") or (ans["match"] == "extra" and did)) and not said:  # the closer finding says it better
         title = {"partly": "Part of the request was left undone", "different": "The work strayed from the request",
                  "extra": "More was changed than the person asked for"}[ans["match"]]
-        extra.append(Finding(
+        drift = Finding(
             type="drift", check="drift", check_version=1, title=title, detail=ans["match_why"][:2000], target=ans["match"],
             steps=ans["events"][:200], turn=next(e.turn for e in tl.events if e.step == ans["events"][-1]),
             confidence="ai_review", verdict="real_problem", verdict_reason=ans["match_why"][:1000],
             data={"kind": ans["match"], "likely_reason": ans["likely_reason"][:500]},
-        ))
-        if ans["match"] == "different" and out.outcome == "likely_done":
+        )
+        if check(drift):
+            extra.append(drift)
+        if extra and ans["match"] == "different" and out.outcome == "likely_done":
             out = out.model_copy(update={"outcome": "not_done", "outcome_reason": "AI review: the work strayed from the request."})
     already = {s for f in findings if f.type == "human_correction" for s in f.steps}
     for step in ans["corrections"]:
         if step not in already and not CORRECTION.search(users[step].text):
-            extra.append(Finding(
+            polite = Finding(
                 type="human_correction", check="polite_correction", check_version=1, title="The person corrected the agent",
                 detail=users[step].text[:600], target="polite", steps=[step], turn=users[step].turn, confidence="ai_review",
                 verdict="real_problem", data={"how": "polite"},
-            ))
+            )
+            if check(polite):
+                extra.append(polite)
     out.human_corrections += sum(f.type == "human_correction" for f in extra)
     return out, extra
