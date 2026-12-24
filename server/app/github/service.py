@@ -125,23 +125,3 @@ class GitHubService:
             raise GitHubError(response.status_code, f"{method} {path}", body)
         data = response.json() if response.content else None
         return data, response
-
-    async def paginate(self, path: str, token: str, params: dict[str, Any] | None = None) -> list[Any]:
-        items: list[Any] = []
-        url: str | None = path
-        query = dict(params or {})
-        query.setdefault("per_page", 100)
-        while url:
-            response = await self._send("GET", url, token=token, params=query)
-            if response.status_code >= 400:
-                raise GitHubError(response.status_code, f"GET {url}", response.text)
-            data = response.json()
-            items.extend(data if isinstance(data, list) else data.get("repositories", []))
-            url = None
-            query = {}
-            link = response.headers.get("link", "")
-            for part in link.split(","):
-                if 'rel="next"' in part:
-                    url = part[part.index("<") + 1 : part.index(">")]
-                    url = url.replace(self.api_url, "")
-        return items

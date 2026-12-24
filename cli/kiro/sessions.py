@@ -16,7 +16,7 @@ from cli.kiro.origins import in_crew_home
 from cli.kiro.worktrees import Worktrees, looks_like_worktree, main_repo, remote_in
 from cli.paths import state_dir
 
-_UNPACK_YML_CAPTURE_RE = re.compile(r"^\s*capture\s*:\s*(off|metadata|full)\s*$", re.IGNORECASE)
+_UNPACK_YML_CAPTURE_RE = re.compile(r"^\s*[\"']?capture[\"']?\s*:\s*(.*?)\s*(?:\s#.*)?$", re.IGNORECASE)
 
 
 def get_kiro_home(override: Path | None = None) -> Path:
@@ -98,7 +98,7 @@ def resolve_repo_for_workspace(
 
 
 def read_unpack_yml_mode(repo_root: Path) -> str | None:
-    """Read optional `.unpack.yml` capture mode (`off` | `metadata` | `full`)."""
+    """Read optional `.unpack.yml` capture mode (`off` | `metadata` | `full`). Any other word counts as `off`: whoever wrote it wanted a limit."""
     cfg = repo_root / ".unpack.yml"
     if not cfg.is_file():
         return None
@@ -106,9 +106,10 @@ def read_unpack_yml_mode(repo_root: Path) -> str | None:
         for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
             m = _UNPACK_YML_CAPTURE_RE.match(line)
             if m:
-                return m.group(1).lower()
+                mode = m.group(1).strip("\"' ").lower()
+                return mode if mode in ("metadata", "full") else "off"
     except OSError:
-        return None
+        return "off"
     return None
 
 

@@ -1,0 +1,69 @@
+{
+ "agent": "kiro",
+ "ai": "done",
+ "capture_mode": "full",
+ "check_errors": {},
+ "commands": null,
+ "findings": [],
+ "finished": true,
+ "format": 1,
+ "guidance": [],
+ "imported": true,
+ "redactions": {},
+ "repo": {
+  "default_branch": "main",
+  "name": "shop",
+  "owner": "acme",
+  "remote_url": "https://github.com/acme/shop.git"
+ },
+ "session": {
+  "agents": [
+   "vibe"
+  ],
+  "agents_known": true,
+  "events": [
+   "E1 PERSON: Run the import, then tell me how it went",
+   "E2 SHELL git status -> ok",
+   "E3 READ src/app.py -> ok",
+   "E4 SHELL python import.py -> ok",
+   "E5 AGENT: 90 rows were imported. 4 were rejected because they have no name. Should I fix those?"
+  ],
+  "loaded": [
+   "src/app.py"
+  ],
+  "models": [
+   null
+  ]
+ },
+ "summary": {
+  "check_ideas": [],
+  "context_peak_pct": null,
+  "credits": 0.031,
+  "duration_ms": 1500,
+  "failed_tool_calls": 0,
+  "files_changed": [],
+  "goal": "Run the import script and report how it went.",
+  "human_corrections": 0,
+  "main_cause": "",
+  "outcome": "likely_done",
+  "outcome_reason": "The agent finished with an answer.",
+  "started_by": "person",
+  "started_by_why": "One message with a simple, casual request to run and report.",
+  "summary": "The agent ran python import.py and got 90 rows imported with 4 rejected due to missing names. It reported the results accurately and asked if the rejected rows should be fixed.",
+  "tool_calls": 3,
+  "turn_notes": [
+   {
+    "events": [
+     4,
+     5
+    ],
+    "note": "Asked: Run the import, then tell how it went Did: Ran python import.py. Output: 90 rows imported, 4 rejected for missing name. Agent reported this accurately.",
+    "trouble": "",
+    "turn": 1,
+    "wrong": []
+   }
+  ],
+  "turns": 1,
+  "written_by": "ai"
+ }
+}

@@ -230,10 +230,14 @@ class GitHub:
         self.calls: list[str] = []
         self.installed, self.permission, self.user_id = True, "write", 101
         self.refuse_branch = False
+        self.errors: dict[str, int] = {}  # a part of the address -> the error it answers with
 
     def handle(self, req: httpx.Request) -> httpx.Response:
         path, body = req.url.path, json.loads(req.content or b"{}")
         self.calls.append(f"{req.method} {path}")
+        for part, code in self.errors.items():
+            if part in f"{req.method} {path}":
+                return httpx.Response(code, json={})
         base = "/repos/acme/shop"
         if path == f"{base}/installation":
             return httpx.Response(200 if self.installed else 404, json={"id": 77})
@@ -263,6 +267,9 @@ class GitHub:
         if path == f"{base}/pulls" and req.method == "POST":
             self.pulls.append(body)
             return httpx.Response(201, json={"number": len(self.pulls), "html_url": f"https://github.com/acme/shop/pull/{len(self.pulls)}"})
+        if path == f"{base}/pulls":
+            head = req.url.params["head"].removeprefix("acme:")
+            return httpx.Response(200, json=[{"number": n, "html_url": f"https://github.com/acme/shop/pull/{n}"} for n, p in enumerate(self.pulls, 1) if p["head"] == head])
         return httpx.Response(500, json={"unexpected": path})
 
 
@@ -304,7 +311,9 @@ async def test_pull_request_is_opened_once_and_holds_no_session_text(ana, ben, a
 
 @pytest.mark.parametrize(("change", "code"), [
     ({"installed": False}, "app_not_installed"), ({"permission": "read"}, "no_write_access"), ({"user_id": 5}, "no_write_access"),
-    ({"files": {"main": RAW + "- One more.\n"}}, "file_changed"), ({"refuse_branch": True}, "refused"),
+    ({"files": {"main": RAW + "- One more.\n"}}, "file_changed"), ({"files": {}}, "file_changed"), ({"refuse_branch": True}, "refused"),
+    ({"errors": {"/collaborators/": 404}}, "no_write_access"), ({"errors": {"/installation": 401}}, "app_not_set_up"), ({"errors": {"PUT ": 403}}, "no_permission"),
+    ({"errors": {"PUT ": 409}}, "github_unavailable"), ({"errors": {"POST /repos/acme/shop/pulls": 422}}, "refused"),
 ])
 async def test_clear_reasons_when_a_pull_request_is_not_possible(ana, ben, ai, github, change, code) -> None:
     iid, fid = await _with_fix(ana, ben, ai)
@@ -673,3 +682,96 @@ async def test_overview_names_only_patterns_with_enough_sessions(ana, ben, ai) -
     sid = got["patterns"][0]["yours"][0]["id"]
     await ana.web.delete(f"/api/sessions/{sid}")
     assert (await _repo(ana))["overview"]["patterns"] == [], "it rested on a session that is gone"
+
+
+@pytest.mark.parametrize("wrong", [{"overview": ""}, {"overview": "S1 went badly."}, {"nothing": 1}])
+async def test_an_overview_that_breaks_the_form_is_asked_for_twice_and_never_shown(ana, ai, wrong, monkeypatch) -> None:
+    from server.app.analysis import overview
+
+    assert await overview.write_overview(1) == "too_few"
+    await _many(ana, 4, lambda i, body: None, ai="done")
+    with monkeypatch.context() as m:
+        m.setattr(settings, "ISSUE_MIN_SESSIONS", 5)
+        assert await overview.write_overview(1) == "too_few" and ai.prompts == []
+    ai.reply = wrong
+    assert await overview.write_overview(1) == "rejected" and len(ai.prompts) == 2 and "rejected" in ai.prompts[1]
+    assert not (await _repo(ana)).get("overview")
+
+
+async def test_an_overview_of_long_sessions_stays_within_its_budget(ana, ai, monkeypatch) -> None:
+    from server.app.analysis import overview
+
+    def fill(i: int, body: dict) -> None:
+        body["summary"] |= {"goal": f"Goal {i} " + "long " * 100, "main_cause": "cause " * 90, "written_by": "ai"}
+    await _many(ana, 5, fill, ai="done")
+    monkeypatch.setattr(overview, "BUDGET", 2500)
+    ai.reply = {"overview": "Mostly invoices.", "patterns": []}
+    assert await overview.write_overview(1) == "created"
+    assert all(f"Goal {i} " in ai.prompts[0] for i in range(5)) and len(ai.prompts[0]) < 2500 + len(overview.PROMPT) + 6500
+
+
+async def test_a_try_that_stopped_half_way_is_finished_with_the_same_branch(ana, ben, ai, github, monkeypatch) -> None:
+    iid, fid = await _with_fix(ana, ben, ai)
+
+    async def _press() -> httpx.Response:
+        return await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid})
+    github.errors = {"PUT ": 409}  # the branch is there, the change is not
+    assert (await _press()).status_code == 503
+    github.errors = {"POST /repos/acme/shop/pulls": 409}  # the change is there, the pull request is not
+    assert (await _press()).status_code == 503
+    github.errors = {}
+    assert (await _press()).status_code == 200 and len(github.pulls) == 1 and len(github.files) == 2
+
+
+async def test_a_branch_with_the_work_of_someone_else_is_left_alone(ana, ben, ai, github) -> None:
+    iid, fid = await _with_fix(ana, ben, ai)
+    github.errors = {"PUT ": 409}
+    await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid})
+    github.errors = {}
+    [branch] = [b for b in github.files if b != "main"]
+    github.files[branch] = "something of a person"
+    res = await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid})
+    assert res.json()["error"]["code"] == "refused" and github.files[branch] == "something of a person" and github.pulls == []
+
+
+async def test_a_closed_pull_request_can_be_followed_by_a_new_one(ana, ben, ai, github) -> None:
+    from server.app.github.pulls import follow_pulls_job
+
+    iid, fid = await _with_fix(ana, ben, ai)
+    await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid})
+    real = github.handle
+
+    def _closed(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/repos/acme/shop/pulls/1":
+            return httpx.Response(github.errors.get("one", 200), json={"number": 1, "state": "closed", "merged": False, "html_url": "https://github.com/acme/shop/pull/1"})
+        return real(req)
+    services._github.http = httpx.AsyncClient(base_url="https://api.github.test", transport=httpx.MockTransport(_closed))
+
+    async def _state() -> str:
+        return (await ana.web.get(f"/api/issues/{iid}")).json()["pulls"][0]["state"]
+    github.errors = {"one": 404}
+    await follow_pulls_job({})
+    assert await _state() == "open", "an error of GitHub changes nothing"
+    github.errors = {}
+    await follow_pulls_job({})
+    issue = (await ana.web.get(f"/api/issues/{iid}")).json()
+    assert issue["pulls"][0]["state"] == "closed" and issue["status"] == "open"
+
+
+async def test_ai_that_sees_nothing_to_write_is_not_asked_again_soon(ana, ben, ai) -> None:
+    await _issue(ana, ben)
+    ai.reply = {"kind": "none", "why": "It is clear already."}
+    assert await fixes.suggest_fix(1) == "none" and await fixes.suggest_fix(1) == "none" and len(ai.prompts) == 1
+    ai.reply = GOOD
+    assert await fixes.suggest_fix(1, force=True) == "created" and len(ai.prompts) == 2
+    ai.reply = {"kind": "none"}
+    assert await fixes.suggest_fix(1, fresh=True) == "unchanged", "a worse answer never replaces a good one"
+
+
+@pytest.mark.parametrize(("status", "body", "says"), [
+    (500, {}, "answered 500"), (200, {"choices": []}, "failed"), (200, {"choices": [{"message": {"content": " "}}]}, "empty answer"),
+])
+async def test_ai_service_that_fails_says_why(ana, ai, monkeypatch, status, body, says) -> None:
+    llm.set_transport(httpx.MockTransport(lambda _: httpx.Response(status, json=body)))
+    with pytest.raises(llm.NoAI, match=says):
+        await llm.ask(1, "Q")

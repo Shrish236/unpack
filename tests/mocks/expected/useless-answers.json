@@ -1,0 +1,93 @@
+{
+ "agent": "kiro",
+ "ai": "done",
+ "capture_mode": "full",
+ "check_errors": {},
+ "commands": null,
+ "findings": [
+  {
+   "cause": "",
+   "check": "untested_edit",
+   "check_version": 2,
+   "confidence": "measured",
+   "cost": {
+    "basis": "unknown",
+    "credits": null,
+    "tokens": null
+   },
+   "data": {
+    "files": [
+     "src/h.py"
+    ],
+    "tests_run_before": 0
+   },
+   "detail": "src/h.py",
+   "severity": "info",
+   "steps": [
+    2
+   ],
+   "target": "src/h.py",
+   "title": "Code changed and no tests were run",
+   "turn": 1,
+   "type": "untested_edit",
+   "verdict": "not_reviewed",
+   "verdict_reason": ""
+  }
+ ],
+ "finished": true,
+ "format": 1,
+ "guidance": [],
+ "imported": true,
+ "redactions": {},
+ "repo": {
+  "default_branch": "main",
+  "name": "shop",
+  "owner": "acme",
+  "remote_url": "https://github.com/acme/shop.git"
+ },
+ "session": {
+  "agents": [
+   "vibe"
+  ],
+  "agents_known": true,
+  "events": [
+   "E1 PERSON: Rename the helper",
+   "E2 EDIT src/h.py -> ok\n    old text: def a\n    new text: def b",
+   "E3 AGENT: Renamed."
+  ],
+  "loaded": [],
+  "models": [
+   null
+  ]
+ },
+ "summary": {
+  "check_ideas": [],
+  "context_peak_pct": null,
+  "credits": 0.011,
+  "duration_ms": 1500,
+  "failed_tool_calls": 0,
+  "files_changed": [
+   "src/h.py"
+  ],
+  "goal": "Rename the helper",
+  "human_corrections": 0,
+  "main_cause": "",
+  "outcome": "likely_done",
+  "outcome_reason": "Code changed and the agent finished, but no test confirms it.",
+  "started_by": "",
+  "started_by_why": "",
+  "summary": "1 turn, 1 file changed. Code changed and the agent finished, but no test confirms it.",
+  "tool_calls": 1,
+  "turn_notes": [
+   {
+    "events": [],
+    "note": "Not read by AI. 3 events; 0.01 credits; changed src/h.py",
+    "trouble": "",
+    "turn": 1,
+    "wrong": []
+   }
+  ],
+  "turns": 1,
+  "written_by": "code"
+ }
+}

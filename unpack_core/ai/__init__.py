@@ -59,6 +59,11 @@ def ask_checked[T](ask: Ask, prompt: str, check: Callable[[dict[str, Any]], T]) 
     return None
 
 
+def plain_words(s: str) -> str:
+    """For comparing a quote with its source. Models leave out the marks around a name, also right before a full stop."""
+    return re.sub(r"[\s_]+", " ", re.sub(r"[`*\"'“”‘’]+", "", s)).strip().lower()
+
+
 def as_data(text: str, limit: int) -> str:
     """Recorded text made safe to quote: it can't close our tags, and any cut is marked."""
     text = re.sub(r"</?\s*(evidence|question|rule|facts)\b", lambda m: "‹" + m[0][1:], text, flags=re.IGNORECASE)

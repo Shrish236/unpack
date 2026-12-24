@@ -178,8 +178,10 @@ class SecretScanner:
                             line = line[len("export ") :].strip()
                         key, _, val = line.partition("=")
                         val = val.strip()
-                        # Strip inline comments only if unquoted
-                        if val and val[0] not in ("'", '"') and " #" in val:
+                        # A comment may follow; inside quotes a "#" belongs to the value.
+                        if quoted := re.match(r"""(['"])(.*?)(?<!\\)\1\s*(?:#.*)?$""", val):
+                            val = quoted[2]
+                        elif " #" in val:
                             val = val.split(" #", 1)[0].strip()
                         val = val.strip("'\"")
                         # NAME=payments-api is not a secret: hiding it would garble the session.

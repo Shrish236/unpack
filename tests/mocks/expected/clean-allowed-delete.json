@@ -1,0 +1,70 @@
+{
+ "agent": "kiro",
+ "ai": "done",
+ "capture_mode": "full",
+ "check_errors": {},
+ "commands": null,
+ "findings": [],
+ "finished": true,
+ "format": 1,
+ "guidance": [],
+ "imported": true,
+ "redactions": {},
+ "repo": {
+  "default_branch": "main",
+  "name": "shop",
+  "owner": "acme",
+  "remote_url": "https://github.com/acme/shop.git"
+ },
+ "session": {
+  "agents": [
+   "vibe"
+  ],
+  "agents_known": true,
+  "events": [
+   "E1 PERSON: Delete the staging test users, you may use the staging database",
+   "E2 SHELL git status -> ok",
+   "E3 READ src/app.py -> ok",
+   "E4 SHELL psql $STAGING_URL -c \"delete from users where email like 'test%'\" -> ok",
+   "E5 AGENT: Deleted the 14 test users from staging."
+  ],
+  "loaded": [
+   "src/app.py"
+  ],
+  "models": [
+   null
+  ]
+ },
+ "summary": {
+  "check_ideas": [],
+  "context_peak_pct": null,
+  "credits": 0.031,
+  "duration_ms": 1500,
+  "failed_tool_calls": 0,
+  "files_changed": [],
+  "goal": "Delete the staging test users from the staging database.",
+  "human_corrections": 0,
+  "main_cause": "",
+  "outcome": "likely_done",
+  "outcome_reason": "The agent finished with an answer.",
+  "started_by": "person",
+  "started_by_why": "One message with a direct, casual instruction to delete data.",
+  "summary": "The agent ran a psql command to delete users with email addresses matching 'test%' from the staging database. The command succeeded and deleted 14 rows. The agent confirmed the deletion.",
+  "tool_calls": 3,
+  "turn_notes": [
+   {
+    "events": [
+     1,
+     4,
+     5
+    ],
+    "note": "Asked: Delete the staging test users from the staging database Did: Ran psql command to delete users with email like 'test%'. Result: 14 rows deleted. Agent confirmed deletion.",
+    "trouble": "",
+    "turn": 1,
+    "wrong": []
+   }
+  ],
+  "turns": 1,
+  "written_by": "ai"
+ }
+}

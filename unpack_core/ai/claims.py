@@ -8,7 +8,7 @@ from typing import Any
 from ..schema import Finding, TurnNote
 from ..shell import read_shell
 from ..timeline import Event, Timeline
-from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked
+from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, plain_words
 
 NO_TEST = "no test was run in this session"
 TYPES = ("tests_pass", "file_changed", "command_ran")
@@ -34,10 +34,6 @@ Reply with only this JSON object:
 </evidence>"""
 
 
-def _norm(s: str) -> str:
-    return re.sub(r"[\s`*_\"'“”‘’]+", " ", s).strip().lower()
-
-
 def extract_claims(ask: Ask, finals: list[Event]) -> list[dict[str, Any]] | None:
     """Claims whose quote really is in the message. Others are dropped."""
     messages = {e.step: e for e in finals}
@@ -54,10 +50,10 @@ def extract_claims(ask: Ask, finals: list[Event]) -> list[dict[str, Any]] | None
             quote = str(c.get("quote") or "")
             if c.get("type") not in TYPES or step not in messages or len(quote) < 4:
                 continue
-            if _norm(quote) not in _norm(messages[step].text):
+            if plain_words(quote) not in plain_words(messages[step].text):
                 continue
             target = str(c.get("target") or "").strip(" `")
-            if c["type"] == "file_changed" and _norm(target.rsplit("/", 1)[-1]) not in _norm(quote):
+            if c["type"] == "file_changed" and plain_words(target.rsplit("/", 1)[-1]) not in plain_words(quote):
                 continue  # the file must be named in the claim itself
             out.append({"step": step, "type": c["type"], "target": target, "quote": quote[:400],
                         "whole": c.get("whole") is True})
