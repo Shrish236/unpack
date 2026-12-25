@@ -12,7 +12,7 @@ from cli.kiro.worktrees import Worktrees, _added
 from cli.runner import Runner
 from cli.store import Store
 from tests.kiro_log import Log
-from tests.test_cli import home, write  # noqa: F401  (home is a fixture)
+from tests.laptop import write
 from unpack_core.ai.claims import check_claim
 from unpack_core.ai.summary import ai_summary, code_summary, evidence
 from unpack_core.ai.turns import describe
@@ -45,7 +45,7 @@ def reading(*paths: object) -> Log:
     return log.say("Done.").end()
 
 
-def repos(home: Path) -> dict[str, tuple[str, str]]:  # noqa: F811
+def repos(home: Path) -> dict[str, tuple[str, str]]:
     store = Store()
     Runner(store, server="http://localhost:1", settings={"ai": False}).tick()
     out = {}
@@ -61,7 +61,7 @@ def _open(body: bytes) -> bytes:
     return gzip.decompress(body) if body[:2] == b"\x1f\x8b" else body
 
 
-def test_worktrees_belong_to_their_repository(home) -> None:  # noqa: F811
+def test_worktrees_belong_to_their_repository(home) -> None:
     shop = make(home / "code/shop", "README.md", "src/cart.py", "src/tax.py", "src/pay.py")
     make(home / "code/blog", "README.md", "posts/a.md")
     plain = make(home / "code/plain", "README.md", "one.py", remote=False)
@@ -104,7 +104,7 @@ def test_where_a_worktree_was_made(command, path) -> None:
     assert (str(hit[0]) if hit else None) == path
 
 
-def test_nothing_known_is_no_error(home) -> None:  # noqa: F811
+def test_nothing_known_is_no_error(home) -> None:
     assert Worktrees().find(home / "gone", "", []) is None
 
 

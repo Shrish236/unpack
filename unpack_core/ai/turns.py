@@ -15,7 +15,16 @@ from typing import Any
 from ..schema import Finding, TurnNote, WrongResult
 from ..shell import as_run
 from ..timeline import Event, Timeline
-from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, run_facts, run_note
+from . import (
+    DATA_NOTE,
+    Ask,
+    BadAnswer,
+    as_data,
+    ask_checked,
+    plain_words,
+    run_facts,
+    run_note,
+)
 from .problems import ASK, FORM, Problem, read_problems
 
 WHOLE = 40_000  # characters; a session that fits is shown whole
@@ -273,16 +282,12 @@ def _parts(tl: Timeline) -> list[list[Event]]:
     return [*out, now] if now else out
 
 
-def _norm(s: str) -> str:
-    return " ".join(re.sub(r"[`*_\"'“”‘’]+", " ", s).lower().split())
-
-
 def _wrong_result(d: Any, turn: int, tl: Timeline, shown: set[int]) -> list[WrongResult]:
     """Kept only if the agent really said it, and the output it is held against is really there."""
     if not isinstance(d, dict) or not d.get("says") or not d.get("shows"):
         return []
     says, step = str(d["says"]).strip(), int(str(d.get("event") or 0).lstrip("E"))
-    said = next((e for e in tl.events if e.turn == turn and e.kind == "say" and len(says) > 1 and _norm(says) in _norm(e.text)), None)
+    said = next((e for e in tl.events if e.turn == turn and e.kind == "say" and len(says) > 1 and plain_words(says) in plain_words(e.text)), None)
     source = next((e for e in tl.events if e.step == step and e.step in shown and e.output), None)
     if said is None or source is None or source.step > said.step:
         return []

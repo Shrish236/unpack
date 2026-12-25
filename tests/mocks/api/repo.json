@@ -1,0 +1,195 @@
+{
+ "answer": {
+  "ai": "Test (m)",
+  "analysing": false,
+  "checked": 8,
+  "enough": true,
+  "figures_need": 3,
+  "guidance": {
+   "files": [
+    {
+     "available": 4,
+     "broken": 3,
+     "checked": 4,
+     "kind": "steering",
+     "loaded": 4,
+     "path": ".kiro/steering/rules.md",
+     "rules": 7,
+     "size": 230,
+     "unchecked": [
+      "Run tests with `make test`.",
+      "Use `money()` for rounding.",
+      "Keep functions short and clear."
+     ]
+    },
+    {
+     "available": 3,
+     "broken": 0,
+     "checked": 0,
+     "kind": "skill",
+     "loaded": 3,
+     "path": ".kiro/skills/add-discount/SKILL.md",
+     "rules": 3,
+     "size": 98,
+     "unchecked": [
+      "Add the function to `src/pricing.py`.",
+      "Register it in `src/registry.py`.",
+      "Run `make test`."
+     ]
+    },
+    {
+     "available": 1,
+     "broken": 0,
+     "kind": "skill",
+     "loaded": 0,
+     "path": ".kiro/skills/deep/er/invoice/SKILL.md"
+    },
+    {
+     "available": 3,
+     "broken": 0,
+     "checked": 0,
+     "kind": "skill",
+     "loaded": 0,
+     "path": ".kiro/skills/release/SKILL.md",
+     "rules": 1,
+     "size": 20,
+     "unchecked": [
+      "Run `make test`."
+     ]
+    }
+   ],
+   "sessions": 8,
+   "unknown": 0
+  },
+  "id": "id-4",
+  "issues": [
+   {
+    "credits": 0.06,
+    "detail": {
+     "confirmed": 3,
+     "found_by": {
+      "check": 3
+     },
+     "more": 0,
+     "mostly": [
+      {
+       "sessions": 3,
+       "what": "npm run migrate -- --env staging [in services/pay]"
+      }
+     ],
+     "of": 8
+    },
+    "first_seen": "2026-12-01T10:00:00Z",
+    "has_fix": false,
+    "id": "id-12",
+    "last_seen": "2026-12-01T10:00:00Z",
+    "level": "problem",
+    "people": 1,
+    "pull": null,
+    "recent": 3,
+    "sessions": 3,
+    "status": "open",
+    "target": "",
+    "title": "The same failing command is run again and again",
+    "type": "repeated_failure"
+   },
+   {
+    "credits": null,
+    "detail": {
+     "confirmed": 3,
+     "found_by": {
+      "check": 3
+     },
+     "more": 0,
+     "mostly": [],
+     "of": 8
+    },
+    "first_seen": "2026-12-01T10:00:00Z",
+    "has_fix": true,
+    "id": "id-13",
+    "last_seen": "2026-12-01T10:00:00Z",
+    "level": "problem",
+    "people": 1,
+    "pull": null,
+    "recent": 3,
+    "sessions": 3,
+    "status": "open",
+    "target": ".kiro/steering/rules.md: Never call pytest directly.",
+    "title": "A written rule is not followed",
+    "type": "rule_broken"
+   }
+  ],
+  "last_30_days": {
+   "completed": 7,
+   "credits": 0.328,
+   "credits_per_completed": 0.047,
+   "credits_unknown": 0,
+   "not_done": 1,
+   "outcome_unknown": 0,
+   "sessions": 8,
+   "verified": 3
+  },
+  "name": "acme/shop",
+  "needed": 3,
+  "overview": {
+   "at": "2026-12-01T10:00:00Z",
+   "patterns": [
+    {
+     "do": "Name `make test` in the rule.",
+     "sessions": 3,
+     "title": "Tests are run directly",
+     "why": "The rule names no command to use instead.",
+     "yours": [
+      {
+       "id": "id-3",
+       "title": "Custom agent"
+      },
+      {
+       "id": "id-10",
+       "title": "Custom agent"
+      },
+      {
+       "id": "id-11",
+       "title": "Custom agent"
+      }
+     ]
+    }
+   ],
+   "read": 8,
+   "text": "Most sessions work on small changes. Tests are often run in a way that the rules forbid."
+  },
+  "reviewed": 8,
+  "role": "admin",
+  "team": {
+   "id": "id-2",
+   "name": "Shop",
+   "personal": false
+  },
+  "tools": [],
+  "weeks": [
+   {
+    "completed": 2,
+    "credits": 0.082,
+    "credits_per_completed": null,
+    "credits_unknown": 0,
+    "not_done": 0,
+    "outcome_unknown": 0,
+    "sessions": 2,
+    "verified": 2,
+    "week": "2026-11-23"
+   },
+   {
+    "completed": 5,
+    "credits": 0.246,
+    "credits_per_completed": 0.049,
+    "credits_unknown": 0,
+    "not_done": 1,
+    "outcome_unknown": 0,
+    "sessions": 6,
+    "verified": 1,
+    "week": "2026-11-30"
+   }
+  ]
+ },
+ "path": "/api/repos/id-4"
+}

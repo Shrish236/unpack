@@ -46,3 +46,29 @@ def test_review_page_and_answers(tmp_path) -> None:
     assert score.score(tmp_path)["rule_broken"]["right"] == 1
     with pytest.raises(SystemExit):
         score.take(tmp_path, {"../a": {"expected": [], "unsure": []}})
+
+
+def test_adding_a_session_takes_the_secrets_out(tmp_path, repo, monkeypatch, capsys) -> None:
+    import sys
+
+    from tests.laptop import SECRET
+
+    log = Log().user(f"Check with {SECRET}").steering().sh("pytest -q", "3 passed").say("ok").end()
+    log.meta["workspacePaths"] = [str(repo)]
+    kiro = tmp_path / "kiro" / "sess_1"
+    kiro.mkdir(parents=True)
+    (kiro / "session.json").write_text(json.dumps(log.meta))
+    (kiro / "messages.jsonl").write_text("\n".join(log.lines))
+    folder = tmp_path / "examples"
+
+    def _run(*args: object) -> int:
+        monkeypatch.setattr(sys, "argv", ["score", str(folder), *map(str, args)])
+        return score.main()
+    assert _run("--add", kiro, "--name", "one") == 0
+    kept = "".join(p.read_text() for p in (folder / "one").iterdir())
+    assert SECRET not in kept and json.loads((folder / "one/labels.json").read_text())["reviewed"] is False
+    assert _run("--page", tmp_path / "page.html") == 0 and "Check with" in (tmp_path / "page.html").read_text()
+    (tmp_path / "answers.json").write_text(json.dumps({"one": {"expected": [], "unsure": []}}))
+    assert _run("--answers", tmp_path / "answers.json") in (0, 1)
+    out = capsys.readouterr().out
+    assert "for 1 sessions" in out and "rule_broken" in out and "status" in out

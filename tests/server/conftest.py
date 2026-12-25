@@ -45,6 +45,8 @@ from server.app.main import app
 from server.app.models import Device, Member, Team, User, WebSession
 from server.app.security import hash_token, new_id
 
+from .stand_ins import ai, github  # noqa: F401  (fixtures)
+
 
 @pytest.fixture(autouse=True)
 def _isolated_data_dir(tmp_path, monkeypatch):

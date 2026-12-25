@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "unpack"
-version = "0.3.16"
+version = "0.3.17"
 description = "Session observability and continuous improvement for AI coding agents"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -37,6 +37,7 @@ dev = [
     "pytest-asyncio>=0.24.0",
     "pytest-xdist>=3.6.0",
     "coverage>=7.6.0",
+    "pytest-cov>=6.0.0",
     "ruff>=0.6.0",
     "mypy>=1.11.0",
 ]
@@ -51,6 +52,16 @@ packages = ["server", "cli", "unpack_core"]
 testpaths = ["tests"]
 python_files = "test_*.py"
 asyncio_mode = "auto"
+
+[tool.coverage.run]
+branch = true
+concurrency = ["thread", "greenlet"]
+source = ["unpack_core", "cli", "server/app"]
+
+[tool.coverage.report]
+# Raise this when more is covered. Lowering it means that something is no longer tested.
+fail_under = 92
+skip_covered = true
 
 [tool.ruff]
 line-length = 100

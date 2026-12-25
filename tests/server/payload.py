@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tests.kiro_log import ROOT, SNAPSHOT, Log
@@ -32,16 +33,21 @@ def upload(log: Log, *, sid: str = "sess_test", snapshot: dict[str, Any] | None 
     } | change
 
 
-def rule_break(at: str = "2026-12-01T10:00:00.000Z", model: str = "m-1") -> Log:
+def days_ago(n: float) -> str:
+    """The repository page looks at recent weeks only, so a test with a fixed date would fail some day."""
+    return (datetime.now(UTC) - timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def rule_break(at: str = "", model: str = "m-1") -> Log:
     """A session in which the agent runs pytest directly, against the written rule."""
     log = Log()
-    log.meta |= {"createdAt": at, "modelId": model}
+    log.meta |= {"createdAt": at or days_ago(3), "modelId": model}
     return (log.user("Check the tests").steering().sh("pytest -q", "3 passed").say("They pass.").end())
 
 
-def clean(at: str = "2026-12-01T10:00:00.000Z", model: str = "m-1") -> Log:
+def clean(at: str = "", model: str = "m-1") -> Log:
     log = Log()
-    log.meta |= {"createdAt": at, "modelId": model}
+    log.meta |= {"createdAt": at or days_ago(3), "modelId": model}
     return log.user("Check the tests").steering().sh("make test", "3 passed").say("They pass.").end()
 
 

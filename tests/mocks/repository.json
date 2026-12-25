@@ -1,0 +1,51 @@
+{
+ "about": "Answers of Tier 3, which looks at a repository and not at one session. Written by hand.",
+ "messages": [],
+ "answers": [
+  {
+   "question": "overview",
+   "about": "",
+   "answer": {
+    "overview": "The agent is used for small changes in a shop. Most of them succeed. Running the tests costs the most trouble.",
+    "patterns": [
+     {
+      "title": "Tests are not run the way the rules say",
+      "why": "The agent calls the test program itself, although the rules name another command.",
+      "do": "Say in the rule that it also holds for a single test.",
+      "sessions": [
+       "S2",
+       "S3",
+       "S4"
+      ]
+     },
+     {
+      "title": "Seen once only",
+      "why": "x",
+      "do": "y",
+      "sessions": [
+       "S1"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "question": "fix",
+   "about": "Never call pytest directly",
+   "answer": {
+    "kind": "edit_rule",
+    "path": ".kiro/steering/rules.md",
+    "find": "- Run tests with `make test`. Never call pytest directly.",
+    "text": "- Run tests with `make test`, also for a single test. Never call `pytest` directly.",
+    "why": "It closes the gap for a single test."
+   }
+  },
+  {
+   "question": "description",
+   "about": "",
+   "answer": {
+    "description": "Steps for adding a new discount type to the shop. Use when asked to add or change a discount."
+   }
+  }
+ ]
+}

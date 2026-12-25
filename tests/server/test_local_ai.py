@@ -77,3 +77,10 @@ async def test_only_on_localhost_and_only_if_wanted(agent, monkeypatch) -> None:
     monkeypatch.setattr(settings, "LOCAL_AI", "auto")
     monkeypatch.setattr(settings, "UNPACK_BASE_URL", "https://unpack.example")
     assert local_ai.agents() == []
+
+
+async def test_what_went_wrong_is_named_for_each_agent(agent) -> None:
+    agent("kiro-cli", "echo not signed in >&2; exit 1")
+    agent("claude", "echo '{\"result\": \"\"}'")
+    text, why = local_ai.ask("q")
+    assert text == "" and "not signed in" in why and "empty answer" in why

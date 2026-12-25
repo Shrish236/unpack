@@ -1,0 +1,19 @@
+{
+ "answer": {
+  "code": "ABCD-EFGH",
+  "device_name": "work-laptop",
+  "invited_to": {
+   "id": "id-2",
+   "name": "Shop"
+  },
+  "os": "Linux",
+  "server_ai": "Test (m)",
+  "teams": [
+   {
+    "id": "id-2",
+    "name": "Shop"
+   }
+  ]
+ },
+ "path": "/api/device-requests/ABCD-EFGH"
+}

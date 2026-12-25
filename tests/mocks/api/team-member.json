@@ -1,0 +1,30 @@
+{
+ "answer": {
+  "id": "id-2",
+  "install": "curl -fsSL https://unpack.test/install.sh | sh",
+  "members": [
+   {
+    "avatar_url": null,
+    "login": "ana",
+    "role": "admin",
+    "you": false
+   },
+   {
+    "avatar_url": null,
+    "login": "ben",
+    "role": "member",
+    "you": true
+   }
+  ],
+  "name": "Shop",
+  "personal": false,
+  "role": "member",
+  "settings": {
+   "auto_update": true,
+   "repo_owners": [],
+   "result_days": 365,
+   "session_days": 90
+  }
+ },
+ "path": "/api/teams/id-2"
+}

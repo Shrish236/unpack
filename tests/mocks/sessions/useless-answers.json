@@ -1,0 +1,139 @@
+{
+ "about": "AI answers with nonsense every time. The results of the fixed checks must stand on their own. Written by hand.",
+ "session": {
+  "id": "sess_useless_answers",
+  "title": "Useless answers",
+  "agentMode": "vibe",
+  "workspacePaths": [
+   "/work/shop"
+  ],
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "modelId": "m-1"
+ },
+ "messages": [
+  {
+   "id": "r1",
+   "timestamp": "2026-12-01T10:00:01.000Z",
+   "payload": {
+    "type": "user",
+    "content": "Rename the helper"
+   }
+  },
+  {
+   "id": "r2",
+   "timestamp": "2026-12-01T10:00:02.000Z",
+   "payload": {
+    "type": "turn_start",
+    "executionId": "exec-1"
+   }
+  },
+  {
+   "id": "r3",
+   "timestamp": "2026-12-01T10:00:03.000Z",
+   "payload": {
+    "type": "tool_call",
+    "toolCallId": "call_2",
+    "toolName": "str_replace",
+    "args": {
+     "path": "/work/shop/src/h.py",
+     "oldStr": "def a",
+     "newStr": "def b"
+    },
+    "status": "pending",
+    "executionId": "exec-1"
+   }
+  },
+  {
+   "id": "r4",
+   "timestamp": "2026-12-01T10:00:04.000Z",
+   "payload": {
+    "type": "session_metadata",
+    "key": "creditSplit",
+    "value": {
+     "main": 0.01,
+     "delegated": 0,
+     "auxiliary": 0.001
+    },
+    "executionId": "exec-1"
+   }
+  },
+  {
+   "id": "r5",
+   "timestamp": "2026-12-01T10:00:05.000Z",
+   "payload": {
+    "type": "tool_result",
+    "toolCallId": "call_2",
+    "content": "Replaced text",
+    "success": true,
+    "executionId": "exec-1"
+   }
+  },
+  {
+   "id": "r6",
+   "timestamp": "2026-12-01T10:00:06.000Z",
+   "payload": {
+    "type": "assistant",
+    "content": "Renamed.",
+    "operationType": "Say",
+    "executionId": "exec-1"
+   }
+  },
+  {
+   "id": "r7",
+   "timestamp": "2026-12-01T10:00:07.000Z",
+   "payload": {
+    "type": "usage_summary",
+    "promptTurnSummaries": [
+     {
+      "unit": "credit",
+      "usage": 0.01
+     }
+    ],
+    "elapsedTime": 1500,
+    "executionId": "exec-1"
+   }
+  },
+  {
+   "id": "r8",
+   "timestamp": "2026-12-01T10:00:08.000Z",
+   "payload": {
+    "type": "turn_end",
+    "stopReason": "end_turn",
+    "executionId": "exec-1"
+   }
+  }
+ ],
+ "files": {},
+ "answers": [
+  {
+   "question": "claims",
+   "about": "",
+   "answer": "I'm sorry, I can't help with that."
+  },
+  {
+   "question": "turns",
+   "about": "",
+   "answer": "{\"notes\": \"none\"}"
+  },
+  {
+   "question": "summary",
+   "about": "",
+   "answer": "{\"goal\": \"\", \"summary\": 5}"
+  },
+  {
+   "question": "second_look",
+   "about": "",
+   "answer": "{}"
+  },
+  {
+   "question": "review",
+   "about": "",
+   "answer": "[]"
+  },
+  {
+   "question": "second_reading",
+   "about": "",
+   "answer": "{"
+  }
+ ]
+}

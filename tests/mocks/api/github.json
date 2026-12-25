@@ -1,0 +1,19 @@
+{
+ "answer": {
+  "account": "ana",
+  "app": {
+   "name": "",
+   "url": null
+  },
+  "can_create": false,
+  "can_forget": false,
+  "problem": "",
+  "repos": [
+   {
+    "installed": true,
+    "name": "acme/shop"
+   }
+  ]
+ },
+ "path": "/api/github"
+}

@@ -1,0 +1,20 @@
+{
+ "answer": [
+  {
+   "added": "2026-12-01T10:00:00Z",
+   "cli_version": "0.2.0",
+   "id": "id-29",
+   "last_seen": "2026-12-01T10:00:00Z",
+   "name": "laptop",
+   "os": "",
+   "removed": null,
+   "removed_why": null,
+   "team": {
+    "id": "id-2",
+    "name": "Shop",
+    "personal": false
+   }
+  }
+ ],
+ "path": "/api/devices"
+}

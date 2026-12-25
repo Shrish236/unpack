@@ -12,7 +12,7 @@ from cli.kiro.origins import Origins, same_wording
 from cli.kiro.sessions import find_project
 from cli.kiro.worktrees import Worktrees
 from tests.kiro_log import Log
-from tests.test_cli import home, write  # noqa: F401  (home is a fixture)
+from tests.laptop import write
 from tests.test_workflows import make, reading
 from unpack_core.ai import how_it_ran
 from unpack_core.ai.summary import ai_summary, code_summary
@@ -32,7 +32,7 @@ def of(o: Origins, folder: Path) -> dict[str, object]:
     return o.of(folder.name, json.loads((folder / "session.json").read_text()))
 
 
-def test_a_script_that_starts_sessions_leaves_traces(home) -> None:  # noqa: F811
+def test_a_script_that_starts_sessions_leaves_traces(home) -> None:
     runs = [write(home, home / f"repo{i}", Log().user(TASK.format(f"SHOP-{i} in src/a{i}.py")).say("ok").end(), f"sess_run{i}") for i in range(3)]
     at(runs[0], 0, 100)
     at(runs[1], 104, 200)
@@ -51,7 +51,7 @@ def test_wording_without_what_a_script_fills_in() -> None:
     assert same_wording("Fix the cart") != same_wording("Fix the tax")
 
 
-def test_kiro_crew(home) -> None:  # noqa: F811
+def test_kiro_crew(home) -> None:
     crew = home / "kiro/crew"
     (crew / "runs/r1").mkdir(parents=True)
     (crew / "runs/r1/state.json").write_text(json.dumps({"session_id": "sess_run", "cwd": "/x"}))
