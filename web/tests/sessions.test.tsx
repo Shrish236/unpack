@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
-import type { SessionRow } from "../src/api";
+import type { SessionDetail, SessionRow } from "../src/api";
 import { me, open, openRecorded, panel, recorded, session } from "./server";
 
 const list = "/api/sessions?limit=50";
@@ -242,4 +242,35 @@ test("guidance, skills and tools are shown with their state", async () => {
   await within(main).findByRole("heading", { level: 1 });
   for (const text of ["loaded, loads every time", "not loaded, loads for matching files", "The header is broken", "given in full by the custom agent pay", "2 calls", "1 failed", "available, not used",
     "Kiro's own agent, then custom agent pay", "began at commit 01234567 on fix/x", "loaded, partly followed", "Not done: Run the tests"]) expect(main).toHaveTextContent(text);
+});
+
+// An agent that is kept in one repository and works in another
+
+test("the list says which agent it was and where it comes from", async () => {
+  openRecorded("/", ["two-sessions"]);
+  const first = (await within(await screen.findByRole("main")).findAllByRole("listitem"))[0];
+  expect(first).toHaveTextContent("acme/shop · agent fixer from acme/agent-hub");
+});
+
+test("the page says where the work was and where the agent comes from", async () => {
+  const d = recorded<SessionDetail>("two-session");
+  openRecorded(`/sessions/${d.id}`, ["two-session"]);
+  const main = await screen.findByRole("main");
+  await within(main).findByRole("heading", { level: 1 });
+  expect(main).toHaveTextContent("Worked in acme/shop, agent fixer from acme/agent-hub.");
+  expect(within(main).getAllByRole("link", { name: "acme/agent-hub" })[0]).toHaveAttribute("href", `/repos/${d.other_repos[0].id}`);
+  expect(within(main).getByRole("link", { name: "From acme/agent-hub" })).toHaveAttribute("href", `/repos/${d.other_repos[0].id}`);
+  expect(main).toHaveTextContent("Open this one as well");
+  expect(main.querySelectorAll(".problem"), "two rules with different remedies are two problems").toHaveLength(2);
+  expect(panel("Guidance the agent had")).toHaveTextContent("not given, because its repository was not opened");
+});
+
+test("other repositories that were changed or only open are listed, with a link only if the team keeps them", async () => {
+  const d = recorded<SessionDetail>("two-session");
+  const other = { id: null, opened: true, agent: false, changed: 0 };
+  open(`/sessions/${d.id}`, { [`/api/sessions/${d.id}`]: { ...d, custom_agent: null, other_repos: [{ ...other, name: "x/docs", changed: 2 }, { ...other, name: "x/tools" }] } });
+  const main = await screen.findByRole("main");
+  await within(main).findByRole("heading", { level: 1 });
+  expect(main).toHaveTextContent("Worked in acme/shop. Also changed 2 files in x/docs. Also open: x/tools.");
+  expect(within(main).queryByRole("link", { name: "x/docs" })).toBeNull();
 });

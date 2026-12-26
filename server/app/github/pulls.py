@@ -21,7 +21,7 @@ from ..config import settings
 from ..db import session_scope
 from ..deps import IssueAccess, audit, github_identity, now
 from ..errors import ApiError
-from ..models import Fix, Issue, PullRequest, Repo
+from ..models import Fix, Issue, PullRequest, Repo, Session, SessionFinding
 from ..security import new_id
 from ..services import get_github, github_app
 from .service import GitHubError, GitHubService, RateLimited
@@ -139,7 +139,7 @@ async def _create(db: AsyncSession, who: tuple[int, str], repo: Repo, issue: Iss
             "message": f"Update {row.path}", "content": base64.b64encode(changed.encode()).decode(), "sha": current["sha"], "branch": row.branch,
         })
     pull, code = await _call("POST", "/pulls", json={
-        "title": f"{issue.title}: update {row.path.rsplit('/', 1)[-1]}", "head": row.branch, "base": main, "body": describe(issue, row.path), "draft": False,
+        "title": f"{issue.title}: update {row.path.rsplit('/', 1)[-1]}", "head": row.branch, "base": main, "body": describe(issue, row.path, await _elsewhere(db, issue)), "draft": False,
     }, allow=(422,))
     if code == 422:
         found, _ = await _call("GET", "/pulls", params={"head": f"{repo.owner}:{row.branch}", "state": "open"})
@@ -149,11 +149,17 @@ async def _create(db: AsyncSession, who: tuple[int, str], repo: Repo, issue: Iss
     row.number, row.url, row.state, row.new_hash = pull["number"], pull["html_url"], "open", fixes.file_hash(changed)
 
 
-def describe(issue: Issue, path: str) -> str:
+async def _elsewhere(db: AsyncSession, issue: Issue) -> bool:
+    """Whether the problem was also seen in sessions that worked in other repositories."""
+    return (await db.execute(select(SessionFinding.id).join(Session, Session.id == SessionFinding.session_id).where(
+        SessionFinding.group_key == issue.group_key, SessionFinding.repo_id == issue.repo_id, Session.repo_id != issue.repo_id).limit(1))).first() is not None
+
+
+def describe(issue: Issue, path: str, elsewhere: bool = False) -> str:
     """The text of the pull request. It holds counts and the kind of problem, never words from a session: the repo may be public."""
     return (
         f"**Problem:** {issue.title}.\n\n"
-        f"**Evidence:** seen in {issue.sessions} AI coding sessions in this repository.\n\n"
+        f"**Evidence:** seen in {issue.sessions} AI coding sessions {'that used the agents or rules of this repository' if elsewhere else 'in this repository'}.\n\n"
         f"**Change:** one small edit to `{path}`, which tells the coding agent how to work here.\n\n"
         "**Expected effect:** the problem should be seen less often in sessions that use the new version. "
         "Unpack compares sessions before and after the merge and shows the result.\n\n"

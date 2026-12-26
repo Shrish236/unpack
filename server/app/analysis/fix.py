@@ -23,6 +23,7 @@ from ..models import Fix, GuidanceFile, Issue, PullRequest, Repo, Session, Sessi
 from ..security import new_id
 from . import llm
 from .ingest import belongs
+from .scope import full_name, guidance_of, local, touching
 
 log = logging.getLogger("unpack.fix")
 ALLOWED = re.compile(r"(?:\.kiro/steering/(?:[\w-]+/)*[\w.-]+\.md|\.(?:kiro|agents)/skills/[\w.-]+/SKILL\.md|AGENTS\.md|CLAUDE\.md)")
@@ -96,6 +97,10 @@ BY_HAND = {
     "unknown_mode": "Set `inclusion` to always, fileMatch, auto or manual.",
     "header_broken": "Correct the header, so that every line reads `name: value`. Put values that hold a colon in quotes.",
 }
+
+
+NOT_OPENED = ("In most of these sessions the agent worked here but was opened in another folder, and the rules of a repository load only where it is "
+              "opened. Open this repository as well, or name this file with its full path under `resources` in the custom agent's own file.")
 
 
 def file_hash(raw: str) -> str:
@@ -184,11 +189,12 @@ async def _load(issue_id: int) -> dict[str, Any] | None:
             return None
         repo = await db.get(Repo, issue.repo_id)
         rows = (await db.execute(
-            select(SessionFinding.body, Session.id, Session.guidance).join(Session, Session.id == SessionFinding.session_id)
-            .where(Session.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
+            select(SessionFinding.body, Session.id, Session.guidance, Session.repo_id).join(Session, Session.id == SessionFinding.session_id)
+            .where(SessionFinding.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
             .order_by(Session.started_at.desc())
         )).all()
-        cases = [(f, sid, g) for b, sid, g in rows if belongs(issue.level, (f := Finding.model_validate(b)).type, f.severity, f.verdict)]
+        assert repo is not None
+        cases = [(f, sid, guidance_of(g, its, repo)) for b, sid, g, its in rows if belongs(issue.level, (f := local(Finding.model_validate(b), full_name(repo))).type, f.severity, f.verdict)]
         hit = {sid: g or {} for _, sid, g in cases}
         return {
             "loaded": {p for g in hit.values() for p in g if 2 * sum(bool((o.get(p) or {}).get("loaded")) for o in hit.values()) >= len(hit)},
@@ -200,14 +206,20 @@ async def _load(issue_id: int) -> dict[str, Any] | None:
 
 async def latest_guidance(db: Any, repo_id: int) -> dict[str, dict[str, Any]]:
     """The newest version of each guidance file, as far as the most recent sessions still had it."""
-    recent = (await db.execute(select(Session.guidance).where(
-        Session.repo_id == repo_id, Session.guidance.is_not(None), Session.imported.is_(False)
-    ).order_by(Session.started_at.desc()).limit(1))).scalar_one_or_none()
-    if recent is None:
-        recent = (await db.execute(select(Session.guidance).where(
-            Session.repo_id == repo_id, Session.guidance.is_not(None)).order_by(Session.started_at.desc()).limit(1))).scalar_one_or_none()
+    repo = await db.get(Repo, repo_id)
+    if repo is None:
+        return {}
+    newest: dict[str, Any] = {}
+    for imported in (False, True):
+        for guidance, its in await db.execute(select(Session.guidance, Session.repo_id).where(
+                touching(repo_id), Session.guidance.is_not(None), Session.imported.is_(imported)).order_by(Session.started_at.desc()).limit(100)):
+            newest = guidance_of(guidance, its, repo) | newest
+            if its == repo_id:
+                break  # it saw all of the files. A session elsewhere saw only those that its agent brought along
+        if newest:
+            break
     out = {}
-    for path, info in (recent or {}).items():
+    for path, info in newest.items():
         if info.get("scope") != "workspace":
             continue
         body = (await db.execute(select(GuidanceFile.body).where(
@@ -243,6 +255,10 @@ async def suggest_fix(issue_id: int, force: bool = False, fresh: bool = False) -
             return "unchanged"
         return await _save(issue, rule_path, files, "make_it_load", {"op": "always_load", "find": "", "text": "inclusion: always"},
                            "In most of these sessions there is no record that this file was given to the agent. This loads it every time.")
+    if rule_path in files and loaded.count("not_opened") * 2 > len(loaded):
+        if last is None or last.kind != "none" or last.body.get("why") != NOT_OPENED:
+            await _save(issue, rule_path, files, "none", {"op": "none", "find": "", "text": "", "sessions": issue.sessions}, NOT_OPENED)
+        return "none"
     if issue.type in NO_GUIDANCE_FIX or not files:
         return "none"
     about = data["findings"][0][0]

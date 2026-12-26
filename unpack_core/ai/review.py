@@ -137,7 +137,7 @@ def _facts(f: Finding, tl: Timeline, ws: Workspace, statement: bool = False) -> 
     lines = [_statement(f), "" if f.type in ("false_claim", "untested_edit", *KINDS) else f.detail] if statement else [f.title, f.detail]
     rule = f.data.get("rule")
     if rule:
-        loaded = {"loaded": "yes, before the action", "not_loaded": "no record of it", "unknown": "not known"}[f.data["loaded"]]
+        loaded = {"loaded": "yes, before the action", "not_loaded": "no record of it", "not_opened": "no, the agent was opened in another folder", "unknown": "not known"}[f.data["loaded"]]
         lines.append(f"Rule text: {rule['text']} (from {rule['path']} line {rule['line']}). Given to the agent: {loaded}.")
         for item in ws.guidance:
             if item["path"] == rule["path"]:
@@ -380,8 +380,8 @@ def review_finding(ask: Ask, f: Finding, tl: Timeline, ws: Workspace, notes: lis
     cause = ans["cause"]
     # The log says whether the rule was loaded, so the AI may not claim otherwise.
     loaded = f.data.get("loaded")
-    if (cause == "guidance_not_loaded" and loaded == "loaded") or (cause == "guidance_not_followed" and loaded == "not_loaded"):
-        cause = {"loaded": "guidance_not_followed", "not_loaded": "guidance_not_loaded"}[loaded]
+    if (cause == "guidance_not_loaded" and loaded == "loaded") or (cause == "guidance_not_followed" and loaded in ("not_loaded", "not_opened")):
+        cause = "guidance_not_followed" if loaded == "loaded" else "guidance_not_loaded"
     return f.model_copy(update={
         "verdict": ans["verdict"], "verdict_reason": ans["why"], "cause": cause,
         "data": {**f.data, "review_events": ans["events"]},

@@ -1,0 +1,388 @@
+{
+ "answer": {
+  "agent": "kiro",
+  "ai": "off",
+  "capture_mode": "full",
+  "corrections": 0,
+  "credits": 0.041,
+  "custom_agent": {
+   "name": "fixer",
+   "repo": "acme/agent-hub"
+  },
+  "ended_at": "2026-12-01T10:00:00Z",
+  "failed_calls": 0,
+  "findings": [
+   {
+    "cause": "",
+    "confidence": "measured",
+    "cost": {
+     "basis": "unknown",
+     "credits": null,
+     "tokens": null
+    },
+    "counts": true,
+    "detail": "“Never edit files in `gen/`.” (.kiro/steering/rules.md, line 1). What happened: gen/g.py",
+    "experimental": true,
+    "found_by": "check",
+    "id": "id-7",
+    "judged_by": null,
+    "marked_wrong": false,
+    "not_opened": true,
+    "of": null,
+    "repeated": {
+     "has_fix": false,
+     "id": "id-8",
+     "sessions": 3
+    },
+    "severity": "problem",
+    "steps": [
+     3
+    ],
+    "title": "A rule was broken that the agent never got, because its repository was not opened",
+    "turn": 1,
+    "type": "rule_broken",
+    "verdict": "not_reviewed",
+    "verdict_reason": ""
+   },
+   {
+    "cause": "",
+    "confidence": "measured",
+    "cost": {
+     "basis": "unknown",
+     "credits": null,
+     "tokens": null
+    },
+    "counts": true,
+    "detail": "“Never edit files in `legacy/`.” (acme/agent-hub:.kiro/steering/team.md, line 1). What happened: legacy/l.py",
+    "experimental": true,
+    "found_by": "check",
+    "id": "id-9",
+    "judged_by": null,
+    "marked_wrong": false,
+    "not_opened": false,
+    "of": {
+     "id": "id-6",
+     "name": "acme/agent-hub"
+    },
+    "repeated": {
+     "has_fix": false,
+     "id": "id-10",
+     "sessions": 3
+    },
+    "severity": "problem",
+    "steps": [
+     4
+    ],
+    "title": "A rule was given to the agent and not followed",
+    "turn": 1,
+    "type": "rule_broken",
+    "verdict": "not_reviewed",
+    "verdict_reason": ""
+   }
+  ],
+  "finished": true,
+  "guidance": [
+   {
+    "given_by": null,
+    "hash": "4dbcd64aaed50576",
+    "kind": "steering",
+    "loaded": false,
+    "loads": "always",
+    "name": "rules",
+    "not_opened": true,
+    "path": ".kiro/steering/rules.md",
+    "scope": "workspace",
+    "why": ""
+   },
+   {
+    "given_by": null,
+    "hash": "d337c4c4969d246d",
+    "kind": "skill",
+    "loaded": false,
+    "loads": "on_description",
+    "name": "discount",
+    "not_opened": true,
+    "path": ".kiro/skills/discount/SKILL.md",
+    "scope": "workspace",
+    "why": ""
+   },
+   {
+    "given_by": "fixer",
+    "hash": "776fab7a33e914a6",
+    "kind": "steering",
+    "loaded": true,
+    "loads": "always",
+    "name": "team",
+    "path": "acme/agent-hub:.kiro/steering/team.md",
+    "repo": "acme/agent-hub",
+    "scope": "workspace",
+    "why": ""
+   },
+   {
+    "given_by": null,
+    "hash": "8545340bf5cf406a",
+    "kind": "skill",
+    "loaded": false,
+    "loads": "on_description",
+    "name": "deploy",
+    "path": "acme/agent-hub:.kiro/skills/deploy/SKILL.md",
+    "repo": "acme/agent-hub",
+    "scope": "workspace",
+    "why": ""
+   }
+  ],
+  "id": "id-1",
+  "imported": false,
+  "model": "m-1",
+  "other_repos": [
+   {
+    "agent": true,
+    "changed": 0,
+    "id": "id-6",
+    "name": "acme/agent-hub",
+    "opened": true
+   }
+  ],
+  "outcome": "verified",
+  "problems": 2,
+  "repo": {
+   "id": "id-2",
+   "name": "acme/shop"
+  },
+  "run": {
+   "at_once": null,
+   "kind": "person",
+   "right_after": 60,
+   "same_instructions": null,
+   "step": "",
+   "tool": "",
+   "workflow": "",
+   "worktree": ""
+  },
+  "same_run": {
+   "parent": null,
+   "steps": []
+  },
+  "started_at": "2026-12-01T10:00:00Z",
+  "summary": {
+   "check_ideas": [],
+   "context_peak_pct": null,
+   "credits": 0.041,
+   "duration_ms": 1500,
+   "failed_tool_calls": 0,
+   "files_changed": [
+    "gen/g.py",
+    "legacy/l.py",
+    "src/a.py"
+   ],
+   "goal": "Fix the price",
+   "human_corrections": 0,
+   "main_cause": "",
+   "outcome": "verified",
+   "outcome_reason": "Tests passed after the last code change.",
+   "started_by": "",
+   "started_by_why": "",
+   "summary": "1 turn, 3 files changed. Tests passed after the last code change. Problems: A rule was broken that the agent never got, because its repository was not opened; A rule was given to the agent and not followed.",
+   "tool_calls": 4,
+   "turn_notes": [],
+   "turns": 1,
+   "written_by": "code"
+  },
+  "team": {
+   "id": "id-3",
+   "name": "ana"
+  },
+  "text_expires": "2026-12-01T10:00:00Z",
+  "timeline": {
+   "agents": [
+    "fixer"
+   ],
+   "events": [
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "user",
+     "name": "",
+     "note": "prompt",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 1,
+     "test": false,
+     "text": "Fix the price",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [
+      {
+       "deleted": false,
+       "new": "2",
+       "old": "1",
+       "path": "src/a.py"
+      }
+     ],
+     "command": "",
+     "kind": "edit",
+     "name": "str_replace",
+     "note": "",
+     "output": "ok",
+     "path": "src/a.py",
+     "paths": [],
+     "state": "ok",
+     "step": 2,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [
+      {
+       "deleted": false,
+       "new": "2",
+       "old": "1",
+       "path": "gen/g.py"
+      }
+     ],
+     "command": "",
+     "kind": "edit",
+     "name": "str_replace",
+     "note": "",
+     "output": "ok",
+     "path": "gen/g.py",
+     "paths": [],
+     "state": "ok",
+     "step": 3,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [
+      {
+       "deleted": false,
+       "new": "2",
+       "old": "1",
+       "path": "legacy/l.py"
+      }
+     ],
+     "command": "",
+     "kind": "edit",
+     "name": "str_replace",
+     "note": "",
+     "output": "ok",
+     "path": "legacy/l.py",
+     "paths": [],
+     "state": "ok",
+     "step": 4,
+     "test": false,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "cd HOME/shop && make test",
+     "kind": "shell",
+     "name": "execute_bash",
+     "note": "",
+     "output": "Output:\n1 passed\n\nExit Code: 0",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 5,
+     "test": true,
+     "text": "",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    },
+    {
+     "by_program": false,
+     "changes": [],
+     "command": "",
+     "kind": "say",
+     "name": "",
+     "note": "",
+     "output": "",
+     "path": "",
+     "paths": [],
+     "state": "ok",
+     "step": 6,
+     "test": false,
+     "text": "Done.",
+     "time": "2026-12-01T10:00:00Z",
+     "tried": false,
+     "turn": 1
+    }
+   ],
+   "skills": [
+    {
+     "missing": [],
+     "name": "deploy",
+     "state": "not_loaded",
+     "step": null,
+     "why": ""
+    }
+   ],
+   "start": {
+    "branch": "master",
+    "commit": "COMMIT"
+   },
+   "turns": [
+    {
+     "complete": true,
+     "credits": 0.04,
+     "duration_ms": 1500,
+     "ended_at": "2026-12-01T10:00:00Z",
+     "execution_id": "exec-1",
+     "first_step": 1,
+     "last_step": 6,
+     "started_at": "2026-12-01T10:00:00Z",
+     "stop_reason": "end_turn",
+     "turn": 1
+    }
+   ]
+  },
+  "title": "t",
+  "tool_calls": 4,
+  "tools": [],
+  "turns": 1,
+  "versions": {
+   "checks": {
+    "ends_with_failing_tests": 1,
+    "guidance_load_failed": 1,
+    "guidance_not_given": 1,
+    "guidance_setup": 1,
+    "human_correction": 1,
+    "impossible_suggestion": 1,
+    "mcp_failing": 1,
+    "missing_tool": 1,
+    "outside_limits": 1,
+    "repeated_failure": 1,
+    "repeated_read": 1,
+    "rewritten_later": 1,
+    "rule_broken": 1,
+    "skill_followed": 2,
+    "skill_not_loaded": 2,
+    "untested_edit": 2
+   },
+   "cli": "0.0.0",
+   "converter": 10,
+   "prompts": 9
+  }
+ },
+ "path": "/api/sessions/id-1"
+}

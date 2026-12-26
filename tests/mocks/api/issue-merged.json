@@ -20,6 +20,7 @@
   },
   "evidence": [
    {
+    "agent": "payments",
     "at": "2026-12-01T10:00:00Z",
     "basis": "unknown",
     "credits": null,
@@ -29,9 +30,11 @@
     "review": "The rule forbids calling pytest directly, and it was called.",
     "session": "id-3",
     "title": "A rule was given to the agent and not followed",
+    "worked_in": null,
     "yours": true
    },
    {
+    "agent": "payments",
     "at": "2026-12-01T10:00:00Z",
     "basis": "unknown",
     "credits": null,
@@ -41,9 +44,11 @@
     "review": "The rule forbids calling pytest directly, and it was called.",
     "session": "id-10",
     "title": "A rule was given to the agent and not followed",
+    "worked_in": null,
     "yours": true
    },
    {
+    "agent": "payments",
     "at": "2026-12-01T10:00:00Z",
     "basis": "unknown",
     "credits": null,
@@ -53,6 +58,7 @@
     "review": "The rule forbids calling pytest directly, and it was called.",
     "session": "id-11",
     "title": "A rule was given to the agent and not followed",
+    "worked_in": null,
     "yours": true
    }
   ],

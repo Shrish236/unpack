@@ -124,6 +124,12 @@ class Worktrees:
             self._read()
             return next((self._made[p] for p in (folder, *folder.parents) if p in self._made), None)
 
+    def tree_of(self, path: Path) -> tuple[Path, Path] | None:
+        """(worktree, its repository) of a path in a worktree that this machine knew."""
+        with self._lock:
+            self._read()
+            return next(((p, self._made[p]) for p in path.parents if p in self._made), None)
+
     def find(self, folder: Path, text: str, starter: list[str]) -> Path | None:
         """The repository of a deleted folder. `starter`: the folders of the session that started this one."""
         named = Counter(m for m in _IN_GIT.findall(text) if (Path(m) / ".git").is_dir())

@@ -10,6 +10,7 @@ They need Postgres on `localhost:5432` (user `unpack`, password `unpackpass`), b
 | Folder | What it tests |
 | --- | --- |
 | `tests/test_*.py` | The laptop program and the shared core |
+| `tests/two_repos.py` | Two made-up repositories, one with an agent and one where it works, for all `test_two_repositories.py` |
 | `tests/server` | The server's API, worker, AI calls and GitHub, with a real database |
 | `tests/e2e` | Real server, worker, database and laptop program. Only Kiro and GitHub are made up. `test_browser.py` clicks through the website |
 | `web/tests` | Every page of the website, with stored server answers |

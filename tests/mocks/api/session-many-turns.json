@@ -5,6 +5,7 @@
   "capture_mode": "full",
   "corrections": 3,
   "credits": 0.081,
+  "custom_agent": null,
   "ended_at": "2026-12-01T10:00:00Z",
   "failed_calls": 1,
   "findings": [
@@ -23,6 +24,8 @@
     "id": "id-18",
     "judged_by": null,
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": null,
     "severity": "problem",
     "steps": [],
@@ -47,6 +50,8 @@
     "id": "id-19",
     "judged_by": null,
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": null,
     "severity": "problem",
     "steps": [
@@ -73,6 +78,8 @@
     "id": "id-20",
     "judged_by": null,
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": null,
     "severity": "problem",
     "steps": [
@@ -99,6 +106,8 @@
     "id": "id-21",
     "judged_by": null,
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": null,
     "severity": "problem",
     "steps": [
@@ -139,6 +148,7 @@
   "id": "id-9",
   "imported": false,
   "model": "claude-opus-4.8, claude-haiku-4.5",
+  "other_repos": [],
   "outcome": "not_done",
   "problems": 4,
   "repo": {
@@ -649,7 +659,7 @@
     "untested_edit": 2
    },
    "cli": "0.0.0",
-   "converter": 9,
+   "converter": 10,
    "prompts": 9
   }
  },

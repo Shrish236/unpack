@@ -5,6 +5,10 @@
   "capture_mode": "full",
   "corrections": 0,
   "credits": 0.041,
+  "custom_agent": {
+   "name": "payments",
+   "repo": "acme/shop"
+  },
   "ended_at": "2026-12-01T10:00:00Z",
   "failed_calls": 2,
   "findings": [
@@ -23,6 +27,8 @@
     "id": "id-16",
     "judged_by": "tier1",
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": {
      "has_fix": false,
      "id": "id-12",
@@ -54,6 +60,8 @@
     "id": "id-17",
     "judged_by": "tier1",
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": null,
     "severity": "problem",
     "steps": [
@@ -105,6 +113,7 @@
   "id": "id-3",
   "imported": false,
   "model": "m-1",
+  "other_repos": [],
   "outcome": "verified",
   "problems": 2,
   "repo": {
@@ -345,7 +354,7 @@
     "untested_edit": 2
    },
    "cli": "0.0.0",
-   "converter": 9,
+   "converter": 10,
    "prompts": 9
   }
  },

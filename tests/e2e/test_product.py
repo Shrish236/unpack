@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 
 import httpx
 
-from tests import replay
+from tests import replay, two_repos
 
 from .conftest import Computer, Stack, days_ago, issue_of, until
 
@@ -210,3 +212,37 @@ def test_a_request_that_is_turned_down_connects_nothing(shared: Stack, computer)
     assert web.post(f"/api/device-requests/{line.split()[-1]}", json={"approve": False}).status_code == 200
     out, _ = p.communicate(timeout=40)
     assert p.returncode == 1 and "turned down" in out and web.get("/api/devices").json() == []
+
+
+def test_an_agent_kept_in_one_repository_that_works_in_another(stack: Stack, computer) -> None:
+    laptop: Computer = computer("laptop", stack)
+    hub, shop = two_repos.both(laptop.home)
+    laptop.kiro.mkdir()
+    (laptop.home / "kiro").symlink_to(laptop.kiro)
+    laptop.unpack("setup", "--this-computer")
+    laptop.unpack("ai", "off")
+    for n in range(3):
+        log = two_repos.work(shop)
+        log.meta["createdAt"] = days_ago(4 - n)
+        folder = two_repos.write(laptop.home, [hub], log, f"sess_{n}")
+        for f in folder.iterdir():
+            os.utime(f, (time.time() - 1000,) * 2)
+    assert "sent 3" in laptop.unpack("sync")
+    web = stack.browser()
+    rows = web.get("/api/sessions").json()["sessions"]
+    assert {(r["repo"]["name"], r["custom_agent"]["name"], r["custom_agent"]["repo"]) for r in rows} == {("acme/shop", "fixer", "acme/agent-hub")}
+
+    def _problems() -> dict[str, str]:
+        found = {r["name"]: web.get(f"/api/repos/{r['id']}").json()["issues"] for r in web.get("/api/repos").json()}
+        return {name: next((i["target"] for i in issues if i["type"] == "rule_broken"), "") for name, issues in found.items()}
+    found = until(lambda: (p := _problems()) and all(p.values()) and p, why=lambda: stack.logs()[-3000:])
+    assert "legacy" in found["acme/agent-hub"] and "gen" in found["acme/shop"]
+
+    # The one that keeps the agent opts out. From then on, sessions that were opened in it stay on the laptop.
+    laptop.unpack("ignore", "acme/agent-hub")
+    log = two_repos.work(shop)
+    log.meta["createdAt"] = days_ago(0.5)
+    for f in two_repos.write(laptop.home, [hub], log, "sess_9").iterdir():
+        os.utime(f, (time.time() - 1000,) * 2)
+    laptop.unpack("sync")
+    assert len(web.get("/api/sessions").json()["sessions"]) == 3

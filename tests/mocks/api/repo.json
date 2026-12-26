@@ -1,8 +1,53 @@
 {
  "answer": {
+  "agents": [
+   {
+    "completed": 3,
+    "credits": 0.123,
+    "credits_per_completed": 0.041,
+    "credits_unknown": 0,
+    "here": true,
+    "home": "acme/shop",
+    "name": "payments",
+    "not_done": 0,
+    "outcome_unknown": 0,
+    "repos": [
+     {
+      "id": "id-4",
+      "name": "acme/shop",
+      "sessions": 3
+     }
+    ],
+    "sessions": 3,
+    "verified": 3,
+    "with_problems": 3
+   },
+   {
+    "completed": 4,
+    "credits": 0.205,
+    "credits_per_completed": 0.051,
+    "credits_unknown": 0,
+    "here": false,
+    "home": "",
+    "name": "",
+    "not_done": 1,
+    "outcome_unknown": 0,
+    "repos": [
+     {
+      "id": "id-4",
+      "name": "acme/shop",
+      "sessions": 5
+     }
+    ],
+    "sessions": 5,
+    "verified": 0,
+    "with_problems": 3
+   }
+  ],
   "ai": "Test (m)",
   "analysing": false,
   "checked": 8,
+  "elsewhere": 0,
   "enough": true,
   "figures_need": 3,
   "guidance": {
@@ -10,9 +55,24 @@
     {
      "available": 4,
      "broken": 3,
+     "by_agent": [
+      {
+       "agent": "payments",
+       "available": 3,
+       "broken": 3,
+       "loaded": 3
+      },
+      {
+       "agent": "",
+       "available": 1,
+       "broken": 0,
+       "loaded": 1
+      }
+     ],
      "checked": 4,
      "kind": "steering",
      "loaded": 4,
+     "not_opened": 0,
      "path": ".kiro/steering/rules.md",
      "rules": 7,
      "size": 230,
@@ -25,9 +85,18 @@
     {
      "available": 3,
      "broken": 0,
+     "by_agent": [
+      {
+       "agent": "payments",
+       "available": 3,
+       "broken": 0,
+       "loaded": 3
+      }
+     ],
      "checked": 0,
      "kind": "skill",
      "loaded": 3,
+     "not_opened": 0,
      "path": ".kiro/skills/add-discount/SKILL.md",
      "rules": 3,
      "size": 98,
@@ -42,14 +111,24 @@
      "broken": 0,
      "kind": "skill",
      "loaded": 0,
+     "not_opened": 0,
      "path": ".kiro/skills/deep/er/invoice/SKILL.md"
     },
     {
      "available": 3,
      "broken": 0,
+     "by_agent": [
+      {
+       "agent": "payments",
+       "available": 3,
+       "broken": 0,
+       "loaded": 0
+      }
+     ],
      "checked": 0,
      "kind": "skill",
      "loaded": 0,
+     "not_opened": 0,
      "path": ".kiro/skills/release/SKILL.md",
      "rules": 1,
      "size": 20,

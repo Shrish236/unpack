@@ -17,11 +17,12 @@ from unpack_core.shell import as_run
 
 from ..config import settings
 from ..jobs.queue import enqueue
-from ..models import Issue, PullRequest, Session, SessionFinding
+from ..models import Issue, PullRequest, Repo, Session, SessionFinding
 from ..security import new_id
 from .compare import effect
 from .ingest import HABITS, group_key, level_of, target_of
 from .overview import queue_overview
+from .scope import full_name, local, touching
 
 TITLES = {
     "rule_broken": "A written rule is not followed",
@@ -86,19 +87,22 @@ def _detail(items: list[Any], total: int, more: int) -> dict[str, Any]:
 async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
     """Bring a repo's issues in line with its sessions. Returns the issues that need a suggested fix."""
     await db.execute(text("SELECT pg_advisory_xact_lock(7002, :r)"), {"r": repo_id % 2**31})
+    repo = await db.get(Repo, repo_id)
+    if repo is None:
+        return []
     rows = (await db.execute(
         select(SessionFinding.id.label("finding_id"), SessionFinding.group_key, SessionFinding.body, Session.id, Session.user_id, Session.started_at, Session.credits,
                Session.guidance)
         .join(Session, Session.id == SessionFinding.session_id)
-        .where(Session.repo_id == repo_id, SessionFinding.marked_wrong.is_(False))
+        .where(SessionFinding.repo_id == repo_id, SessionFinding.marked_wrong.is_(False))
         .order_by(Session.started_at, SessionFinding.id)
     )).all()
-    total = (await db.execute(select(func.count()).select_from(Session).where(Session.repo_id == repo_id, Session.finished.is_(True)))).scalar_one()
+    total = (await db.execute(select(func.count()).select_from(Session).where(touching(repo_id), Session.finished.is_(True)))).scalar_one()
     often = max(settings.ISSUE_MIN_SESSIONS, math.ceil(total * SHARE))
     known = {i.group_key: i for i in (await db.execute(select(Issue).where(Issue.repo_id == repo_id))).scalars()}
     groups: dict[str, list[Any]] = defaultdict(list)
     for r in rows:
-        f = Finding.model_validate(r.body)
+        f = local(Finding.model_validate(r.body), full_name(repo))
         key = group_key(repo_id, f)
         if key != r.group_key:  # stored by an older version, which told problems apart in another way
             await db.execute(update(SessionFinding).where(SessionFinding.id == r.finding_id).values(group_key=key))

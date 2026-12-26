@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .schema import EXT, UNKNOWN
-from .shell import ShellFacts, read_shell, relative
+from .shell import ShellFacts, read_shell, relative, with_home
 
 _OLD_KEYS = ("oldStr", "old_string", "old_str", "oldText", "old_text", "old_content")
 _NEW_KEYS = ("newStr", "new_string", "new_str", "newText", "new_text", "new_content")
@@ -85,7 +85,10 @@ class Timeline:
     session_id: str
     events: list[Event]
     turns: list[dict[str, Any]]
-    root: str = ""
+    root: str = ""  # of the repository where the work happened. Paths in it are relative
+    cwd: str = ""  # the folder that was opened
+    repos: list[dict[str, Any]] = field(default_factory=list)  # other repositories the session had to do with: {root, name}. Their paths read "name:path"
+    agent_repo: str = ""  # the one that the custom agent's own file is kept in, if it isn't the one above
     agent: str = ""
     model: str = ""
     complete: bool = False
@@ -116,7 +119,28 @@ class Timeline:
         return {t["turn"] for t in self.turns if t.get("copied")}
 
     def relative(self, path: str) -> str:
-        return relative(path, "", self.root) if path.startswith("/") else path
+        return name_path(relative(path, "", self.root), self.repos) if path.startswith("/") else path
+
+    def seen_by(self, item: dict[str, Any], *, own_only: bool = False) -> list[Event]:
+        """The events that a guidance file has a say in. A repository's file speaks of what happens in that repository. What a custom agent
+        brings along goes with it wherever it works (`everywhere`), unless `own_only`."""
+        if not self.repos:
+            return self.events
+        own, anywhere = str(item.get("repo") or ""), item.get("scope") == "global" or (bool(item.get("everywhere")) and not own_only)
+        return [self._as_seen(e, own, anywhere) for e in self.events]
+
+    def _as_seen(self, e: Event, own: str, anywhere: bool) -> Event:
+        def _from(path: str) -> str | None:
+            repo, rest = split_name(path, self.repos)
+            return rest if anywhere or repo == own else None
+
+        out = replace(e, reads=[p for x in e.reads if (p := _from(x)) is not None],
+                      changes=[replace(c, path=p) for c in e.changes if (p := _from(c.path)) is not None])
+        if e.shell and not anywhere:
+            here = [split_name(f, self.repos)[0] == own for f in e.shell.ran_in]
+            out.shell = replace(e.shell, segments=[s for s, ok in zip(e.shell.segments, here, strict=True) if ok],
+                                installs=e.shell.installs if any(here) else [])
+        return out
 
     def users(self) -> list[Event]:
         return [e for e in self.events if e.kind == "user"]
@@ -186,6 +210,28 @@ class Timeline:
         return any(not s["log_found"] or s["edits"] for s in self.subagents)
 
 
+def name_path(path: str, repos: list[dict[str, Any]]) -> str:
+    """A path outside the main repository, told by the repository it lies in. `repos` holds {root, name}; no name means the main one."""
+    for r in sorted(repos, key=lambda r: -len(r["root"])):  # one may lie inside another
+        if path == r["root"] or path.startswith(r["root"] + "/"):
+            rest = path[len(r["root"]) + 1:] or "."
+            return f"{r['name']}:{rest}" if r["name"] else rest
+    return path
+
+
+def _inside(repos: list[dict[str, Any]], root: str) -> list[dict[str, Any]]:
+    """Those that lie inside the main repository, as they are told from there."""
+    return [r | {"root": short} for r in repos if r["name"] and root and not (short := relative(r["root"], "", root)).startswith("/") and short != "."]
+
+
+def split_name(path: str, repos: list[dict[str, Any]]) -> tuple[str, str]:
+    """(repository, path in it). The repository is empty for the main one, and for a path outside all of them."""
+    for r in repos:
+        if r["name"] and path.startswith(r["name"] + ":"):
+            return r["name"], path[len(r["name"]) + 1:]
+    return "", path
+
+
 def _pick(args: dict[str, Any], keys: tuple[str, ...]) -> str | None:
     for k in keys:
         if isinstance(args.get(k), str):
@@ -222,7 +268,7 @@ def _text(parts: list[dict[str, Any]] | None) -> str:
     return "\n".join(p.get("text") or "" for p in parts or [] if p.get("type") == "text").strip()
 
 
-def _action_event(step: dict[str, Any], a: dict[str, Any], turn: int, root: str) -> Event:
+def _action_event(step: dict[str, Any], a: dict[str, Any], turn: int, root: str, opened: str, home: str) -> Event:
     ext = (a.get("extensions") or {}).get(EXT, {})
     canon = a.get("canonical") or {}
     kind = canon.get("type") or ""
@@ -238,12 +284,12 @@ def _action_event(step: dict[str, Any], a: dict[str, Any], turn: int, root: str)
     if ext.get("loaded_path") and not e.failed and not e.denied:
         e.loaded_path = relative(ext["loaded_path"], "", root) if ext["loaded_path"].startswith("/") else ext["loaded_path"]
     if body.get("path"):
-        e.path = relative(body["path"], root, root)
-    cwd = relative(body.get("cwd") or root, root, "") if kind == "shell_command" else root
+        e.path = relative(body["path"], opened, root)
+    cwd = relative(body.get("cwd") or opened, opened, "") if kind == "shell_command" else opened
     if kind == "shell_command":
         e.kind = "shell"
         e.command = body.get("command", "")
-        e.shell = read_shell(e.command, e.output, body.get("exit_code"), cwd=cwd, root=root)
+        e.shell = read_shell(with_home(e.command, home), e.output, body.get("exit_code"), cwd=cwd, root=root)
         e.reads = e.shell.reads
         e.read_part = dict(e.shell.read_parts)
         if not e.failed and not e.denied and e.finished:
@@ -254,14 +300,14 @@ def _action_event(step: dict[str, Any], a: dict[str, Any], turn: int, root: str)
                 e.changes += [Change(src, None, None, deleted=True), Change(dst, None, None)]
     elif kind == "file_read":
         e.kind = "read"
-        path = relative(body.get("path", ""), root, root)
+        path = relative(body.get("path", ""), opened, root)
         e.reads = [path]
         start, end = body.get("line_start"), body.get("line_end")
         e.read_part = {path: "" if start is None and end is None else f"{start}-{end}"}
     elif kind in ("file_write", "file_delete", "file_move"):
         e.kind = "edit"
         if not e.failed and not e.denied and e.finished:
-            e.changes = _changes(kind, body, args, root, root)
+            e.changes = _changes(kind, body, args, opened, root)
     elif kind in ("file_search", "file_list", "search", "web_fetch"):
         e.kind = "search"
     elif kind == "skill_activate":
@@ -272,8 +318,22 @@ def _action_event(step: dict[str, Any], a: dict[str, Any], turn: int, root: str)
     return e
 
 
-def build_timeline(atif_text: str) -> Timeline:
-    """Flatten an ATIF document (NDJSON text). The first trajectory is the session itself."""
+def _name_event(e: Event, repos: list[dict[str, Any]]) -> None:
+    def _n(path: str) -> str:
+        return name_path(path, repos)
+
+    e.path, e.loaded_path, e.reads = _n(e.path), _n(e.loaded_path), [_n(p) for p in e.reads]
+    e.read_part = {_n(p): v for p, v in e.read_part.items()}
+    for c in e.changes:
+        c.path = _n(c.path)
+    if s := e.shell:
+        s.reads, s.writes, s.deletes, s.ran_in = ([_n(p) for p in x] for x in (s.reads, s.writes, s.deletes, s.ran_in))
+        s.moves = [(_n(a), _n(b)) for a, b in s.moves]
+        s.read_parts, s.written_text = {_n(p): v for p, v in s.read_parts.items()}, {_n(p): v for p, v in s.written_text.items()}
+
+
+def build_timeline(atif_text: str, home: str = "") -> Timeline:
+    """Flatten an ATIF document (NDJSON text). The first trajectory is the session itself. `home`: the person's home folder, if known."""
     heads: dict[str, dict[str, Any]] = {}
     steps: dict[str, list[dict[str, Any]]] = {}
     for line in atif_text.split("\n"):
@@ -291,9 +351,13 @@ def build_timeline(atif_text: str) -> Timeline:
     head = heads[main_id]
     ext = (head.get("extensions") or {}).get(EXT, {})
     envs = head.get("environments") or [{}]
-    root = envs[0].get("cwd") or ""
+    opened = envs[0].get("cwd") or ""
+    places = ext["places"] if isinstance(ext.get("places"), dict) else {}
+    root, home = str(places.get("root") or opened), str(places.get("home") or home)
+    repos = sorted(({"root": str(r["root"]), "name": str(r.get("name") or "")} for r in places.get("repos") or [] if r.get("root")), key=lambda r: -len(r["root"]))
+    repos += _inside(repos, root)
     tl = Timeline(
-        session_id=main_id, events=[], turns=ext.get("turns") or [], root=root,
+        session_id=main_id, events=[], turns=ext.get("turns") or [], root=root, cwd=opened, repos=repos, agent_repo=str(places.get("agent_repo") or ""),
         agent=head.get("agent", {}).get("name", ""),
         model=(head.get("agent", {}).get("model") or {}).get("name", ""),
         complete=head.get("status") == "completed",
@@ -304,13 +368,17 @@ def build_timeline(atif_text: str) -> Timeline:
         run=ext["run"] if isinstance(ext.get("run"), dict) else {},
     )
     for s in steps[main_id]:
-        tl.events += _step_events(s, root)
+        tl.events += _step_events(s, root, opened, home)
+    for e in tl.events if repos else []:
+        _name_event(e, repos)
     for e in tl.events:  # a person can still step in while such a session works
         e.by_program = e.kind == "user" and tl.automatic and e.note != "mid_turn_message"
     for tid, sub in heads.items():
         if tid == main_id:
             continue
-        sub_events = [e for s in steps[tid] for e in _step_events(s, root)]
+        sub_events = [e for s in steps[tid] for e in _step_events(s, root, opened, home)]
+        for e in sub_events:
+            _name_event(e, repos)
         tl.subagents.append({
             "id": tid, "name": sub.get("agent", {}).get("name", ""),
             "log_found": bool((sub.get("extensions") or {}).get(EXT, {}).get("log_found", True)),
@@ -320,7 +388,7 @@ def build_timeline(atif_text: str) -> Timeline:
     return tl
 
 
-def _step_events(s: dict[str, Any], root: str) -> list[Event]:
+def _step_events(s: dict[str, Any], root: str, opened: str, home: str) -> list[Event]:
     ext = (s.get("extensions") or {}).get(EXT, {})
     turn = int(ext.get("turn") or 0)
     base: dict[str, Any] = {
@@ -341,7 +409,7 @@ def _step_events(s: dict[str, Any], root: str) -> list[Event]:
                 out.append(Event(kind="thinking", text=(p.get("reasoning") or {}).get("text") or "", **base))
         if text:
             out.append(Event(kind="say", text=text, **base))
-        out += [_action_event(s, a, turn, root) for a in s.get("actions") or []]
+        out += [_action_event(s, a, turn, root, opened, home) for a in s.get("actions") or []]
     if out and ext.get("credits_so_far") is not None:
         out[-1].credits_so_far = float(ext["credits_so_far"])
     return out

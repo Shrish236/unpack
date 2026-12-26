@@ -69,9 +69,10 @@ def skill_use(tl: Timeline, ws: Workspace) -> list[dict[str, Any]]:
         if not _by_description(item):
             continue
         at = loaded_at(tl, item)
-        if item.get("loads") == "on_request" and not at:
+        if (item.get("loads") == "on_request" or item.get("not_opened")) and not at:
             continue  # this session's agent was not told about it, as far as anyone knows
-        row: dict[str, Any] = {"name": item["name"], "path": item["path"], "content_hash": item.get("content_hash", ""),
+        afar = {"file": item["path"]} if item.get("repo") else {}  # tells which repository the skill is from
+        row: dict[str, Any] = {"afar": afar, "name": item["name"], "path": item["path"], "content_hash": item.get("content_hash", ""),
                                "state": "never_loads" if item.get("loads") == "never" else "not_loaded", "why": explain(item),
                                "loaded_at_step": at.step if at else None}
         if item.get("given_by"):  # in full and in every session, so it may have nothing to do with this one
@@ -99,14 +100,14 @@ def skill_followed(tl: Timeline, ws: Workspace) -> list[Finding]:
                 type="skill_loaded_late", check="skill_followed", check_version=2,
                 title=f"The skill {row['name']} was loaded after files were already changed",
                 target=row["name"], steps=[*row["work_before"], row["loaded_at_step"]][:200], severity="info",
-                data={"file_version": row["content_hash"]},
+                data={"file_version": row["content_hash"]} | row["afar"],
             ))
         if row.get("missing") and tl.complete:
             out.append(Finding(
                 type="skill_partly_followed", check="skill_followed", check_version=2,
                 title=f"{len(row['missing'])} of {row['steps']} checkable steps of the skill {row['name']} were not done",
                 detail="; ".join(row["missing"])[:2000], target=row["name"], steps=[row["loaded_at_step"]],
-                severity="question", data={"missing": row["missing"][:20], "file_version": row["content_hash"]},
+                severity="question", data={"missing": row["missing"][:20], "file_version": row["content_hash"]} | row["afar"],
             ))
     return out
 
@@ -118,7 +119,7 @@ def skill_not_loaded(tl: Timeline, ws: Workspace) -> list[Finding]:
         return []
     out = []
     for item in ws.guidance:
-        if not _by_description(item) or item.get("loads") in ("never", "on_request") or loaded_at(tl, item):
+        if not _by_description(item) or item.get("not_opened") or item.get("loads") in ("never", "on_request") or loaded_at(tl, item):
             continue
         name_words = _words(item["name"].replace("-", " ").replace("_", " "))
         about = _words(item.get("description") or "") | name_words
