@@ -43,6 +43,8 @@ def guidance_setup(tl: Timeline, ws: Workspace) -> list[Finding]:
     """A file the agent can never get, or gets at the wrong times, because of how it is written."""
     out = []
     for item in ws.guidance:
+        if item.get("not_opened"):
+            continue  # nobody tried to load it
         why = explain(item)
         never = item.get("loads") == "never"
         if not why or item["problem"] in NO_PROBLEM or (never and loaded_at(tl, item)):  # the log shows that the agent did get it
@@ -64,17 +66,20 @@ def guidance_not_given(tl: Timeline, ws: Workspace) -> list[Finding]:
         return []  # it isn't known what this agent gets, this log doesn't record loading, or nothing was loaded at all
     out = []
     always = [i for i in ws.guidance if i.get("loads") == "always" and i.get("scope") == "workspace" and i.get("kind") == "steering"]
-    always = [i for i in always if not i.get("given_by")]
+    always = [i for i in always if not i.get("given_by") and not i.get("not_opened")]
     given = {i["path"] for i in always if loaded_at(tl, i)}
+    from_repo = {i.get("repo") for i in always if i["path"] in given}  # whether every opened folder loads is not known
     for item in always:
-        if given and item["path"] not in given and not item.get("came_later"):
+        if item.get("repo") in from_repo and item["path"] not in given and not item.get("came_later"):
             out.append(_finding("guidance_not_given", "guidance_not_given", item, f"{item['path']} should load every time, and was not loaded"))
     # Only the file tools trigger a pattern. A file seen through a shell command does not.
-    touched = [(e, p) for e in tl.events if e.kind in ("read", "edit") and e.finished and not e.failed and not e.denied
-               for p in [*e.reads, *(c.path for c in e.changes)]]
+    def _touched(item: dict[str, Any]) -> list[tuple[Event, str]]:
+        return [(e, p) for e in tl.seen_by(item, own_only=True) if e.kind in ("read", "edit") and e.finished and not e.failed and not e.denied
+                for p in [*e.reads, *(c.path for c in e.changes)]]
     for item in ws.guidance:
-        if item.get("loads") != "on_match" or item.get("came_later") or loaded_at(tl, item):
+        if item.get("loads") != "on_match" or item.get("came_later") or item.get("not_opened") or loaded_at(tl, item):
             continue
+        touched = _touched(item)
         patterns = item.get("patterns") or []
         if hit := next(((e, p) for e, p in touched if covers(patterns, p)), None):
             if tl.complete:

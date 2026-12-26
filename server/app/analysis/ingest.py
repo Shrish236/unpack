@@ -16,7 +16,7 @@ from unpack_core.ai.problems import KINDS as PROBLEM_KINDS
 from unpack_core.checks import check_versions, run_checks
 from unpack_core.checks.loading import loaded_at
 from unpack_core.checks.skills import mcp_use
-from unpack_core.guidance import explain
+from unpack_core.guidance import DEFAULT_AGENTS, explain
 from unpack_core.kiro_transcript import sanitize_for_pg
 from unpack_core.schema import (
     EXT,
@@ -36,9 +36,20 @@ from unpack_core.workspace import Workspace
 from ..config import settings
 from ..errors import ApiError
 from ..jobs.queue import enqueue
-from ..models import Device, GuidanceFile, Member, Repo, Session, SessionFinding, Team, User
+from ..models import (
+    Device,
+    GuidanceFile,
+    Member,
+    Repo,
+    Session,
+    SessionFinding,
+    SessionRepo,
+    Team,
+    User,
+)
 from ..security import keyed_hash, new_id
 from ..storage.blobs import blobs
+from .scope import full_name, local, owner_of, strip
 
 
 class RepoIn(BaseModel):
@@ -68,12 +79,21 @@ class GuidanceIn(BaseModel):
     problem_detail: str | None = Field(default="", max_length=500)
     came_later: bool | None = None
     given_by: str | None = Field(default=None, max_length=200)
+    repo: str | None = Field(default=None, max_length=401)  # another one than where the work happened; `path` then begins with it
+    not_opened: bool | None = None
+    everywhere: bool | None = None
 
 
 class CommandsIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
     make: list[str] | None = Field(default=None, max_length=2000)
     scripts: list[str] | None = Field(default=None, max_length=2000)
+
+
+class OtherRepoIn(RepoIn):
+    opened: bool = False
+    changed: int = Field(default=0, ge=0)
+    commands: CommandsIn | None = None
 
 
 class Upload(BaseModel):
@@ -84,6 +104,8 @@ class Upload(BaseModel):
     agent: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,30}$")
     revision: int = Field(ge=1, lt=2**62)
     repo: RepoIn
+    others: list[OtherRepoIn] = Field(default_factory=list, max_length=200)
+    agent_repo: str = Field(default="", max_length=401)
     capture_mode: Literal["full", "metadata"]
     finished: bool
     imported: bool = False
@@ -182,9 +204,12 @@ def _figures(up: Upload) -> dict[str, Any]:
         return t if t.tzinfo else t.replace(tzinfo=UTC)
 
     try:
-        tools, models = tools_used(up.session), build_timeline(up.session).models
+        tl = build_timeline(up.session)
+        tools, models, agents = tools_used(up.session), tl.models, [a[:200] for a in tl.agents[:20]]
     except (KeyError, TypeError, AttributeError):
-        tools, models = None, []
+        tools, models, agents = None, [], []
+    others = [{"name": f"{o.owner}/{o.name}", "changed": o.changed, "opened": o.opened} for o in up.others]
+    custom = any(a not in DEFAULT_AGENTS for a in agents)
     run = ((head.get("extensions") or {}).get(EXT) or {}).get("run")
     run = run if isinstance(run, dict) and run.get("kind") in RUN_KINDS else {}
     started = min(_time(head.get("start_time")) or datetime.now(UTC), datetime.now(UTC) + timedelta(minutes=5))
@@ -192,6 +217,7 @@ def _figures(up: Upload) -> dict[str, Any]:
         "title": head.get("title"), "model": ", ".join(str(m)[:200] for m in models[:10]) or "unknown",
         "started_at": started, "ended_at": _time(head.get("end_time")) or _time(last), "tools": tools,
         "run_kind": "likely_program" if run.get("kind", "person") == "person" and up.summary.started_by == "program" else run.get("kind", "person"), "run_id": str(run["run_id"])[:200] if run.get("run_id") else None, "run": run or None,
+        "places": {"agents": ["" if a in DEFAULT_AGENTS else a for a in agents] if custom else [], "agent_repo": up.agent_repo, "others": others} if custom or others else None,
     }
 
 
@@ -216,7 +242,8 @@ def guidance_used(up: Upload) -> dict[str, Any] | None:
     for g in up.guidance:
         used = loaded_at(tl, g.model_dump()) is not None
         out[g.path] = {"hash": g.content_hash, "loaded": used, "kind": g.kind, "scope": g.scope, "name": g.name,
-                       "loads": g.loads, "why": explain(g.model_dump()), "given_by": g.given_by}
+                       "loads": g.loads, "why": explain(g.model_dump()), "given_by": g.given_by,
+                       **({"repo": g.repo} if g.repo else {}), **({"not_opened": True} if g.not_opened and not used else {})}
     return out
 
 
@@ -241,16 +268,19 @@ def prepare(raw: bytes) -> tuple[Upload, dict[str, Any], dict[str, Any] | None]:
     return up, sanitize_for_pg(_figures(up)), sanitize_for_pg(guidance_used(up))
 
 
+def _takes(team: Team, repo: RepoIn) -> bool:
+    owners = {str(o).lower() for o in team.repo_owners or []}
+    return not owners or repo.owner.lower() in owners
+
+
 async def _team_for(db: AsyncSession, device: Device, user: User, repo: RepoIn) -> Team:
     """The machine's team if the user is still a member and the team takes this repo. Otherwise the personal space."""
     from ..deps import personal_team
 
     if device.team_id is not None:
         team = await db.get(Team, device.team_id)
-        if team is not None and await db.get(Member, (team.id, user.id)) is not None:
-            owners = {str(o).lower() for o in team.repo_owners or []}
-            if not owners or repo.owner.lower() in owners:
-                return team
+        if team is not None and _takes(team, repo) and await db.get(Member, (team.id, user.id)) is not None:
+            return team
     return await personal_team(db, user)
 
 
@@ -272,6 +302,8 @@ async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, 
     user = await db.get(User, device.user_id)
     assert user is not None
     await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"{user.id}:{up.agent}:{external_id}"})
+    if up.others:  # two such uploads could each hold one repository and wait for the other
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"several repositories:{device.team_id or f'user {user.id}'}"})
     row = (await db.execute(select(Session).where(
         Session.user_id == user.id, Session.agent == up.agent, Session.external_id == external_id))).scalar_one_or_none()
     if row is not None and row.revision >= up.revision:
@@ -284,7 +316,7 @@ async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, 
     else:
         team = await _team_for(db, device, user, up.repo)
         repo = await _repo(db, team, up.repo)
-    old_repo = row.repo_id if row is not None else None
+    before = await repos_of(db, row) if row is not None else set()
     old_blob = row.blob if row is not None else None
     blob = blobs.write(team.id, {"session": up.session, "guidance": [g.model_dump() for g in up.guidance] if up.guidance is not None else None})
     s = up.summary
@@ -303,19 +335,45 @@ async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, 
     if up.commands is not None and not up.imported:
         repo.commands = up.commands.model_dump()
     await db.flush()
+    known = await _link(db, row, team, repo, up)
     await save_findings(db, row, up.findings)
     for g in up.guidance or []:
-        if g.scope == "workspace" and up.capture_mode == "full":  # personal files stay with their owner
-            add = pg_insert(GuidanceFile).values(repo_id=repo.id, path=g.path, content_hash=g.content_hash, body=g.model_dump())
+        its = known.get((g.repo or full_name(repo)).lower())
+        if g.scope == "workspace" and up.capture_mode == "full" and its is not None:  # personal files stay with their owner
+            path = strip(g.path, g.repo) if g.repo else g.path
+            body = g.model_dump(exclude={"repo", "not_opened", "everywhere"}) | {"path": path}
+            add = pg_insert(GuidanceFile).values(repo_id=its, path=path, content_hash=g.content_hash, body=body)
             # The same file may have been sent before by a version of Unpack that did not say how it loads.
             await db.execute(add.on_conflict_do_nothing() if g.loads is None else add.on_conflict_do_update(
                 constraint="uq_guidance_version", set_={"body": add.excluded.body}))
-    await queue_grouping(db, repo.id)
-    if old_repo is not None and old_repo != repo.id:
-        await queue_grouping(db, old_repo)
+    for r in sorted(before | await repos_of(db, row)):
+        await queue_grouping(db, r)
     await db.commit()
     blobs.delete(old_blob)
     return row, True
+
+
+async def _link(db: AsyncSession, row: Session, team: Team, repo: Repo, up: Upload) -> dict[str, int]:
+    """Notes the other repositories of a session, in its own team: whoever may see the session's results may see theirs. One that the team
+    doesn't take is only named to the session's owner. Returns those that are kept here, by name."""
+    known, agent = {full_name(repo).lower(): repo.id}, up.agent_repo.lower()
+    for o in up.others:
+        if team.personal_user_id is None and not _takes(team, o):
+            continue
+        other = await _repo(db, team, o)
+        known[f"{o.owner}/{o.name}".lower()] = other.id
+        if o.commands is not None and not up.imported:
+            other.commands = o.commands.model_dump()
+    await db.execute(delete(SessionRepo).where(SessionRepo.session_id == row.id))
+    links = {i: name == agent for name, i in known.items() if i != repo.id or name == agent}
+    for i in sorted(links):
+        await db.execute(pg_insert(SessionRepo).values(session_id=row.id, repo_id=i, agent=links[i]))
+    return known
+
+
+async def repos_of(db: AsyncSession, row: Session) -> set[int]:
+    """All the repositories that a session counts in."""
+    return {row.repo_id, *(await db.execute(select(SessionRepo.repo_id).where(SessionRepo.session_id == row.id))).scalars()}
 
 
 def level_of(kind: str, severity: str, verdict: str) -> str | None:
@@ -346,10 +404,16 @@ async def save_findings(db: AsyncSession, row: Session, findings: list[Finding])
     wrong = set((await db.execute(select(SessionFinding.key).where(
         SessionFinding.session_id == row.id, SessionFinding.marked_wrong.is_(True)))).scalars())
     await db.execute(delete(SessionFinding).where(SessionFinding.session_id == row.id))
+    kept = {full_name(r): r.id for r in (await db.execute(select(Repo).where(Repo.id.in_(await repos_of(db, row))))).scalars()}
+    others = {str(o["name"]).lower(): None for o in (row.places or {}).get("others", [])} | {n.lower(): i for n, i in kept.items()}
+    name_of = {i: n for n, i in kept.items()}
     for f in findings:
+        repo_id = owner_of(f, others, row.repo_id)
+        shown = local(f, name_of[repo_id]) if repo_id is not None else f
         db.add(SessionFinding(
+            repo_id=repo_id,
             public_id=new_id(), session_id=row.id, key=f.key, type=f.type, severity=f.severity, confidence=f.confidence, verdict=f.verdict,
-            credits=f.cost.credits, group_key=group_key(row.repo_id, f), body=f.model_dump(), marked_wrong=f.key in wrong,
+            credits=f.cost.credits, group_key=group_key(repo_id or 0, shown), body=f.model_dump(), marked_wrong=f.key in wrong,
         ))
     row.problems = sum(counts(f) and f.key not in wrong for f in findings)
 
@@ -381,7 +445,8 @@ async def recheck(db: AsyncSession, row: Session) -> bool:
     await save_findings(db, row, merged)
     row.versions = {**(row.versions or {}), "checks": check_versions()}
     row.tools = tools_used(data["session"])
-    await queue_grouping(db, row.repo_id)
+    for r in sorted(await repos_of(db, row)):
+        await queue_grouping(db, r)
     return True
 
 

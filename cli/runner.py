@@ -32,7 +32,7 @@ from unpack_core.ai.review import (
 from unpack_core.ai.summary import ai_summary, code_summary
 from unpack_core.ai.turns import read_turns
 from unpack_core.checks import check_versions, run_checks
-from unpack_core.guidance import for_agents
+from unpack_core.guidance import Agents, covers
 from unpack_core.kiro_atif import CONVERTER_VERSION, convert_kiro_session, rfc3339
 from unpack_core.schema import (
     FINDING_FORMAT,
@@ -50,24 +50,24 @@ from unpack_core.workspace import Workspace, read_repo_facts
 from . import __version__, paths
 from .git_info import commit_at, current_branch
 from .kiro.ai import AT_ONCE, DAILY_CREDITS, KiroAI
+from .kiro.given import KINDS, combine
 from .kiro.origins import Origins
 from .kiro.sessions import (
-    Project,
-    find_project,
     is_internal_eval_path,
     read_session,
     read_unpack_yml_mode,
     session_logs,
     starter_places,
 )
+from .kiro.where import Other, Where, locate
 from .kiro.worktrees import Worktrees
-from .store import Store
+from .store import OF_REPO, Store
 
 log = logging.getLogger("unpack.runner")
 IDLE_SECONDS = 15 * 60
+OPTED_OUT = "repository opted out"
 IMPORT_DAYS = 90  # `unpack days` changes it
 AI_REST_SECONDS = 10 * 60
-KINDS = ("steering", "skills", "repo_docs", "agent_docs")
 
 
 def strip_text(findings: list[Finding], summary: SessionSummary) -> None:
@@ -81,7 +81,7 @@ def strip_text(findings: list[Finding], summary: SessionSummary) -> None:
     summary.files_changed, summary.check_ideas, summary.turn_notes = [], [], []
 
 
-def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
+def snapshot_at(root: Path, when: float, listed: Agents | None = None) -> dict[str, Any] | None:
     """Guidance as it was committed at a past time. None when git can't tell."""
     def _git(*args: str) -> bytes | None:
         res = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=20, check=False)
@@ -91,7 +91,8 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
     if not rev:
         return None
     names = (_git("ls-tree", "-r", "--name-only", "-z", rev) or b"").decode(errors="replace").split("\0")
-    wanted = [n for n in names if n.startswith((".kiro/agents/", ".kiro/steering/", ".kiro/skills/", ".agents/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")]
+    wanted = [n for n in names if n.startswith((".kiro/agents/", ".kiro/steering/", ".kiro/skills/", ".agents/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")
+              or any(covers(patterns, n) for agent in (listed or {}).values() for patterns in agent.values())]
     with tempfile.TemporaryDirectory() as tmp:
         if wanted:
             data = _git("archive", "--format=tar", rev, "--", *wanted[:300])
@@ -100,7 +101,7 @@ def snapshot_at(root: Path, when: float) -> dict[str, Any] | None:
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                 tar.extractall(tmp, filter="data")
         # Personal guidance files have no history, so they are left out rather than guessed. Personal agents may list a skill of the repository.
-        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none/.kiro", agents_dir=Path.home() / ".kiro")
+        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none/.kiro", agents_dir=Path.home() / ".kiro", listed=listed)
 
 
 def _outdated(item: dict[str, Any]) -> bool:
@@ -147,7 +148,7 @@ class Runner:
         self._pool = ThreadPoolExecutor(AT_ONCE, thread_name_prefix="review")
         self._stop = threading.Event()
         self._no_ai = False  # it could not be used in this round
-        self._repo_of: dict[tuple[str, ...], str] = {}
+        self._repos_of: dict[tuple[str, int], set[str]] = {}
         self.worktrees = Worktrees(kiro_dir)
         self.origins = Origins(kiro_dir)
         self.started = float(store.note("first_run") or 0)
@@ -179,7 +180,7 @@ class Runner:
         """Why a repository is not looked at; empty if it is."""
         own = paths.load_config()  # `unpack ignore` counts at once, also for a session that is being read
         if repo.lower() in {str(r).lower() for r in (*self.settings.get("excluded_repos", []), *own.get("excluded_repos", []))}:
-            return "repository opted out"
+            return OPTED_OUT
         only = {str(r).lower() for r in own.get("only_repos") or self.settings.get("only_repos", [])}
         return "repository not chosen" if only and repo.lower() not in only else ""
 
@@ -193,22 +194,35 @@ class Runner:
         new = [self.too_old(mtime) for folder, _, mtime in session_logs(self.kiro_dir) if str(folder) not in known]
         return new.count(False), new.count(True)
 
-    def _in_focus(self, folder: Path) -> bool:
+    def _in_focus(self, folder: Path, size: int) -> bool:
         if self.focus is None:
             return True
-        try:
-            meta = json.loads((folder / "session.json").read_text(encoding="utf-8", errors="replace"))
-            places = tuple(str(p) for p in meta.get("workspacePaths") or [] if p)
-        except (OSError, ValueError, AttributeError):
-            return False
-        if places not in self._repo_of:
-            project = find_project(list(places), lambda: (folder / "messages.jsonl").read_text(encoding="utf-8", errors="replace"),
-                                   self.worktrees, lambda: starter_places(folder, meta))
-            name = f"{project.ref['owner']}/{project.ref['name']}".lower()
-            if project.kind != "repo" or len(places) > 1:
-                return name == self.focus  # another session in the same folder may belong elsewhere
-            self._repo_of[places] = name
-        return self._repo_of[places] == self.focus
+        if (folder.name, size) not in self._repos_of:
+            read = read_session(folder)
+            if read is None:
+                return False
+            where = self._locate(folder, *read)
+            self._repos_of[folder.name, size] = {n.lower() for n in (where.name, where.agent_repo, *(o.name for o in where.others)) if n}
+        return self.focus in self._repos_of[folder.name, size]
+
+    def _locate(self, folder: Path, meta: dict[str, Any], lines: list[str], subs: dict[str, list[str]], seen: list[str] | None = None) -> Where:
+        places = [str(p) for p in meta.get("workspacePaths") or [] if p]
+        return locate(places, meta, lines, subs, self.worktrees, lambda: starter_places(folder, meta), seen, self.kiro_dir)
+
+    def _allowed(self, where: Where) -> tuple[Where, str, str]:
+        """(what may be looked at, how much of it may be kept, why not). A session holds text of every repository that was opened or
+        changed in it, so the strictest wish counts. An agent's home that wants to stay out is only not mentioned."""
+        modes = [read_unpack_yml_mode(where.project.root) if where.project.root else None]
+        why, hide = self.left_out(where.name), set()
+        for o in where.others:
+            mode, out = read_unpack_yml_mode(o.root), self.left_out(o.name)
+            if o.opened or o.changed:
+                modes.append(mode)
+                why = why or (out if out == OPTED_OUT else "")
+            if out or (mode not in (None, "full") and not o.opened and not o.changed):
+                hide.add(o.name)
+        mode = "off" if "off" in modes else "metadata" if "metadata" in modes or self.settings.get("metadata_only") else "full"
+        return where.without(hide), mode, OPTED_OUT if mode == "off" else why
 
     def tick(self, budget_s: float = 20.0, wait_for_ai: bool = True) -> int:
         """Look once. The fixed checks, which are quick, go through all sessions, the newest first. AI then reads several sessions at the same time.
@@ -231,7 +245,7 @@ class Runner:
                 continue
             if row is None and self.too_old(mtime):
                 continue
-            if not self._in_focus(folder):
+            if not self._in_focus(folder, size):
                 continue
             imported = bool(row["imported"]) if row else mtime < self.started - self.idle_seconds
             (old if imported else live).append((mtime, folder, size, imported))
@@ -283,8 +297,8 @@ class Runner:
         resting = self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == self._rest() and time.time() < float(until)
         if self._no_ai or resting or self._stop.is_set() or len(self.reviews) >= AT_ONCE:
             return bool(self.reviews)
-        for r in self.store.rows("SELECT id, dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR lower(repo) = ?) "
-                                 "ORDER BY imported, priority DESC, mtime DESC LIMIT 200", self.focus, self.focus):
+        for r in self.store.rows("SELECT id, dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR " + OF_REPO + ") "
+                                 "ORDER BY imported, priority DESC, mtime DESC LIMIT 200", self.focus, self.focus, self.focus):
             if len(self.reviews) >= AT_ONCE:
                 break
             if r["id"] not in self.reviews:
@@ -326,14 +340,14 @@ class Runner:
         places = [str(p) for p in meta.get("workspacePaths") or [] if p]
         if any(is_internal_eval_path(p) for p in places):
             return _skip("Unpack's own review")
-        project = find_project(places, lambda: "\n".join(lines), self.worktrees, lambda: starter_places(folder, meta))
-        root, ref = project.root, project.ref
-        repo = f"{ref['owner']}/{ref['name']}"
-        mode = (read_unpack_yml_mode(root) if root else None) or "full"
-        if mode == "full" and self.settings.get("metadata_only"):
-            mode = "metadata"
-        if why := "repository opted out" if mode == "off" else self.left_out(repo):
+        kept = _kept(row)
+        seen = list(dict.fromkeys([*kept.get("agents_seen", []), *filter(None, [str(meta.get("agentMode") or "")])]))
+        where, mode, why = self._allowed(self._locate(folder, meta, lines, subs, seen))
+        project = where.project
+        root, ref, repo = project.root, project.ref, where.name
+        if why:
             return _skip(why)
+        base["also"] = "".join(f" {n} " for n in sorted({n.lower() for n in (*(o.name for o in where.others), where.agent_repo) if n and n != repo}))
 
         idle = time.time() - mtime >= self.idle_seconds
         turns = sum('"turn_end"' in x for x in lines)
@@ -341,34 +355,36 @@ class Runner:
             if idle:
                 return _skip("no finished turn")
             # Kept from the very start, before the agent can change its own rules or commit anything.
-            first = self._guidance(row, project, imported, meta)
-            self.store.save_session(sid, **base, state="open", repo=repo, snapshot=_pack(first))
+            first = self._guidance(kept, where, imported, meta)
+            self.store.save_session(sid, **base, state="open", repo=repo, snapshot=_pack(first, repo, seen))
             return "open"
         if row is not None and row["state"] == "open" and turns == row["turns"] and not idle:
             self.store.save_session(sid, **base)
             return "open"
 
-        guidance = self._guidance(row, project, imported, meta)
+        parts = self._guidance(kept, where, imported, meta)
+        guidance = combine(where, parts, seen, places[0] if places else "")
         if guidance is not None:  # Kiro keeps only the agent chosen last, so each one is noted when it is seen
-            guidance["agents_seen"] = list(dict.fromkeys([*guidance.get("agents_seen", []), *filter(None, [str(meta.get("agentMode") or "")])]))
+            guidance["agents_seen"] = seen
         scanner = SecretScanner(root)
-        for p in places:  # the folder that was opened may hold keys of its own
-            if Path(p) != root and Path(p).is_dir():
-                scanner.env_file_secrets += SecretScanner(Path(p), include_process_env=False).env_file_secrets
+        for p in dict.fromkeys([*map(Path, places), *(o.root for o in where.others)]):  # each of these folders may hold keys of its own
+            if p != root and p.is_dir():
+                scanner.env_file_secrets += SecretScanner(p, include_process_env=False).env_file_secrets
         redactions: dict[str, int] = {}
         lines, redactions = scanner.redact_value(lines, redactions)
         subs, redactions = scanner.redact_value(subs, redactions)
-        clean_guidance = scanner.redact_value(for_agents(guidance, guidance["agents_seen"]), {})[0] if guidance else None
+        clean_guidance = scanner.redact_value(guidance, {})[0] if guidance else None
         meta = scanner.redact_value(meta, {})[0]
         git = (guidance or {}).get("git") or {}
         repo_info = {"remote_url": _public_url(ref.get("remote_url")), "commit": git.get("commit"),
                      "branch": scanner.redact_value(git.get("branch"), {})[0] if git.get("branch") else None,
-                     "worktree": project.worktree, "origin": self.origins.of(sid, meta)}
+                     "worktree": project.worktree, "origin": self.origins.of(sid, meta), "places": where.places()}
 
         text = convert_kiro_session(session_meta=meta, lines=lines, sub_executions=subs, guidance=clean_guidance, repo=repo_info)
         tl = build_timeline(text)
         facts = read_repo_facts(root) if root and not imported and project.kind != "worktree" else {}  # an old session saw other files
-        ws = Workspace.from_snapshot(clean_guidance, facts)
+        there = {o.name: read_repo_facts(o.root) for o in where.others} if facts else {}
+        ws = Workspace.from_snapshot(clean_guidance, all_facts([facts, *there.values()]) if there else facts)
         findings, errors = run_checks(tl, ws)
         summary = code_summary(tl, findings)
 
@@ -394,44 +410,62 @@ class Runner:
             "format": FINDING_FORMAT, "agent": "kiro", "revision": revision, "repo": {
                 "owner": ref["owner"], "name": ref["name"], "default_branch": ref["default_branch"], "remote_url": repo_info["remote_url"],
             },
+            **({"others": [_other(o, there.get(o.name), mode) for o in where.others]} if where.others else {}),
+            **({"agent_repo": where.agent_repo} if where.agent_repo and mode == "full" else {}),
             "capture_mode": mode, "finished": idle, "imported": imported, "ai": ai or "off", "session": text,
             "guidance": _guidance_upload(clean_guidance),
-            "commands": {"make": facts.get("make_targets"), "scripts": facts.get("scripts")} if facts and mode == "full" else None,
+            "commands": _commands(facts) if mode == "full" else None,
             "findings": [f.model_dump() for f in findings], "summary": summary.model_dump(),
             "versions": {"cli": __version__, "converter": CONVERTER_VERSION, "prompts": PROMPT_VERSION, "checks": check_versions()},
             "check_errors": errors, "redactions": redactions,
         })
         self.store.save_session(
             sid, **base, state=state, why="", repo=repo, turns=turns, ai=ai, priority=priority, revision=revision,
-            snapshot=_pack(guidance),
+            snapshot=_pack(parts, repo, seen),
         )
-        if why := self.left_out(repo):  # chosen while AI was reading
+        if why := self._allowed(where)[2]:  # chosen while AI was reading
             return _skip(why)
         return state
 
-    def _guidance(self, row: Any, project: Project, imported: bool, meta: dict[str, Any]) -> dict[str, Any] | None:
-        """The rules and skills the agent had. None when that can't be known: they load from the folder that was opened."""
-        root = project.root
-        if root is None or project.kind not in ("repo", "folder") or (imported and project.kind == "folder"):
-            return None
-        kept = json.loads(gzip.decompress(row["snapshot"])) if row is not None and row["snapshot"] else None
-        if imported and kept is not None and "agents" in kept and all(not _outdated(i) for kind in KINDS for i in kept.get(kind, [])):
-            return kept
-        git: dict[str, str | None] = {}
+    def _guidance(self, kept: dict[str, Any], where: Where, imported: bool, meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """The rules and skills of each repository that has a part in the session, by its name. Empty when they can't be known."""
+        project, parts = where.project, kept.get("parts", {})
+        if "" in parts:  # noted by a version before 0.4.0, which knew only the folder that was opened
+            opened = where.name if where.opened else next((o.name for o in where.others if o.opened), None)
+            parts = {opened: parts[""]} if opened else {}
         began = None
         try:
             began = datetime.fromisoformat(rfc3339(meta.get("createdAt"))).timestamp()
-            if kept is None and project.kind == "repo":
+        except ValueError:
+            pass
+        cwd = next((Path(p).expanduser() for p in meta.get("workspacePaths") or [] if p), None)
+        out = {}
+        # A folder that is gone may have been another state of the repository, so its rules are not known.
+        if project.root and (project.kind in ("repo", "folder") or (project.kind in ("inside", "elsewhere") and cwd and cwd.is_dir())) and not (
+                imported and project.kind == "folder"):
+            out[where.name] = self._had(project.root, parts.get(where.name), imported, began, project.kind != "folder")
+        for o in where.others:
+            out[o.name] = self._had(o.root, parts.get(o.name), imported, began, False, o.listed if not o.opened and not o.changed else None)
+        return {k: v for k, v in out.items() if v is not None}
+
+    def _had(self, root: Path, kept: dict[str, Any] | None, imported: bool, began: float | None, note_git: bool,
+             listed: Agents | None = None) -> dict[str, Any] | None:
+        """One repository's rules and skills as they were."""
+        if imported and kept is not None and "agents" in kept and "own_agents" in kept and all(not _outdated(i) for kind in KINDS for i in kept.get(kind, [])):
+            return kept
+        git: dict[str, str | None] = {}
+        try:
+            if kept is None and note_git and began is not None:
                 git = {"commit": commit_at(root, began), "branch": None if imported else current_branch(root)}
         except (ValueError, OSError, subprocess.SubprocessError):
             pass
         if imported:
             try:
-                then = snapshot_at(root, began) if began is not None else None
+                then = snapshot_at(root, began, listed) if began is not None else None
             except (OSError, subprocess.SubprocessError, tarfile.TarError):
                 then = None
             return then | {"git": git or (kept or {}).get("git") or {}} if then is not None else kept
-        now = capture_workspace_snapshot(root) | {"git": git}
+        now = capture_workspace_snapshot(root, listed=listed) | {"git": git}
         return merge_snapshots(kept, now) if kept else now
 
     def _review(self, tl: Any, ws: Workspace, findings: list[Finding], summary: SessionSummary,
@@ -480,8 +514,33 @@ class Runner:
         return findings, summary, "done"
 
 
-def _pack(snapshot: dict[str, Any] | None) -> bytes | None:
-    return gzip.compress(json.dumps(snapshot).encode()) if snapshot is not None else None
+def _pack(parts: dict[str, dict[str, Any]], repo: str, seen: list[str]) -> bytes | None:
+    """The rules of the repository itself, and `also` those of others."""
+    also = {k: v for k, v in parts.items() if k != repo}
+    return gzip.compress(json.dumps({**parts.get(repo, {}), "of": repo if repo in parts else "", "also": also, "agents_seen": seen}).encode()) if parts else None
+
+
+def _kept(row: Any) -> dict[str, Any]:
+    """What was noted of the rules when the session was last looked at."""
+    if row is None or not row["snapshot"]:
+        return {}
+    kept = json.loads(gzip.decompress(row["snapshot"]))
+    of, also, seen = kept.pop("of", None), kept.pop("also", {}), kept.get("agents_seen", [])
+    return {"parts": {"": kept} if of is None else {**also, **({of: kept} if of else {})}, "agents_seen": seen}
+
+
+def all_facts(facts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Of several repositories. What is unknown in one is unknown in all."""
+    return {k: None if any(f.get(k) is None for f in facts) else sorted({x for f in facts for x in f[k]}) for k in ("make_targets", "scripts", "files")}
+
+
+def _commands(facts: dict[str, Any] | None) -> dict[str, Any] | None:
+    return {"make": facts.get("make_targets"), "scripts": facts.get("scripts")} if facts else None
+
+
+def _other(o: Other, facts: dict[str, Any] | None, mode: str) -> dict[str, Any]:
+    return {"owner": o.ref["owner"], "name": o.ref["name"], "default_branch": o.ref["default_branch"], "remote_url": _public_url(o.ref.get("remote_url")),
+            "opened": o.opened, "changed": o.changed, "commands": _commands(facts) if mode == "full" else None}
 
 
 def _public_url(url: str | None) -> str | None:
@@ -504,5 +563,6 @@ def _guidance_upload(snapshot: dict[str, Any] | None) -> list[dict[str, Any]] | 
             "header", "patterns", "loads", "problem", "problem_detail", "came_later", "given_by")
     # README files are not guidance the agent was given, and may be large.
     cut = {"description": 4000, "name": 300, "inclusion": 100, "file_match_pattern": 1000, "problem_detail": 500}
-    return [{k: i[k][: cut[k]] if k in cut and isinstance(i.get(k), str) else i.get(k) for k in keep} for kind in ("steering", "skills") for i in snapshot.get(kind, [])]
+    return [{k: i[k][: cut[k]] if k in cut and isinstance(i.get(k), str) else i.get(k) for k in keep} | {k: i[k] for k in ("repo", "not_opened", "everywhere") if i.get(k)}
+            for kind in ("steering", "skills") for i in snapshot.get(kind, [])]
 

@@ -8,15 +8,16 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import session_scope
-from ..models import Session, Team
+from ..models import Session, SessionRepo, Team
 from ..storage.blobs import blobs
 from .ingest import queue_grouping, queue_rechecks
 
 
 async def delete_sessions(db: AsyncSession, *where: Any) -> int:
     """Rows, linked results and files. The files go after the commit, so a failed delete never leaves broken rows."""
+    linked = set((await db.execute(select(SessionRepo.repo_id).join(Session, Session.id == SessionRepo.session_id).where(*where))).scalars())
     rows = (await db.execute(delete(Session).where(*where).returning(Session.blob, Session.repo_id))).all()
-    for repo_id in {r.repo_id for r in rows}:
+    for repo_id in {r.repo_id for r in rows} | linked:
         await queue_grouping(db, repo_id)
     await db.commit()
     for r in rows:

@@ -15,13 +15,14 @@ from typing import Any
 from sqlalchemy import select
 
 from cli import __version__
+from cli.git_info import run_git
 from server.app.analysis import overview
 from server.app.analysis.fix import suggest_fix
 from server.app.analysis.group import group_repo
 from server.app.config import settings
 from server.app.db import session_scope
 from server.app.models import Issue, Session
-from tests import replay
+from tests import replay, two_repos
 
 from .conftest import make_team
 from .payload import days_ago, send
@@ -149,3 +150,30 @@ async def test_the_website_is_tested_with_real_answers(ana, ben, anon, ai, githu
     ask = (await ana.web.get(f"/api/device-requests/{code}")).json()
     got.keep("device-request", f"/api/device-requests/{code}", ask, **{"ABCD-EFGH": code})
     assert settings.UNPACK_BASE_URL == "https://unpack.test"
+
+
+async def test_the_answers_about_two_repositories(ana, home) -> None:
+    """An agent that is kept in acme/agent-hub changed files in acme/shop."""
+    hub, shop = two_repos.both(home)
+    laptop = await ana.laptop()
+    for n in range(3):
+        log = two_repos.work(shop)
+        log.meta["createdAt"] = _on(3, n)
+        made, _ = two_repos.run(home, two_repos.write(home, [hub], log, f"sess_{n}"))
+        assert (await send(laptop, made, f"sess_{n}")).status_code == 200
+    async with session_scope() as db:
+        for i in (1, 2):
+            await group_repo(db, i)
+    got = Recorder()
+
+    async def _keep(name: str, path: str) -> Any:
+        answer = (await ana.web.get(path)).json()
+        got.keep(name, path, answer, HOME=str(home), COMMIT=run_git(["rev-parse", "HEAD"], shop).strip())
+        return answer
+
+    rows = (await _keep("two-sessions", "/api/sessions?limit=50"))["sessions"]
+    await _keep("two-session", f"/api/sessions/{rows[0]['id']}")
+    repos = {r["name"]: r["id"] for r in await _keep("two-repos", "/api/repos")}
+    page = await _keep("two-hub", f"/api/repos/{repos['acme/agent-hub']}")
+    await _keep("two-shop", f"/api/repos/{repos['acme/shop']}")
+    await _keep("two-issue", f"/api/issues/{next(i['id'] for i in page['issues'] if i['type'] == 'rule_broken')}")

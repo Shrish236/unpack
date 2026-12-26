@@ -77,7 +77,7 @@ export function Sessions({ me }: { me: Me }) {
                       <Link href={`/sessions/${s.id}`} className="item">
                         <span className="item-main">
                           <b>{s.title}</b>
-                          <small>{s.repo.name}{s.run.worktree && ` (worktree ${s.run.worktree})`} · {when(s.started_at)} · {s.model || "unknown model"}{!s.finished && " · still open"}</small>
+                          <small>{s.repo.name}{s.run.worktree && ` (worktree ${s.run.worktree})`}{s.custom_agent && ` · agent ${s.custom_agent.name}${s.custom_agent.repo && s.custom_agent.repo !== s.repo.name ? ` from ${s.custom_agent.repo}` : ""}`} · {when(s.started_at)} · {s.model || "unknown model"}{!s.finished && " · still open"}</small>
                         </span>
                         <span className="item-side">
                           <RunChip run={s.run} />

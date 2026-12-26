@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { api } from "../api";
 import type { Figures, FoundBy, IssueRow, Me, RepoDetail, RepoRow } from "../api";
 import { day, Gate, Head, Kpi, Link, num, Panel, pct, plural, useApi, useChange, when } from "../ui";
@@ -21,6 +21,7 @@ export function Repos({ me }: { me: Me }) {
                     <span className="item-side">
                       {r.issues > 0 && <span className="chip warn">{plural(r.issues, "repeated problem")}</span>}
                       <span className="figure">{plural(r.sessions_30d, "session")} in 30 days</span>
+                      {r.elsewhere_30d > 0 && <span className="figure">{r.elsewhere_30d} by its agents elsewhere</span>}
                     </span>
                   </Link>
                 </li>
@@ -139,6 +140,26 @@ function Overview({ d }: { d: RepoDetail }) {
   );
 }
 
+/** How each agent did, and in which repositories. */
+const Agents = ({ d }: { d: RepoDetail }) => (
+  <Panel title="Agents">
+    <p className="quiet">Every agent that worked in this repository, and what the agents kept here did in others, in the last 12 weeks.</p>
+    <div className="scroll"><table className="table">
+      <thead><tr><th>Agent</th><th>Sessions</th><th>Worked in</th><th>Completed</th><th>With problems</th><th>Credits per completed task</th></tr></thead>
+      <tbody>{d.agents.map((a) => (
+        <tr key={`${a.name} ${a.home}`}>
+          <td>{a.name ? <b>{a.name}</b> : "Kiro's own agent"}{a.name && <div className="small quiet">{a.here ? "kept here" : a.home ? `from ${a.home}` : "its file was not found"}</div>}</td>
+          <td>{a.sessions}</td>
+          <td>{a.repos.map((r) => <div key={r.id}>{r.id === d.id ? "this repository" : <Link href={`/repos/${r.id}`}>{r.name}</Link>}{a.repos.length > 1 && ` (${r.sessions})`}</div>)}</td>
+          <td>{a.completed + a.not_done ? `${a.completed} of ${a.completed + a.not_done}` : "–"}{a.outcome_unknown > 0 && <div className="small quiet">{a.outcome_unknown} unknown</div>}</td>
+          <td>{a.with_problems} ({pct(a.with_problems, a.sessions)})</td>
+          <td>{a.credits_per_completed === null ? "–" : num(a.credits_per_completed)}</td>
+        </tr>
+      ))}</tbody>
+    </table></div>
+  </Panel>
+);
+
 function Tiers({ d }: { d: RepoDetail }) {
   return (
     <details className="fold">
@@ -177,6 +198,7 @@ export function Repo({ id }: { id: string }) {
                 <Kpi value={f.credits_per_completed === null ? "–" : num(f.credits_per_completed)} label="Credits per completed task" sub={f.credits_per_completed === null ? "Not enough data yet" : "all credits spent on them, failed ones included"} />
                 <Kpi value={num(f.credits)} label="Credits in total" sub={f.credits_unknown ? `${plural(f.credits_unknown, "session")} without a known cost` : undefined} />
               </div>
+              {d.elsewhere > 0 && <p className="quiet">{d.elsewhere} of {plural(d.checked, "session")} in the last 12 weeks worked in other repositories, with an agent that is kept here. They count here and there.</p>}
               <Panel title="What keeps going wrong" aside={d.issues.length > shown.length || all ? <button className="link" onClick={() => setAll(!all)}>{all ? "Hide closed ones" : `Show ${d.issues.length - shown.length} closed`}</button> : undefined}>
                 {problems.length === 0 && <p className="quiet">{d.enough ? `No clear problem right now. One is listed once it was seen in ${d.needed} sessions.` : `Not enough data yet. This needs at least ${d.needed} sessions.`}</p>}
                 <Rows list={problems} d={d} />
@@ -194,11 +216,13 @@ export function Repo({ id }: { id: string }) {
               </Panel>
               <Overview d={d} />
               <Panel title="Credits per completed task, by week">{d.weeks.length > 1 ? <Trend weeks={d.weeks} need={d.figures_need} /> : <p className="quiet">Not enough data yet. The trend starts with the second week.</p>}</Panel>
+              {d.agents.length > 0 && <Agents d={d} />}
               <Panel title="Rules and skills in this repository">
                 {d.guidance.files.length === 0 ? <p className="quiet">No steering or skill file was seen in the last 12 weeks.</p> : (
                   <div className="scroll"><table className="table">
                     <thead><tr><th>File</th><th>Size</th><th>Available in</th><th>Loaded in</th><th>Rules broken in</th><th>Rules that code can check</th></tr></thead>
-                    <tbody>{d.guidance.files.map((g) => <tr key={g.path}><td><code>{g.path}</code>{(g.size ?? 0) > 4000 && g.available >= d.needed && g.loaded * 5 < g.available && <> <span className="chip warn" title="Long, and loaded in less than one of five sessions">Large, rarely used</span></>}</td><td>{g.size === undefined ? "–" : `${num(g.size / 1000, 1)} kB`}</td><td>{plural(g.available, "session")}</td><td>{g.loaded} ({pct(g.loaded, g.available)})</td><td>{g.broken || "–"}</td><td>{g.rules ? `${g.checked} of ${g.rules}` : "–"}</td></tr>)}</tbody>
+                    <tbody>{d.guidance.files.map((g) => <Fragment key={g.path}><tr><td><code>{g.path}</code>{(g.size ?? 0) > 4000 && g.available >= d.needed && g.loaded * 5 < g.available && <> <span className="chip warn" title="Long, and loaded in less than one of five sessions">Large, rarely used</span></>}{!!g.not_opened && <div className="small quiet">Not given in {plural(g.not_opened, "more session")}, because another folder was opened</div>}</td><td>{g.size === undefined ? "–" : `${num(g.size / 1000, 1)} kB`}</td><td>{plural(g.available, "session")}</td><td>{g.loaded} ({pct(g.loaded, g.available)})</td><td>{g.broken || "–"}</td><td>{g.rules ? `${g.checked} of ${g.rules}` : "–"}</td></tr>
+                      {g.by_agent?.map((a) => <tr key={a.agent} className="sub"><td colSpan={2}>{a.agent ? <>with agent <b>{a.agent}</b></> : "with Kiro's own agent"}</td><td>{plural(a.available, "session")}</td><td>{a.loaded} ({pct(a.loaded, a.available)})</td><td>{a.broken || "–"}</td><td /></tr>)}</Fragment>)}</tbody>
                   </table></div>
                 )}
                 {d.guidance.files.some((g) => g.unchecked?.length) && <details>

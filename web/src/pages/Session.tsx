@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { api, type RunSession, type SessionDetail } from "../api";
+import { useMemo, type ReactNode } from "react";
+import { api, type OtherRepo, type RunSession, type SessionDetail } from "../api";
 import { Danger, day, EventLink, Gate, go, Head, Link, num, OUTCOME, OutcomeChip, Panel, plural, Problem, RunChip, took, useApi, useChange, when } from "../ui";
 import { Findings, plain, problemsOf } from "./Findings";
 import { modelsOf, Strip, Turns, turnsOf, type Turn } from "./Turns";
@@ -89,6 +89,23 @@ const Judged = ({ d }: { d: SessionDetail }) => (
   </Panel>
 );
 
+const apart = (d: SessionDetail) => d.other_repos.length > 0;
+const RepoLink = ({ r }: { r: { id: string | null; name: string } }) => r.id ? <Link href={`/repos/${r.id}`}>{r.name}</Link> : <b>{r.name}</b>;
+
+/** Where the work happened and where the agent comes from, if that is not one and the same repository. */
+function Where({ d }: { d: SessionDetail }) {
+  if (!apart(d)) return null;
+  const home = d.other_repos.find((r) => r.agent), changed = d.other_repos.filter((r) => r.changed > 0), rest = d.other_repos.filter((r) => r.opened && !r.changed && !r.agent);
+  const list = (some: OtherRepo[], say: (r: OtherRepo) => ReactNode) => some.map((r, i) => <span key={r.name}>{i > 0 && ", "}{say(r)}</span>);
+  return (
+    <div>
+      Worked in <RepoLink r={d.repo} />{d.custom_agent && <>, agent <b>{d.custom_agent.name}</b>{home && <> from <RepoLink r={home} /></>}</>}.
+      {changed.length > 0 && <> Also changed {list(changed, (r) => <>{plural(r.changed, "file")} in <RepoLink r={r} /></>)}.</>}
+      {rest.length > 0 && <> Also open: {list(rest, (r) => <RepoLink r={r} />)}.</>}
+    </div>
+  );
+}
+
 export function Session({ id }: { id: string }) {
   const q = useApi<SessionDetail>(`/api/sessions/${id}`);
   const del = useChange(() => api(`/api/sessions/${id}`, "DELETE"), () => go("/"));
@@ -98,8 +115,9 @@ export function Session({ id }: { id: string }) {
         {(d) => (
           <>
             <Head title={d.title} crumbs={<><Link href="/">My sessions</Link><b>/</b><Link href={`/repos/${d.repo.id}`}>{d.repo.name}</Link></>}>
-              {when(d.started_at)} · {d.agent} · {d.model || "unknown model"}{d.timeline?.agents?.some(Boolean) ? <> · {d.timeline.agents.map((a, i) => <span key={a}>{i > 0 && ", then "}{a ? <>custom agent <b>{a}</b></> : "Kiro's own agent"}</span>)}</> : null}
+              {when(d.started_at)} · {d.agent} · {d.model || "unknown model"}{!apart(d) && d.timeline?.agents?.some(Boolean) ? <> · {d.timeline.agents.map((a, i) => <span key={a}>{i > 0 && ", then "}{a ? <>custom agent <b>{a}</b></> : "Kiro's own agent"}</span>)}</> : null}
               {d.timeline?.start.commit && <> · began at commit <code>{d.timeline.start.commit.slice(0, 8)}</code>{d.timeline.start.branch && <> on <code>{d.timeline.start.branch}</code></>}</>}
+              <Where d={d} />
             </Head>
             <Story d={d} />
             <Run d={d} />
@@ -109,12 +127,12 @@ export function Session({ id }: { id: string }) {
               </Panel>
               <Panel title="Guidance the agent had">
                 {d.guidance === null ? <p className="quiet">Unknown for this session.</p> : d.guidance.length === 0 ? <p className="quiet">None.</p> :
-                  <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> <span className="quiet">{g.given_by ? `given in full by the custom agent ${g.given_by}` : <>{g.loaded ? "loaded" : "not loaded"}{g.loads && LOADS[g.loads] && `, loads ${LOADS[g.loads]}`}</>}</span>
+                  <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> <span className="quiet">{g.not_opened ? "not given, because its repository was not opened" : g.given_by ? `given in full by the custom agent ${g.given_by}` : <>{g.loaded ? "loaded" : "not loaded"}{g.loads && LOADS[g.loads] && `, loads ${LOADS[g.loads]}`}</>}</span>
                     {g.why && <div className="small error">{g.why}</div>}</li>)}</ul>}
               </Panel>
               <Panel title="Loaded by description">
                 {!d.timeline ? <p className="quiet">Unknown for this session.</p> : d.timeline.skills.length === 0 ? <p className="quiet">No skills, and no steering with a description.</p> :
-                  <ul className="files">{d.timeline.skills.map((s) => <li key={s.name}><code>{s.name}</code> <span className="quiet">{SKILL[s.state]}</span>{s.step !== null && <> <EventLink step={s.step} /></>}
+                  <ul className="files">{d.timeline.skills.map((s, i) => <li key={i}><code>{s.name}</code> <span className="quiet">{SKILL[s.state]}</span>{s.step !== null && <> <EventLink step={s.step} /></>}
                     {s.why && <div className="small error">{s.why}</div>}
                     {s.missing.length > 0 && <div className="quiet small">Not done: {s.missing.join("; ")}</div>}</li>)}</ul>}
               </Panel>

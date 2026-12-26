@@ -31,7 +31,7 @@ from .kiro_transcript import (
 )
 from .schema import ATIF_VERSION, EXT, UNKNOWN
 
-CONVERTER_VERSION = 9
+CONVERTER_VERSION = 10
 MAX_TEXT = 200_000  # characters kept per message or tool output; longer ones are marked as cut
 
 # Kiro tool name -> ATIF shared action name. Names from CLI 2.x, 3.x and the desktop app.
@@ -602,7 +602,7 @@ def _agents(last: str, guidance: dict[str, Any] | None) -> dict[str, Any]:
     """Which agents ran the session, as far as seen: Kiro notes only the one chosen last. `agents_known`: what they were given is known too."""
     names = [str(n) for n in (guidance or {}).get("agents_seen") or ([last] if last else [])]
     files = (guidance or {}).get("agents") or {}
-    return {"agents": names, "agents_known": all(n in files or n in DEFAULT_AGENTS for n in names)}
+    return {"agents": names, "agents_known": not (guidance or {}).get("agents_unsure") and all(n in files or n in DEFAULT_AGENTS for n in names)}
 
 
 def convert_kiro_session(
@@ -618,7 +618,8 @@ def convert_kiro_session(
 
     `guidance` is a workspace snapshot (see snapshot.py): which steering files and skills existed.
     `repo` may hold remote_url, branch and commit. Both are optional; without them those facts are
-    recorded as unknown.
+    recorded as unknown. Its `places` is set when the session had to do with more than the folder that was opened:
+    {root, home, agent_repo, repos: [{root, name}]}, see timeline.py.
     """
     session_meta, guidance, repo = _clean(session_meta), _clean(guidance), _clean(repo)
     meta = KiroSessionMeta.from_dict(session_meta)
@@ -650,7 +651,7 @@ def convert_kiro_session(
             for s in guidance.get("skills", []) if s.get("name") and s.get("loads") != "never"
         ]
         agent["mcp_servers"] = [{"name": m["name"]} for m in guidance.get("mcp_servers", []) if m.get("name")]
-        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "description", "patterns", "loads", "problem", "problem_detail", "given_by")
+        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "description", "patterns", "loads", "problem", "problem_detail", "given_by", "repo", "not_opened", "everywhere")
         guidance_ext = [
             {k: g[k] for k in keep if k in g}
             for kind in ("steering", "skills", "repo_docs") for g in guidance.get(kind, [])
@@ -690,6 +691,7 @@ def convert_kiro_session(
             **_agents(meta.agent_mode, guidance),
             "forked_from": parent or None,
             **({"run": run} if (run := _run(raw_meta, lines, main, str((repo or {}).get("worktree") or ""), (repo or {}).get("origin") or {})) else {}),
+            **({"places": repo["places"]} if repo and repo.get("places") else {}),
             "guidance_available": guidance_ext,
             "turns": main.turns,
             "credits": {k: round(v, 6) for k, v in main.credits.items()} or UNKNOWN,

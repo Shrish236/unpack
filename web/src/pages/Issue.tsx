@@ -108,7 +108,7 @@ export function Issue({ id }: { id: string }) {
                     <div className="row"><b>{e.title}</b><FoundByChip by={e.found_by} /></div>
                     {e.detail && <p>{plain(e.detail)}</p>}
                     {e.review && e.review !== e.detail && <p className="quiet">Tier 1 review: {plain(e.review)}</p>}
-                    <div className="row small quiet">{when(e.at)} · {e.model || "unknown model"}{cost(e) && ` · ${cost(e)}`} {e.session ? <Link href={`/sessions/${e.session}`}>Open your session</Link> : "· a team member's session"}</div>
+                    <div className="row small quiet">{when(e.at)} · {e.model || "unknown model"}{e.agent && ` · agent ${e.agent}`}{e.worked_in && ` · worked in ${e.worked_in}`}{cost(e) && ` · ${cost(e)}`} {e.session ? <Link href={`/sessions/${e.session}`}>Open your session</Link> : "· a team member's session"}</div>
                   </li>
                 ))}
               </ul>

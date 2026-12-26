@@ -215,7 +215,10 @@ def for_agents(snapshot: dict[str, Any], names: list[str]) -> dict[str, Any]:
 
     def _seen(item: dict[str, Any]) -> dict[str, Any]:
         if covers(files, item["path"]):
+            item = {k: v for k, v in item.items() if k != "not_opened"}  # listed, so it comes along wherever the agent is opened
             return item | {"loads": "always", "problem": "", "problem_detail": "", "given_by": ", ".join(n for n in names if n in agents)[:200]}
+        if item["kind"] == "skill" and item.get("not_opened") and covers(skills, item["path"]):
+            item = {k: v for k, v in item.items() if k != "not_opened"}
         if item["kind"] == "skill" and item["loads"] != "on_description" and covers(skills, item["path"]):
             again = read_file(item["header"] + item["text"], kind="skill", path=".kiro/skills/x/SKILL.md")["problem"]
             if again in ("", "bad_name", "long_description"):
@@ -269,7 +272,7 @@ def _regex(pattern: str) -> re.Pattern[str] | None:
     out, i, depth = "", 0, 0
     while i < len(pattern):
         c = pattern[i]
-        if pattern.startswith("**/", i) and (i == 0 or pattern[i - 1] == "/"):
+        if pattern.startswith("**/", i) and (i == 0 or pattern[i - 1] in "/:"):
             out, i = out + r"(?:.*/)?", i + 3
             continue
         if pattern.startswith("**", i):

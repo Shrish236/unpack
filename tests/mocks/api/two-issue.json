@@ -1,0 +1,86 @@
+{
+ "answer": {
+  "ai": null,
+  "can_connect": false,
+  "causes": [
+   {
+    "cause": "not_reviewed",
+    "sessions": 3
+   }
+  ],
+  "credits": null,
+  "detail": {
+   "confirmed": 0,
+   "found_by": {
+    "check": 3
+   },
+   "more": 0,
+   "mostly": [],
+   "of": 3
+  },
+  "evidence": [
+   {
+    "agent": "fixer",
+    "at": "2026-12-01T10:00:00Z",
+    "basis": "unknown",
+    "credits": null,
+    "detail": "“Never edit files in `legacy/`.” (.kiro/steering/team.md, line 1). What happened: legacy/l.py",
+    "found_by": "check",
+    "model": "m-1",
+    "review": "",
+    "session": "id-1",
+    "title": "A rule was given to the agent and not followed",
+    "worked_in": "acme/shop",
+    "yours": true
+   },
+   {
+    "agent": "fixer",
+    "at": "2026-12-01T10:00:00Z",
+    "basis": "unknown",
+    "credits": null,
+    "detail": "“Never edit files in `legacy/`.” (.kiro/steering/team.md, line 1). What happened: legacy/l.py",
+    "found_by": "check",
+    "model": "m-1",
+    "review": "",
+    "session": "id-4",
+    "title": "A rule was given to the agent and not followed",
+    "worked_in": "acme/shop",
+    "yours": true
+   },
+   {
+    "agent": "fixer",
+    "at": "2026-12-01T10:00:00Z",
+    "basis": "unknown",
+    "credits": null,
+    "detail": "“Never edit files in `legacy/`.” (.kiro/steering/team.md, line 1). What happened: legacy/l.py",
+    "found_by": "check",
+    "model": "m-1",
+    "review": "",
+    "session": "id-5",
+    "title": "A rule was given to the agent and not followed",
+    "worked_in": "acme/shop",
+    "yours": true
+   }
+  ],
+  "first_seen": "2026-12-01T10:00:00Z",
+  "fix": null,
+  "github_app": false,
+  "id": "id-10",
+  "last_seen": "2026-12-01T10:00:00Z",
+  "level": "problem",
+  "needed": 3,
+  "on_github": true,
+  "people": 1,
+  "pulls": [],
+  "repo": {
+   "id": "id-6",
+   "name": "acme/agent-hub"
+  },
+  "sessions": 3,
+  "status": "open",
+  "target": ".kiro/steering/team.md: Never edit files in `legacy/`.",
+  "title": "A written rule is not followed",
+  "type": "rule_broken"
+ },
+ "path": "/api/issues/id-10"
+}

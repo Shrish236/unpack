@@ -282,3 +282,46 @@ test("the recorded status of GitHub can be read", async () => {
   expect(await within(box).findByText("Ready for pull requests")).toBeVisible();
   expect(box).toHaveTextContent("acme/shop");
 });
+
+// An agent that is kept in one repository and works in another
+
+test("the repository of an agent shows what it did in others", async () => {
+  const d = recorded<RepoDetail>("two-hub");
+  openRecorded(`/repos/${d.id}`, ["two-hub"]);
+  const main = await screen.findByRole("main");
+  await within(main).findByRole("heading", { level: 1, name: "acme/agent-hub" });
+  expect(main).toHaveTextContent("3 of 3 sessions in the last 12 weeks worked in other repositories");
+  const agents = panel("Agents");
+  for (const text of ["fixer", "kept here", "3 of 3", "3 (100%)"]) expect(agents).toHaveTextContent(text);
+  expect(within(agents).getByRole("link", { name: "acme/shop" })).toHaveAttribute("href", `/repos/${d.agents[0].repos[0].id}`);
+  expect(panel("Rules and skills in this repository")).toHaveTextContent("with agent fixer3 sessions3 (100%)3");
+});
+
+test("the repository where it worked says where the agent comes from, and which rules never reached it", async () => {
+  const d = recorded<RepoDetail>("two-shop");
+  openRecorded(`/repos/${d.id}`, ["two-shop"]);
+  await screen.findByRole("heading", { level: 1, name: "acme/shop" });
+  expect(panel("Agents")).toHaveTextContent("from acme/agent-hub");
+  expect(panel("Agents")).toHaveTextContent("this repository");
+  expect(panel("Rules and skills in this repository")).toHaveTextContent("Not given in 3 more sessions, because another folder was opened");
+});
+
+test("agents are told apart from Kiro's own, and an unknown home is said", async () => {
+  const d = recorded<RepoDetail>("two-shop"), a = d.agents[0];
+  const own = { ...a, name: "", home: "", sessions: 5, completed: 0, not_done: 0, outcome_unknown: 5, credits_per_completed: null };
+  open(`/repos/${d.id}`, { [`/api/repos/${d.id}`]: { ...d, agents: [{ ...a, home: "" }, { ...own, repos: [a.repos[0], { id: "z", name: "acme/z", sessions: 2 }] }] } });
+  await screen.findByRole("heading", { level: 1, name: "acme/shop" });
+  for (const text of ["its file was not found", "Kiro's own agent", "5 unknown", "acme/z (2)"]) expect(panel("Agents")).toHaveTextContent(text);
+});
+
+test("the list counts what the agents of a repository did elsewhere", async () => {
+  openRecorded("/repos", ["two-repos"]);
+  expect(await screen.findByRole("link", { name: /acme\/agent-hub/ })).toHaveTextContent("3 by its agents elsewhere");
+});
+
+test("evidence says where the work was", async () => {
+  const d = recorded<IssueDetail>("two-issue");
+  openRecorded(`/issues/${d.id}`, ["two-issue"]);
+  await screen.findByRole("heading", { level: 1 });
+  expect(screen.getAllByText(/agent fixer · worked in acme\/shop/).length).toBeGreaterThan(0);
+});

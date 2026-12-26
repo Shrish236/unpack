@@ -93,6 +93,7 @@ class ShellFacts:
     moves: list[tuple[str, str]] = field(default_factory=list)
     written_text: dict[str, str] = field(default_factory=dict)  # only for `cat > f <<EOF`
     segments: list[str] = field(default_factory=list)  # each simple command, without its redirects
+    ran_in: list[str] = field(default_factory=list)  # the folder of each segment
     installs: list[str] = field(default_factory=list)
     ran_tests: bool = False
     own_tests: bool = False  # they were a script of the agent's own, not a known test program
@@ -114,6 +115,11 @@ def relative(path: str, cwd: str, root: str) -> str:
     if root and (p == root or p.startswith(root + "/")):
         return posixpath.relpath(p, root)
     return p
+
+
+def with_home(command: str, home: str) -> str:
+    """The command with the home folder written out, so that `cd ~/shop` names a folder."""
+    return re.sub(r"(?<![\w/.~-])(?:~|\$HOME\b|\$\{HOME\})(?=[/\s;&|\"']|$)", lambda _: home, command) if home else command
 
 
 def _split(command: str) -> list[list[str]] | None:
@@ -248,6 +254,8 @@ def read_shell(
         text = " ".join(words)
         facts.segments.append(text)
         name = words[0]
+        there = words[2] if len(words) > 3 and name in ("git", "make") and words[1] == "-C" else "."
+        facts.ran_in.append(relative(there, cwd, root))
         piped_filter = op in ("|", "|&") and name in _READERS | _SCANNERS | {"tee", "cat"}
         if name == "cd" and op not in ("|", "|&"):
             if len(words) > 1:

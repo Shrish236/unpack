@@ -27,6 +27,13 @@ Works with [Kiro](https://kiro.dev) today. Other agents need only a converter to
 log doesn't say so, and counts as loaded. Of `skill://` files the agent gets the name and the description, and loads the rest when it needs it. Kiro
 stores only the agent chosen last, so after a switch inside an older session the first one isn't known.
 
+**Agents kept in one repository that work in another.** A session is shown under the repository where the work happened: the one with the most changed
+files, whichever folder was opened. The others are listed on its page. Unpack finds the agent's home in the opened folders, in `~/.kiro/agents` and the
+files listed there, or through the session that started the workflow. The rules of both are checked, each against its own files, and a problem counts in
+the repository that holds the rule, so its pull request goes there. The page of the agent's repository shows how each agent and rule does everywhere.
+Rules of a repository that wasn't opened never reach the agent; Unpack says so and does not suggest a new wording for them. If any repository that was
+opened or changed in a session has opted out, or sends no text, that holds for the whole session.
+
 What was measured and what an AI judged is always marked. What is not known is shown as unknown, never as zero.
 The page of a session starts with how it ended, what was asked and what happened, and a row of its turns that shows where the trouble was. Below come the
 problems one by one, each with its reason and what to do next time, and then every turn with its events.

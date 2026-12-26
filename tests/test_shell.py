@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from unpack_core.shell import read_shell, same_error
+from unpack_core.shell import read_shell, same_error, with_home
 
 ROOT = "/work/shop"
 
@@ -112,3 +112,16 @@ def test_new_packages() -> None:
 def test_same_error_ignores_times_but_not_the_message() -> None:
     assert same_error("Error: port 80 in use (0.1s)", "Error: port 80 in use (0.3s)")
     assert not same_error("Error: missing file a", "Error: access denied")
+
+
+@pytest.mark.parametrize(("command", "folders"), [
+    ("cd /work/hub && make test", ["/work/hub"]), ("git -C /work/hub log", ["/work/hub"]), ("make -C sub test", ["sub"]), ("make test", ["."]),
+    ("make a; cd /work/hub; make b", [".", "/work/hub"]),
+])
+def test_where_each_command_ran(command, folders) -> None:
+    ran = read_shell(command, "", 0, cwd="/work/shop", root="/work/shop").ran_in
+    assert [f for f in ran if f][-len(folders):] == folders
+
+
+def test_the_home_folder_is_written_out() -> None:
+    assert with_home("cat ~/a $HOME/b ${HOME}/c x~y", "/home/u") == "cat /home/u/a /home/u/b /home/u/c x~y"

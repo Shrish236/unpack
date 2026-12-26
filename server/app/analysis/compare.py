@@ -9,10 +9,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.rules import split_rules
+from unpack_core.schema import Finding
 
 from ..config import settings
-from ..models import GuidanceFile, Issue, PullRequest, Session, SessionFinding
+from ..models import GuidanceFile, Issue, PullRequest, Repo, Session, SessionFinding
 from .ingest import belongs
+from .scope import full_name, guidance_of, local, touching
 
 Z = 1.96
 DONE = ("verified", "likely_done")
@@ -111,7 +113,8 @@ async def _rule_still_checked(db: AsyncSession, issue: Issue, pr: PullRequest) -
     body = (await db.execute(select(GuidanceFile.body).where(
         GuidanceFile.repo_id == issue.repo_id, GuidanceFile.path == pr.path, GuidanceFile.content_hash == pr.new_hash))).scalar_one_or_none()
     found = (await db.execute(select(SessionFinding.body).where(SessionFinding.group_key == issue.group_key).limit(1))).scalar_one_or_none()
-    rule = ((found or {}).get("data") or {}).get("rule") or {}
+    repo = await db.get(Repo, issue.repo_id)
+    rule = (local(Finding.model_validate(found), full_name(repo)).data.get("rule") if found and repo else None) or {}
     if body is None or rule.get("path") != pr.path:
         return True  # the rule stands in another file, which this change left alone
     return any((r.kind, r.value) == (rule.get("kind"), rule.get("value")) for r in split_rules(body))
@@ -120,12 +123,12 @@ async def _rule_still_checked(db: AsyncSession, issue: Issue, pr: PullRequest) -
 async def effect(db: AsyncSession, pr: PullRequest) -> dict[str, Any]:
     """Computed on every look, so it is always up to date."""
     issue = await db.get(Issue, pr.issue_id)
-    assert issue is not None
-    sessions = (await db.execute(select(Session).where(Session.repo_id == issue.repo_id, Session.finished.is_(True)))).scalars().all()
+    repo = await db.get(Repo, issue.repo_id) if issue is not None else None
+    assert issue is not None and repo is not None
+    sessions = (await db.execute(select(Session).where(touching(issue.repo_id), Session.finished.is_(True)))).scalars().all()
     hits = {f.session_id for f in (await db.execute(
         select(SessionFinding.session_id, SessionFinding.type, SessionFinding.severity, SessionFinding.verdict)
-        .join(Session, Session.id == SessionFinding.session_id)
-        .where(Session.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
+        .where(SessionFinding.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
     )) if belongs(issue.level, f.type, f.severity, f.verdict)}
     versions = {h: at for h, at in (await db.execute(select(GuidanceFile.content_hash, GuidanceFile.seen_at).where(
         GuidanceFile.repo_id == issue.repo_id, GuidanceFile.path == pr.path)))}
@@ -136,11 +139,15 @@ async def effect(db: AsyncSession, pr: PullRequest) -> dict[str, Any]:
         if s.guidance is None:
             unknown += 1
             continue
-        has = (s.guidance.get(pr.path) or {}).get("hash")
+        its = guidance_of(s.guidance, s.repo_id, repo).get(pr.path) or {}
+        if its.get("not_opened") or (not its and s.repo_id != repo.id):
+            unknown += 1  # the agent didn't get this file, so a change of it says nothing about this session
+            continue
+        has = its.get("hash")
         row = {
             "hit": s.id in hits, "agent": s.agent, "model": s.model, "outcome": s.outcome, "credits": s.credits, "turns": s.turns,
             "corrections": s.corrections, "failed_calls": s.failed_calls, "kind": "changes files" if s.summary.get("files_changed") else "questions",
-            "others": {p: g["hash"] for p, g in s.guidance.items() if p != pr.path and g.get("scope") == "workspace"},
+            "others": {p: g["hash"] for p, g in s.guidance.items() if g is not its and g.get("scope") == "workspace"},
         }
         if has == pr.new_hash:
             after.append(row)

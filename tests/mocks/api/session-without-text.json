@@ -5,6 +5,7 @@
   "capture_mode": "full",
   "corrections": 0,
   "credits": 0.041,
+  "custom_agent": null,
   "ended_at": "2026-12-01T10:00:00Z",
   "failed_calls": 0,
   "findings": [
@@ -23,6 +24,8 @@
     "id": "id-26",
     "judged_by": null,
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": null,
     "severity": "info",
     "steps": [
@@ -49,6 +52,8 @@
     "id": "id-27",
     "judged_by": null,
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": null,
     "severity": "problem",
     "steps": [
@@ -66,6 +71,7 @@
   "id": "id-5",
   "imported": true,
   "model": "m-1",
+  "other_repos": [],
   "outcome": "likely_done",
   "problems": 1,
   "repo": {
@@ -154,7 +160,7 @@
     "untested_edit": 2
    },
    "cli": "0.0.0",
-   "converter": 9,
+   "converter": 10,
    "prompts": 9
   }
  },

@@ -1,0 +1,136 @@
+{
+ "answer": {
+  "agents": [
+   {
+    "completed": 3,
+    "credits": 0.123,
+    "credits_per_completed": 0.041,
+    "credits_unknown": 0,
+    "here": false,
+    "home": "acme/agent-hub",
+    "name": "fixer",
+    "not_done": 0,
+    "outcome_unknown": 0,
+    "repos": [
+     {
+      "id": "id-2",
+      "name": "acme/shop",
+      "sessions": 3
+     }
+    ],
+    "sessions": 3,
+    "verified": 3,
+    "with_problems": 3
+   }
+  ],
+  "ai": null,
+  "analysing": false,
+  "checked": 3,
+  "elsewhere": 0,
+  "enough": true,
+  "figures_need": 3,
+  "guidance": {
+   "files": [
+    {
+     "available": 0,
+     "broken": 3,
+     "by_agent": [
+      {
+       "agent": "fixer",
+       "available": 0,
+       "broken": 3,
+       "loaded": 0
+      }
+     ],
+     "checked": 1,
+     "kind": "steering",
+     "loaded": 0,
+     "not_opened": 3,
+     "path": ".kiro/steering/rules.md",
+     "rules": 1,
+     "size": 28,
+     "unchecked": []
+    },
+    {
+     "available": 0,
+     "broken": 0,
+     "checked": 0,
+     "kind": "skill",
+     "loaded": 0,
+     "not_opened": 3,
+     "path": ".kiro/skills/discount/SKILL.md",
+     "rules": 1,
+     "size": 23,
+     "unchecked": [
+      "Run `make discount`"
+     ]
+    }
+   ],
+   "sessions": 3,
+   "unknown": 0
+  },
+  "id": "id-2",
+  "issues": [
+   {
+    "credits": null,
+    "detail": {
+     "confirmed": 0,
+     "found_by": {
+      "check": 3
+     },
+     "more": 0,
+     "mostly": [],
+     "of": 3
+    },
+    "first_seen": "2026-12-01T10:00:00Z",
+    "has_fix": false,
+    "id": "id-8",
+    "last_seen": "2026-12-01T10:00:00Z",
+    "level": "problem",
+    "people": 1,
+    "pull": null,
+    "recent": 3,
+    "sessions": 3,
+    "status": "open",
+    "target": ".kiro/steering/rules.md: Never edit files in `gen/`.",
+    "title": "A written rule is not followed",
+    "type": "rule_broken"
+   }
+  ],
+  "last_30_days": {
+   "completed": 3,
+   "credits": 0.123,
+   "credits_per_completed": 0.041,
+   "credits_unknown": 0,
+   "not_done": 0,
+   "outcome_unknown": 0,
+   "sessions": 3,
+   "verified": 3
+  },
+  "name": "acme/shop",
+  "needed": 3,
+  "overview": null,
+  "reviewed": 0,
+  "role": "admin",
+  "team": {
+   "id": "id-3",
+   "name": "ana",
+   "personal": true
+  },
+  "tools": [],
+  "weeks": [
+   {
+    "completed": 3,
+    "credits": 0.123,
+    "credits_per_completed": 0.041,
+    "credits_unknown": 0,
+    "not_done": 0,
+    "outcome_unknown": 0,
+    "sessions": 3,
+    "verified": 3,
+    "week": "2026-11-23"
+   }
+  ]
+ },
+ "path": "/api/repos/id-2"
+}

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -18,13 +18,25 @@ from ..analysis import fix as fixes
 from ..analysis import llm, reanalyse
 from ..analysis.compare import DONE, effect
 from ..analysis.ingest import belongs, counts
+from ..analysis.scope import about, full_name, guidance_of, local, touching
 from ..config import settings
 from ..db import get_db
 from ..deps import IssueAccess, RepoAccess, audit, issue_member, now, repo_member, signed_in
 from ..errors import ApiError
 from ..github import pulls
 from ..jobs.queue import enqueue
-from ..models import Fix, Issue, Member, PullRequest, Repo, Session, SessionFinding, Team, User
+from ..models import (
+    Fix,
+    Issue,
+    Member,
+    PullRequest,
+    Repo,
+    Session,
+    SessionFinding,
+    SessionRepo,
+    Team,
+    User,
+)
 from ..services import github_app
 
 router = APIRouter()
@@ -36,19 +48,23 @@ async def repos(user: User = Depends(signed_in), db: AsyncSession = Depends(get_
     since = now() - timedelta(days=30)
     count = select(Session.repo_id, func.count().label("n"), func.max(Session.started_at).label("last")).where(
         Session.started_at > since).group_by(Session.repo_id).subquery()
+    away = select(SessionRepo.repo_id, func.count().label("n"), func.max(Session.started_at).label("last")).join(Session, Session.id == SessionRepo.session_id).where(
+        Session.started_at > since, SessionRepo.agent.is_(True), Session.repo_id != SessionRepo.repo_id).group_by(SessionRepo.repo_id).subquery()
+    last = func.greatest(count.c.last, away.c.last)  # leaves out what is null
     issues = select(Issue.repo_id, func.count().label("n")).where(Issue.status == "open", Issue.level != "maybe").group_by(Issue.repo_id).subquery()
     rows = (await db.execute(
-        select(Repo, Team, count.c.n, count.c.last, issues.c.n).join(Team, Team.id == Repo.team_id)
+        select(Repo, Team, count.c.n, last, issues.c.n, away.c.n).join(Team, Team.id == Repo.team_id)
         .join(Member, (Member.team_id == Repo.team_id) & (Member.user_id == user.id))
-        .outerjoin(count, count.c.repo_id == Repo.id).outerjoin(issues, issues.c.repo_id == Repo.id)
+        .outerjoin(count, count.c.repo_id == Repo.id).outerjoin(away, away.c.repo_id == Repo.id).outerjoin(issues, issues.c.repo_id == Repo.id)
         # A folder whose sessions were since found to belong to a real repository is left empty.
-        .where((Repo.owner != "local") | select(Session.id).where(Session.repo_id == Repo.id).exists())
-        .order_by(count.c.last.desc().nulls_last(), Repo.name)
+        .where((Repo.owner != "local") | select(Session.id).where(Session.repo_id == Repo.id).exists()
+               | select(SessionRepo.repo_id).where(SessionRepo.repo_id == Repo.id).exists())
+        .order_by(last.desc().nulls_last(), Repo.name)
     )).all()
     return [{
         "id": r.public_id, "name": f"{r.owner}/{r.name}", "team": {"id": t.public_id, "name": t.name, "personal": t.personal_user_id is not None},
-        "sessions_30d": n or 0, "last_session": last, "issues": i or 0,
-    } for r, t, n, last, i in rows]
+        "sessions_30d": n or 0, "elsewhere_30d": a or 0, "last_session": at, "issues": i or 0,
+    } for r, t, n, at, i, a in rows]
 
 
 def _figures(rows: list[Session]) -> dict[str, Any]:
@@ -72,7 +88,7 @@ async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depe
     team = await db.get(Team, repo.team_id)
     assert team is not None
     rows = (await db.execute(select(Session).where(
-        Session.repo_id == repo.id, Session.finished.is_(True), Session.started_at > now() - timedelta(days=84)))).scalars().all()
+        about(repo.id), Session.finished.is_(True), Session.started_at > now() - timedelta(days=84)))).scalars().all()
     weeks: dict[Any, list[Session]] = defaultdict(list)
     for s in rows:
         day = s.started_at.date()
@@ -83,7 +99,7 @@ async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depe
     for f in await db.execute(
         select(SessionFinding.group_key, SessionFinding.type, SessionFinding.severity, SessionFinding.verdict, Session.id)
         .join(Session, Session.id == SessionFinding.session_id)
-        .where(Session.repo_id == repo.id, Session.started_at > now() - timedelta(days=14), SessionFinding.marked_wrong.is_(False))
+        .where(SessionFinding.repo_id == repo.id, Session.started_at > now() - timedelta(days=14), SessionFinding.marked_wrong.is_(False))
     ):
         if belongs(level.get(f.group_key, "problem"), f.type, f.severity, f.verdict):
             recent[f.group_key].add(f.id)
@@ -99,7 +115,7 @@ async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depe
         "enough": len(rows) >= settings.ISSUE_MIN_SESSIONS, "needed": settings.ISSUE_MIN_SESSIONS, "figures_need": settings.ISSUE_MIN_SESSIONS,
         "issues": [{**_issue(i), "recent": len(recent[i.group_key]), "has_fix": i.id in has_fix,
                     "pull": _pull(prs[i.id]) if i.id in prs else None} for i in issues],
-        "guidance": await _guidance_health(db, repo.id, rows), "tools": _tools(rows),
+        "guidance": await _guidance_health(db, repo), "agents": await _agents(db, repo, rows), "elsewhere": sum(s.repo_id != repo.id for s in rows), "tools": _tools(rows),
         "overview": await _overview(db, repo, access.user),
         "checked": len(rows), "reviewed": sum(s.ai == "done" for s in rows),
         "analysing": await reanalyse.running(db, repo.id), "ai": llm.who(),
@@ -128,31 +144,68 @@ def _tools(rows: list[Session]) -> list[dict[str, Any]]:
     return sorted(out.values(), key=lambda t: (-t["failed"], -t["calls"], t["name"]))
 
 
-async def _guidance_health(db: AsyncSession, repo_id: int, rows: list[Session]) -> dict[str, Any]:
+def _who(s: Session) -> str:
+    """The custom agents of a session, or nothing for Kiro's own."""
+    return ", ".join(a or "Kiro's own agent" for a in (s.places or {}).get("agents", []))
+
+
+async def _agents(db: AsyncSession, repo: Repo, rows: list[Session]) -> list[dict[str, Any]]:
+    """How each agent did in the sessions that worked here, and what the agents kept here did elsewhere. Empty without custom agents."""
+    if not any(_who(s) for s in rows):
+        return []
+    names = {i: {"id": public, "name": f"{owner}/{name}"} for i, public, owner, name in await db.execute(
+        select(Repo.id, Repo.public_id, Repo.owner, Repo.name).where(Repo.id.in_({s.repo_id for s in rows})))}
+    by: dict[tuple[str, str], list[Session]] = defaultdict(list)
+    for s in rows:
+        by[_who(s), (s.places or {}).get("agent_repo", "") if _who(s) else ""].append(s)
+    out = []
+    for (who, home), its in by.items():
+        where = Counter(s.repo_id for s in its)
+        out.append({"name": who, "home": home, "here": home.lower() == full_name(repo).lower(), **_figures(its), "with_problems": sum(s.problems > 0 for s in its),
+                    "repos": [names[i] | {"sessions": n} for i, n in where.most_common()]})
+    return sorted(out, key=lambda a: (not a["name"], -a["sessions"], a["name"]))
+
+
+async def _guidance_health(db: AsyncSession, repo: Repo) -> dict[str, Any]:
+    """How the repository's rules and skills fared wherever they were, by the agent that had them."""
+    rows = (await db.execute(select(Session).where(
+        touching(repo.id), Session.finished.is_(True), Session.started_at > now() - timedelta(days=84)))).scalars().all()
     known = [s for s in rows if s.guidance is not None]
+    who = {s.id: _who(s) for s in known}
     files: dict[str, dict[str, Any]] = {}
+    split: dict[str, dict[str, dict[str, int]]] = defaultdict(lambda: defaultdict(lambda: {"available": 0, "loaded": 0, "broken": 0}))
+    had: dict[int, set[str]] = {}
     for s in known:
-        for path, g in s.guidance.items():
-            if g.get("scope") != "workspace":
+        its = {p: g for p, g in guidance_of(s.guidance, s.repo_id, repo).items() if g.get("scope") == "workspace"}
+        had[s.id] = set(its)
+        for path, g in its.items():
+            f = files.setdefault(path, {"path": path, "kind": g["kind"], "available": 0, "loaded": 0, "broken": 0, "not_opened": 0})
+            if g.get("not_opened"):
+                f["not_opened"] += 1
                 continue
-            f = files.setdefault(path, {"path": path, "kind": g["kind"], "available": 0, "loaded": 0, "broken": 0})
-            f["available"] += 1
-            f["loaded"] += bool(g["loaded"])
-    broken = (await db.execute(select(SessionFinding.body, SessionFinding.marked_wrong).where(
-        SessionFinding.session_id.in_([s.id for s in rows]), SessionFinding.type == "rule_broken"))).all()
-    for body, wrong in broken:
-        f = Finding.model_validate(body)
+            for x in (f, split[path][who[s.id]]):
+                x["available"] += 1
+                x["loaded"] += bool(g["loaded"])
+    broken = (await db.execute(select(SessionFinding.body, SessionFinding.marked_wrong, SessionFinding.session_id).where(
+        SessionFinding.repo_id == repo.id, SessionFinding.session_id.in_([s.id for s in rows]), SessionFinding.type == "rule_broken"))).all()
+    for body, wrong, sid in broken:
+        f = local(Finding.model_validate(body), full_name(repo))
         path = (f.data.get("rule") or {}).get("path")
         if not wrong and counts(f) and path in files:
             files[path]["broken"] += 1
-    for path, body in (await fixes.latest_guidance(db, repo_id)).items():
+            split[path][who.get(sid, "")]["broken"] += 1
+    for path, body in (await fixes.latest_guidance(db, repo.id)).items():
         if path in files:
             rules = split_rules(body)
             files[path] |= {
                 "size": len(body["text"]), "rules": len(rules), "checked": sum(r.checkable for r in rules),
                 "unchecked": [r.text[:300] for r in rules if not r.checkable][:50],
             }
-    return {"sessions": len(known), "unknown": len(rows) - len(known), "files": sorted(files.values(), key=lambda f: (-f["broken"], f["path"]))}
+    for path, by in split.items():
+        if set(by) - {""}:  # the split says something only where a custom agent took part
+            files[path]["by_agent"] = sorted(({"agent": a, **n} for a, n in by.items()), key=lambda x: (-x["available"], x["agent"]))
+    has = [s for s in known if had[s.id] or s.repo_id == repo.id]
+    return {"sessions": len(has), "unknown": len(rows) - len(known), "files": sorted(files.values(), key=lambda f: (-f["broken"], f["path"]))}
 
 
 async def _overview(db: AsyncSession, repo: Repo, user: User) -> dict[str, Any] | None:
@@ -160,7 +213,7 @@ async def _overview(db: AsyncSession, repo: Repo, user: User) -> dict[str, Any] 
     if not repo.overview:
         return None
     ids = {i for p in repo.overview["patterns"] for i in p["sessions"]}
-    there = {s.id: s for s in (await db.execute(select(Session).where(Session.id.in_(ids), Session.repo_id == repo.id))).scalars()} if ids else {}
+    there = {s.id: s for s in (await db.execute(select(Session).where(Session.id.in_(ids), about(repo.id)))).scalars()} if ids else {}
     patterns = []
     for p in repo.overview["patterns"]:
         found = [there[i] for i in p["sessions"] if i in there]
@@ -184,13 +237,14 @@ async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = 
     i = access.issue
     rows = (await db.execute(
         select(SessionFinding, Session).join(Session, Session.id == SessionFinding.session_id)
-        .where(Session.repo_id == i.repo_id, SessionFinding.group_key == i.group_key, SessionFinding.marked_wrong.is_(False))
+        .where(SessionFinding.repo_id == i.repo_id, SessionFinding.group_key == i.group_key, SessionFinding.marked_wrong.is_(False))
         .order_by(Session.started_at.desc(), SessionFinding.id)
     )).all()
+    names = {r.id: full_name(r) for r in (await db.execute(select(Repo).where(Repo.id.in_({s.repo_id for _, s in rows})))).scalars()}
     causes: dict[str, set[int]] = defaultdict(set)
     seen: dict[int, dict[str, Any]] = {}
     for f, s in rows:
-        found = Finding.model_validate(f.body)
+        found = local(Finding.model_validate(f.body), full_name(access.repo))
         if not belongs(i.level, found.type, found.severity, found.verdict):
             continue
         causes[found.cause or ("none" if found.verdict == "real_problem" else "not_reviewed")].add(s.id)
@@ -199,6 +253,7 @@ async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = 
         seen.setdefault(s.id, {
             "at": s.started_at, "title": found.title, "detail": found.detail[:500], "review": found.verdict_reason, "found_by": found_by(found.type, found.confidence, found.check),
             "session": s.public_id if mine else None, "yours": mine, "credits": found.cost.credits, "basis": found.cost.basis, "model": s.model,
+            "worked_in": names[s.repo_id] if s.repo_id != i.repo_id else None, "agent": _who(s),
         })
     fix = (await db.execute(select(Fix).where(Fix.issue_id == i.id).order_by(Fix.id.desc()).limit(1))).scalar_one_or_none()
     pulls_ = (await db.execute(select(PullRequest).where(PullRequest.issue_id == i.id).order_by(PullRequest.id.desc()))).scalars().all()

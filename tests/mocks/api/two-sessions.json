@@ -1,0 +1,129 @@
+{
+ "answer": {
+  "more": false,
+  "repos": [
+   {
+    "id": "id-6",
+    "name": "acme/agent-hub"
+   },
+   {
+    "id": "id-2",
+    "name": "acme/shop"
+   }
+  ],
+  "sessions": [
+   {
+    "agent": "kiro",
+    "ai": "off",
+    "capture_mode": "full",
+    "credits": 0.041,
+    "custom_agent": {
+     "name": "fixer",
+     "repo": "acme/agent-hub"
+    },
+    "finished": true,
+    "id": "id-1",
+    "imported": false,
+    "model": "m-1",
+    "outcome": "verified",
+    "problems": 2,
+    "repo": {
+     "id": "id-2",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": 60,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-3",
+     "name": "ana"
+    },
+    "title": "t",
+    "turns": 1
+   },
+   {
+    "agent": "kiro",
+    "ai": "off",
+    "capture_mode": "full",
+    "credits": 0.041,
+    "custom_agent": {
+     "name": "fixer",
+     "repo": "acme/agent-hub"
+    },
+    "finished": true,
+    "id": "id-4",
+    "imported": false,
+    "model": "m-1",
+    "outcome": "verified",
+    "problems": 2,
+    "repo": {
+     "id": "id-2",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": 60,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-3",
+     "name": "ana"
+    },
+    "title": "t",
+    "turns": 1
+   },
+   {
+    "agent": "kiro",
+    "ai": "off",
+    "capture_mode": "full",
+    "credits": 0.041,
+    "custom_agent": {
+     "name": "fixer",
+     "repo": "acme/agent-hub"
+    },
+    "finished": true,
+    "id": "id-5",
+    "imported": false,
+    "model": "m-1",
+    "outcome": "verified",
+    "problems": 2,
+    "repo": {
+     "id": "id-2",
+     "name": "acme/shop"
+    },
+    "run": {
+     "at_once": null,
+     "kind": "person",
+     "right_after": null,
+     "same_instructions": null,
+     "step": "",
+     "tool": "",
+     "workflow": "",
+     "worktree": ""
+    },
+    "started_at": "2026-12-01T10:00:00Z",
+    "team": {
+     "id": "id-3",
+     "name": "ana"
+    },
+    "title": "t",
+    "turns": 1
+   }
+  ]
+ },
+ "path": "/api/sessions?limit=50"
+}
