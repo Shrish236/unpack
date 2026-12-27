@@ -95,6 +95,7 @@ class Timeline:
     capture_mode: str = "full"
     guidance: Any = UNKNOWN  # list of {path, kind, content_hash, ...} or "unknown"
     subagents: list[dict[str, Any]] = field(default_factory=list)
+    subagent_events: dict[str, list[Event]] = field(default_factory=dict)  # what each of them did, by its id
     credits: dict[str, float] = field(default_factory=dict)
     agents: list[str] = field(default_factory=list)  # who ran it: Kiro's own agent or custom ones
     agents_known: bool = True  # False: a custom agent whose file isn't known, so nobody can say what it was given
@@ -379,11 +380,14 @@ def build_timeline(atif_text: str, home: str = "") -> Timeline:
         sub_events = [e for s in steps[tid] for e in _step_events(s, root, opened, home)]
         for e in sub_events:
             _name_event(e, repos)
+        its = (sub.get("extensions") or {}).get(EXT, {})
+        tl.subagent_events[tid] = sub_events
         tl.subagents.append({
             "id": tid, "name": sub.get("agent", {}).get("name", ""),
             "log_found": bool((sub.get("extensions") or {}).get(EXT, {}).get("log_found", True)),
             "edits": [c.path for e in sub_events for c in e.changes],
             "ran_tests": any(e.is_test for e in sub_events),
+            **{k: its[k] for k in ("task", "result", "went_well", "own_session") if k in its},
         })
     return tl
 

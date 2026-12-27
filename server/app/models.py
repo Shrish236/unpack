@@ -252,6 +252,7 @@ class Session(Base):
     run_kind = Column(Text, nullable=False, default="person", server_default="person")  # person | workflow_step | subagent | automated | likely_program (AI thinks so)
     run_id = Column(Text, nullable=True)  # the same for all steps of one workflow run
     run = Column(Private, nullable=True)  # names of the workflow, step and worktree; see kiro_atif._run
+    part_of = _fk("sessions.id", nullable=True, index=True)  # the session whose agent started this one as its subagent, if that is stored too
     guidance = Column(JSONB(none_as_null=True), nullable=True)  # path -> {hash, loaded}; none: unknown
     places = Column(Private, nullable=True)  # {agents, agent_repo, others: [{name, changed, opened}]}: more than the repository itself; none: nothing known
     versions = Column(JSONB, nullable=False, default=dict)

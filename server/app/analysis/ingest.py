@@ -326,6 +326,10 @@ async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, 
         "turns": s.turns, "corrections": s.human_corrections, "tool_calls": s.tool_calls, "failed_calls": s.failed_tool_calls,
         "guidance": used, "versions": up.versions, "blob": blob, "updated_at": datetime.now(UTC), **figures,
     }
+    mine = select(Session).where(Session.user_id == user.id, Session.agent == up.agent)
+    run = figures.get("run") or {}
+    starter = (await db.execute(mine.where(Session.external_id == str(run["started_by"])))).scalar_one_or_none() if run.get("kind") == "subagent" and run.get("started_by") else None
+    values["part_of"] = (starter.part_of or starter.id) if starter is not None and starter.external_id != external_id else None
     if row is None:
         row = Session(public_id=new_id(), user_id=user.id, agent=up.agent, external_id=external_id, **values)
         db.add(row)
@@ -346,6 +350,10 @@ async def store(db: AsyncSession, device: Device, external_id: str, up: Upload, 
             # The same file may have been sent before by a version of Unpack that did not say how it loads.
             await db.execute(add.on_conflict_do_nothing() if g.loads is None else add.on_conflict_do_update(
                 constraint="uq_guidance_version", set_={"body": add.excluded.body}))
+    for s in (await db.execute(mine.where(Session.run_kind == "subagent", Session.part_of.is_(None), Session.id != row.id))).scalars().all():
+        if (s.run or {}).get("started_by") == external_id:  # its subagents may have been sent first
+            s.part_of = row.part_of or row.id
+            before |= await repos_of(db, s)
     for r in sorted(before | await repos_of(db, row)):
         await queue_grouping(db, r)
     await db.commit()

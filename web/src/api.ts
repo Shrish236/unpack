@@ -47,7 +47,7 @@ export interface SessionRow {
   id: string; title: string; agent: string; model: string; repo: Ref; custom_agent: { name: string; repo: string } | null; team: Ref; started_at: string; outcome: Outcome;
   run: { kind: "person" | "workflow_step" | "subagent" | "automated" | "likely_program"; workflow: string; step: string; worktree: string; tool: string;
     same_instructions: number | null; right_after: number | null; at_once: number | null };
-  credits: number | null; turns: number; problems: number; finished: boolean; imported: boolean; ai: string; capture_mode: string;
+  credits: number | null; turns: number; subagent_count?: number; problems: number; finished: boolean; imported: boolean; ai: string; capture_mode: string;
 }
 export interface RunSession { id: string; title: string; step: string; outcome: Outcome; credits: number | null; problems: number }
 export type FoundBy = "check" | "tier1" | "tier2";
@@ -64,6 +64,11 @@ export interface Event {
   paths: string[]; test: boolean; tried?: boolean; by_program: boolean; time: string | null; state: "ok" | "failed" | "denied" | "unfinished";
   changes: { path: string; old: string; new: string; deleted: boolean }[];
 }
+/** Someone the agent sent off. `id`: it has a page of its own; without one its steps are in `events`. */
+export interface Subagent {
+  id: string | null; name: string; task: string; result: string; went_well: boolean | null; files: string[]; credits: number | null;
+  outcome: SessionRow["outcome"] | null; problems: number; titles: string[]; events: Event[];
+}
 export interface OtherRepo { id: string | null; name: string; changed: number; opened: boolean; agent: boolean }
 export interface SessionDetail extends SessionRow {
   other_repos: OtherRepo[];
@@ -71,6 +76,7 @@ export interface SessionDetail extends SessionRow {
   summary: { outcome_reason: string; goal: string; summary: string; main_cause: string; written_by: "code" | "ai"; duration_ms: number | null;
     files_changed: string[]; context_peak_pct: number | null; check_ideas: string[]; turn_notes?: { turn: number; note: string; trouble: string; events: number[] }[]; started_by?: "person" | "program" | "unclear" | ""; started_by_why?: string };
   guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string; given_by?: string | null; not_opened?: boolean; unneeded?: boolean }[] | null;
+  subagents: Subagent[];
   same_run: { parent: RunSession | null; steps: RunSession[] };
   tools: { name: string; calls: number; failed: number }[];
   timeline: { events: Event[]; skills: { name: string; why: string; state: "never_loads" | "not_loaded" | "given" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];

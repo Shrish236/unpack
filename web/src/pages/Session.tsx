@@ -1,8 +1,8 @@
 import { useMemo, type ReactNode } from "react";
-import { api, type OtherRepo, type RunSession, type SessionDetail } from "../api";
+import { api, type OtherRepo, type RunSession, type SessionDetail, type Subagent } from "../api";
 import { Danger, day, EventLink, Gate, go, Head, Link, num, OUTCOME, OutcomeChip, Panel, plural, Problem, RunChip, took, useApi, useChange, when } from "../ui";
 import { Findings, plain, problemsOf } from "./Findings";
-import { modelsOf, Strip, Turns, turnsOf, type Turn } from "./Turns";
+import { modelsOf, Row, Strip, Turns, turnsOf, type Turn } from "./Turns";
 
 export const CAUSE: Record<string, string> = {
   agent_mistake: "The agent made a mistake", guidance_not_loaded: "The rule was not loaded", guidance_not_followed: "The rule was loaded but not followed",
@@ -26,15 +26,46 @@ function Run({ d }: { d: SessionDetail }) {
   return (
     <Panel title={kind === "person" ? (steps.length ? "Workflow started here" : worktree ? "Worktree" : tool) : kind === "likely_program" ? "Probably not started by a person" : kind === "workflow_step" ? "Part of a workflow run" : "Not started by a person"} aside={<RunChip run={d.run} />}>
       {kind === "workflow_step" && <p>This is {step ? <>the step <b>{step}</b></> : "one step"} of the workflow{workflow && <> <b>{workflow}</b></>}. Its instructions were written by the workflow, not typed by a person, and it is judged by those.</p>}
-      {kind === "subagent" && <p>Another agent started this session and wrote its instructions.</p>}
+      {kind === "subagent" && <p>{parent ? "This is a subagent. The agent of another session" : "Another agent"} started this session and wrote its instructions.</p>}
       {kind === "likely_program" && <p>{plain(d.summary.started_by_why ?? "") || "The AI summary (Tier 2) thinks that a program ran this session."} <span className="quiet">Judged by the AI summary (Tier 2), so it can be wrong.</span></p>}
       {tool && <p>It was run by {tool}.</p>}
       {kind !== "person" && (same || after || once) ? <p className="quiet">{[same && `${plural(same, "other session")} on this machine began with the same instructions`, after && `it began ${after} s after a similar one ended`,
         once && `${plural(once, "similar session")} ran at the same time`].filter(Boolean).join("; ").replace(/^./, (x) => x.toUpperCase())}.</p> : null}
       {kind === "automated" && !tool && <p>Kiro ran from a script or command, with nobody there to answer.</p>}
       {worktree && <p>It worked in the git worktree <code>{worktree}</code>{d.repo.name === "local/unknown-repository" ? ". That folder is gone, and the session doesn't tell which repository it belonged to." : <> of <Link href={`/repos/${d.repo.id}`}>{d.repo.name}</Link>.</>}</p>}
-      {parent && <p>Started from <Link href={`/sessions/${parent.id}`}>{parent.title}</Link>.</p>}
+      {parent && <p>{kind === "subagent" ? "It is part of" : "Started from"} <Link href={`/sessions/${parent.id}`}>{parent.title}</Link>.</p>}
       {others.length > 0 && <><h3>{kind === "workflow_step" ? "Other steps of this run" : "Its steps"}</h3><ul className="list">{others.map(row)}</ul></>}
+    </Panel>
+  );
+}
+
+/** Whom the agent sent off, what for, and what came of it. */
+function Subagents({ list }: { list: Subagent[] }) {
+  if (!list.length) return null;
+  return (
+    <Panel title={`Subagents (${list.length})`}>
+      <ol className="list">
+        {list.map((s, i) => (
+          <li key={s.id ?? i} className="turn-row">
+            <div className="row">
+              <h3>{i + 1}. {s.name}</h3>
+              {s.went_well === false && <span className="chip bad">failed</span>}
+              {s.problems > 0 && <span className="chip warn">{plural(s.problems, "problem")}</span>}
+              {s.outcome && <OutcomeChip o={s.outcome} />}
+              {s.credits !== null && <span className="quiet">{num(s.credits, 3)} credits</span>}
+            </div>
+            <dl className="facts">
+              {s.task && <><dt>Its task</dt><dd>{plain(s.task)}</dd></>}
+              {s.result && <><dt>Result</dt><dd>{plain(s.result)}</dd></>}
+              {s.files.length > 0 && <><dt>Files changed</dt><dd>{s.files.map((f, n) => <span key={f}>{n > 0 && ", "}<code>{f}</code></span>)}</dd></>}
+              {s.titles.length > 0 && <><dt>What went wrong</dt><dd>{s.titles.join("; ")}</dd></>}
+            </dl>
+            {s.id && <Link className="link" href={`/sessions/${s.id}`}>Open its review and its steps</Link>}
+            {s.events.length > 0 && <details><summary>Show {plural(s.events.length, "event")}</summary><ol className="events">{s.events.map((e) => <Row key={e.step} e={e} inside />)}</ol></details>}
+          </li>
+        ))}
+      </ol>
+      {list.some((s) => !s.id) && <p className="quiet">Kiro kept the log of {list.every((s) => !s.id) ? "these subagents" : "some subagents"} inside this session. Their steps are shown, but not reviewed on their own.</p>}
     </Panel>
   );
 }
@@ -49,6 +80,7 @@ const LOADS: Record<string, string> = { always: "every time", on_match: "for mat
 const SKILL = { never_loads: "can never load", not_loaded: "not loaded", given: "given in full by the custom agent", loaded_late: "loaded after work had begun", partly_followed: "loaded, partly followed", fully_followed: "loaded and followed", loaded: "loaded" };
 /** What a reader needs in the first ten seconds: how it ended, what was wanted, what happened, and where the trouble was. */
 function Glance({ d, turns }: { d: SessionDetail; turns: Turn[] }) {
+  const inside = d.subagents.reduce((sum, s) => sum + s.problems, 0);
   const problems = problemsOf(d), n = problems.length, cases = problems.flat().length, models = modelsOf(turns);
   const fixed = [
     [num(d.credits), "credits"], [took(d.summary.duration_ms), "agent time"], [d.turns, d.turns === 1 ? "turn" : "turns"],
@@ -59,6 +91,7 @@ function Glance({ d, turns }: { d: SessionDetail; turns: Turn[] }) {
       <div className="row">
         <h2 className={`verdict ${OUTCOME[d.outcome][1]}`}>{OUTCOME[d.outcome][0]}</h2>
         {n > 0 && <span className="chip bad">{plural(n, "problem")}{cases > n && `, ${cases} cases`}</span>}
+        {inside > 0 && <span className="chip warn">{plural(inside, "problem")} in its subagents</span>}
         <RunChip run={d.run} />
       </div>
       {d.summary.outcome_reason && <p className="quiet">{plain(d.summary.outcome_reason)}</p>}
@@ -78,7 +111,7 @@ function Glance({ d, turns }: { d: SessionDetail; turns: Turn[] }) {
 /** From the short answer to the details: the session at a glance, its problems one by one, then the turns. */
 function Story({ d }: { d: SessionDetail }) {
   const turns = useMemo(() => turnsOf(d), [d]);
-  return <><Glance d={d} turns={turns} /><Findings d={d} /><Turns d={d} turns={turns} /></>;
+  return <><Glance d={d} turns={turns} /><Findings d={d} /><Turns d={d} turns={turns} /><Subagents list={d.subagents} /></>;
 }
 
 /** Who ran the session, and which parts of the analysis have read it. */
@@ -115,7 +148,7 @@ export function Session({ id }: { id: string }) {
       <Gate q={q}>
         {(d) => (
           <>
-            <Head title={d.title} crumbs={<><Link href="/">My sessions</Link><b>/</b><Link href={`/repos/${d.repo.id}`}>{d.repo.name}</Link></>}>
+            <Head title={d.title} crumbs={<><Link href="/">My sessions</Link><b>/</b><Link href={`/repos/${d.repo.id}`}>{d.repo.name}</Link>{d.run.kind === "subagent" && d.same_run.parent && <><b>/</b><Link href={`/sessions/${d.same_run.parent.id}`}>{d.same_run.parent.title}</Link></>}</>}>
               {when(d.started_at)} · {d.agent} · {d.model || "unknown model"}{!apart(d) && d.timeline?.agents?.some(Boolean) ? <> · {d.timeline.agents.map((a, i) => <span key={a}>{i > 0 && ", then "}{a ? <>custom agent <b>{a}</b></> : "Kiro's own agent"}</span>)}</> : null}
               {d.timeline?.start.commit && <> · began at commit <code>{d.timeline.start.commit.slice(0, 8)}</code>{d.timeline.start.branch && <> on <code>{d.timeline.start.branch}</code></>}</>}
               <Where d={d} />

@@ -22,7 +22,7 @@ from ..db import session_scope
 from ..models import Issue, Repo, Session, SessionFinding
 from . import llm
 from .ingest import belongs
-from .scope import full_name, local
+from .scope import full_name, local, root
 
 log = logging.getLogger("unpack.underneath")
 MOST = 40  # cases, the newest
@@ -137,7 +137,7 @@ async def look(issue_id: int, force: bool = False) -> str:
         repo = await db.get(Repo, issue.repo_id)
         assert repo is not None
         rows = (await db.execute(
-            select(SessionFinding.body, Session.id, Session.summary).join(Session, Session.id == SessionFinding.session_id)
+            select(SessionFinding.body, root, Session.summary).join(Session, Session.id == SessionFinding.session_id)
             .where(SessionFinding.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
             .order_by(Session.started_at.desc(), Session.id.desc(), SessionFinding.id)
         )).all()

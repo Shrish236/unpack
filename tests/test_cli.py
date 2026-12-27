@@ -736,3 +736,28 @@ def test_problems_that_ai_names_reach_the_server_after_a_second_reading(home, re
     sent = server.puts()[-1][3]
     assert [f["type"] for f in sent["findings"] if f["confidence"] == "ai_review"] == ["condition_broken"], "said once, though both tiers saw it"
     assert '"agents": ["cleaner"]' in sent["session"] and '"agents_known": false' in sent["session"]
+
+
+def test_the_log_of_a_background_subagent_is_read_with_its_session(home, repo) -> None:
+    """Kiro keeps it in a session of its own, next to the one that started it. Only that one may claim it."""
+    from cli.kiro.origins import Origins
+    from cli.kiro.sessions import read_session
+
+    def job(sid: str) -> dict:
+        return {"key": "job", "value": {"event": "started", "jobId": sid, "details": {"kind": "subagent", "agentName": "fixer"}}}
+
+    kid = Log().user("Make add() add, as the plan says, and change nothing else").tool("str_replace", {"path": "calc.py", "oldStr": "-", "newStr": "+"}).say("ok").end()
+    kid.meta |= {"parentSessionId": "sess_boss", "createdReason": "subagent"}
+    boss = Log().user("Fix it").rec("session_metadata", **job("sess_kid")).rec("session_metadata", **job("sess_gone")).say("Done.").end()
+    write(home, repo, kid, "sess_kid", age=2000)
+    write(home, repo, kid, "sess_kid2", age=2000)
+    _, _, subs = read_session(write(home, repo, boss, "sess_boss", age=2000))
+    assert subs == {"sess_kid": kid.lines}
+    _, _, subs = read_session(write(home, repo, boss, "sess_copy", age=2000))  # a rewind copies the log
+    assert subs == {}
+    assert Origins().of("sess_kid", kid.meta) == {}  # two with the same instructions, but it was the agent that started them, not a script
+
+    store = Store()
+    Runner(store, server="http://localhost:1", settings={"ai": False}).tick()
+    body = json.loads(gzip.decompress(store.rows("SELECT body FROM uploads WHERE session_id = 'sess_boss'")[0]["body"]))
+    assert body["summary"]["files_changed"] == ["calc.py"]

@@ -23,7 +23,7 @@ from ..models import Fix, GuidanceFile, Issue, PullRequest, Repo, Session, Sessi
 from ..security import new_id
 from . import llm
 from .ingest import belongs
-from .scope import full_name, guidance_of, local, touching
+from .scope import full_name, guidance_of, local, root, touching
 from .underneath import for_fix, look
 
 log = logging.getLogger("unpack.fix")
@@ -223,7 +223,7 @@ async def _load(issue_id: int) -> dict[str, Any] | None:
             return None
         repo = await db.get(Repo, issue.repo_id)
         rows = (await db.execute(
-            select(SessionFinding.body, Session.id, Session.guidance, Session.repo_id).join(Session, Session.id == SessionFinding.session_id)
+            select(SessionFinding.body, root, Session.guidance, Session.repo_id).join(Session, Session.id == SessionFinding.session_id)
             .where(SessionFinding.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
             .order_by(Session.started_at.desc())
         )).all()
@@ -480,7 +480,7 @@ async def _load_less(issue: Issue, repo: Repo, about: Finding, files: dict[str, 
     unneeded = {sid for _, sid in findings}
     async with session_scope() as db:
         rows = (await db.execute(select(Session.id, Session.repo_id, Session.guidance, Session.summary).where(
-            touching(repo.id), Session.finished.is_(True), Session.ai == "done", Session.guidance.is_not(None)).order_by(Session.started_at.desc()).limit(200))).all()
+            touching(repo.id), Session.part_of.is_(None), Session.finished.is_(True), Session.ai == "done", Session.guidance.is_not(None)).order_by(Session.started_at.desc()).limit(200))).all()
     had = [(sid in unneeded, summary or {}) for sid, its, guidance, summary in rows if (guidance_of(guidance, its, repo).get(path) or {}).get("loaded")][:40]
 
     def _lines(without_need: bool) -> str:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import session_scope
@@ -14,7 +14,9 @@ from .ingest import queue_grouping, queue_rechecks
 
 
 async def delete_sessions(db: AsyncSession, *where: Any) -> int:
-    """Rows, linked results and files. The files go after the commit, so a failed delete never leaves broken rows."""
+    """Rows with their subagents, linked results and files. The files go after the commit, so a failed delete never leaves broken rows."""
+    ids = select(Session.id).where(*where)
+    where = (or_(Session.id.in_(ids), Session.part_of.in_(ids)),)
     linked = set((await db.execute(select(SessionRepo.repo_id).join(Session, Session.id == SessionRepo.session_id).where(*where))).scalars())
     rows = (await db.execute(delete(Session).where(*where).returning(Session.blob, Session.repo_id))).all()
     for repo_id in {r.repo_id for r in rows} | linked:

@@ -10,14 +10,15 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from unpack_core.checks import RELEASED
 from unpack_core.checks.skills import skill_use
 from unpack_core.guidance import DEFAULT_AGENTS
 from unpack_core.schema import found_by
-from unpack_core.timeline import build_timeline
+from unpack_core.timeline import Event, build_timeline
 from unpack_core.workspace import Workspace
 
 from ..analysis.ingest import counts, level_of, queue_grouping
@@ -100,9 +101,13 @@ def _agent(s: Session) -> dict[str, Any] | None:
     return {"name": ", ".join(names), "repo": s.places.get("agent_repo", "")} if names else None
 
 
+def _title(s: Session) -> str:
+    return str(s.title or s.summary.get("goal") or "Untitled session")
+
+
 def _row(s: Session, repo: Repo, team: Team) -> dict[str, Any]:
     return {
-        "id": s.public_id, "title": s.title or s.summary.get("goal") or "Untitled session", "agent": s.agent, "model": s.model,
+        "id": s.public_id, "title": _title(s), "agent": s.agent, "model": s.model,
         "repo": {"id": repo.public_id, "name": f"{repo.owner}/{repo.name}"}, "team": {"id": team.public_id, "name": team.name},
         "custom_agent": _agent(s),
         "started_at": s.started_at, "outcome": s.outcome, "credits": s.credits, "turns": s.turns, "problems": s.problems,
@@ -119,10 +124,15 @@ async def sessions(
     started_by: Literal["person", "program"] | None = None, limit: int = Query(default=50, ge=1, le=200),
     user: User = Depends(signed_in), db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    q = select(Session, Repo, Team).join(Repo, Repo.id == Session.repo_id).join(Team, Team.id == Session.team_id).where(Session.user_id == user.id)
+    q = select(Session, Repo, Team).join(Repo, Repo.id == Session.repo_id).join(Team, Team.id == Session.team_id).where(
+        Session.user_id == user.id, Session.part_of.is_(None))  # a subagent is shown inside its session
+
+    def _or_a_subagent(fits: ColumnElement[bool]) -> ColumnElement[bool]:
+        return or_(fits, Session.id.in_(select(Session.part_of).where(Session.user_id == user.id, Session.part_of.is_not(None), fits).correlate(None)))
+
     if repo:
         wanted = (await db.execute(select(Repo.id).where(Repo.public_id == repo))).scalar_one_or_none()
-        q = q.where(about(wanted or 0))
+        q = q.where(_or_a_subagent(about(wanted or 0)))
     if outcome:
         q = q.where(Session.outcome == outcome)
     if after:
@@ -132,14 +142,17 @@ async def sessions(
     if started_by:
         q = q.where((Session.run_kind == "person") if started_by == "person" else (Session.run_kind != "person"))
     if problems:
-        q = q.where(Session.problems > 0)
+        q = q.where(_or_a_subagent(Session.problems > 0))
     rows = (await db.execute(q.order_by(Session.started_at.desc(), Session.id.desc()).limit(limit + 1))).all()
+    kids = {r.part_of: r for r in await db.execute(select(Session.part_of, func.count().label("n"), func.sum(Session.problems).label("problems")).where(
+        Session.part_of.in_([r[0].id for r in rows])).group_by(Session.part_of))}
     repos = (await db.execute(select(Repo).where(
         Repo.id.in_(select(Session.repo_id).where(Session.user_id == user.id))
         | Repo.id.in_(select(SessionRepo.repo_id).join(Session, Session.id == SessionRepo.session_id).where(Session.user_id == user.id, SessionRepo.agent.is_(True)))
     ).order_by(Repo.owner, Repo.name))).scalars()
     return {
-        "sessions": [_row(*r) for r in rows[:limit]], "more": len(rows) > limit,
+        "sessions": [_row(*r) | ({"subagent_count": k.n, "problems": r[0].problems + int(k.problems)} if (k := kids.get(r[0].id)) else {"subagent_count": 0})
+                     for r in rows[:limit]], "more": len(rows) > limit,
         "repos": [{"id": r.public_id, "name": f"{r.owner}/{r.name}"} for r in repos],
     }
 
@@ -151,7 +164,7 @@ async def same_run(db: AsyncSession, row: Session) -> dict[str, Any]:
     mine = select(Session).where(Session.user_id == row.user_id, Session.agent == row.agent)
 
     def _short(s: Session) -> dict[str, Any]:
-        return {"id": s.public_id, "title": s.title or s.summary.get("goal") or "Untitled session", "step": str((s.run or {}).get("step") or ""),
+        return {"id": s.public_id, "title": _title(s), "step": str((s.run or {}).get("step") or ""),
                 "outcome": s.outcome, "credits": s.credits, "problems": s.problems}
 
     steps = (await db.execute(mine.where(Session.run_id.in_(ids)).order_by(Session.started_at, Session.id).limit(100))).scalars().all() if ids else []
@@ -191,6 +204,38 @@ def _cut(text: str, limit: int = MAX_OUTPUT) -> str:
     return text if len(text) <= limit else f"{text[: limit * 3 // 4]}\n[… {len(text) - limit} characters not shown …]\n{text[-limit // 4 :]}"
 
 
+def _events(events: list[Event]) -> list[dict[str, Any]]:
+    return [{
+        "step": e.step, "turn": e.turn, "kind": e.kind, "name": e.name, "text": _cut(e.text), "command": _cut(e.command, 4000), "path": e.path,
+        "output": _cut(e.output), "note": e.note, "paths": e.ext.get("paths", [])[:20], "test": e.is_test, "tried": e.tries_out, "by_program": e.by_program, "time": e.time,
+        "state": "denied" if e.denied else "unfinished" if not e.finished else "failed" if e.failed else "ok",
+        "changes": [{"path": c.path, "old": _cut(c.old or "", 1500), "new": _cut(c.new or "", 1500), "deleted": c.deleted} for c in e.changes[:20]],
+    } for e in events]
+
+
+async def _subagents(db: AsyncSession, row: Session, seen: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Who the agent sent off, in the order of their start. Kiro keeps the log of some inside the session. Others got a session of their own,
+    which is reviewed like any other and has its own page."""
+    own = {s.external_id: s for s in (await db.execute(select(Session).where(Session.part_of == row.id).order_by(Session.started_at, Session.id).limit(200))).scalars()}
+    problems: dict[int, list[str]] = {}
+    for f in (await db.execute(select(SessionFinding).where(SessionFinding.session_id.in_([s.id for s in own.values()]), SessionFinding.marked_wrong.is_(False))
+                               .order_by(SessionFinding.id))).scalars():
+        if level_of(f.type, f.severity, f.verdict) == "problem":
+            problems.setdefault(f.session_id, []).append(f.body["title"])
+    known = {s["id"]: s for s in seen}
+    out = []
+    for i in dict.fromkeys([*known, *own]):
+        s, k = own.get(i), known.get(i, {})
+        out.append({
+            "id": s.public_id if s else None, "name": k.get("name") or str(((s.run or {}) if s else {}).get("step") or "subagent"),
+            "task": k.get("task") or (str(s.summary.get("goal") or "") if s else ""), "result": k.get("result") or "", "went_well": k.get("went_well"),
+            "files": k.get("files") or (s.summary.get("files_changed", [])[:50] if s else []), "credits": s.credits if s else None, "outcome": s.outcome if s else None,
+            "problems": s.problems if s else 0, "titles": list(dict.fromkeys(problems.get(s.id, [])))[:5] if s else [],
+            "events": [] if s else k.get("events", []),
+        })
+    return out
+
+
 def timeline_json(atif_text: str, guidance: list[dict[str, Any]] | None) -> dict[str, Any]:
     """What the session page shows of the full text: every event, how skills were used, and where the work began."""
     tl = build_timeline(atif_text)
@@ -198,13 +243,9 @@ def timeline_json(atif_text: str, guidance: list[dict[str, Any]] | None) -> dict
               for s in skill_use(tl, Workspace(guidance=guidance or []))]
     head = json.loads(atif_text.split("\n", 2)[1]).get("trajectory") or {}
     vcs = ((head.get("environments") or [{}])[0] or {}).get("vcs") or {}
-    events = [{
-        "step": e.step, "turn": e.turn, "kind": e.kind, "name": e.name, "text": _cut(e.text), "command": _cut(e.command, 4000), "path": e.path,
-        "output": _cut(e.output), "note": e.note, "paths": e.ext.get("paths", [])[:20], "test": e.is_test, "tried": e.tries_out, "by_program": e.by_program, "time": e.time,
-        "state": "denied" if e.denied else "unfinished" if not e.finished else "failed" if e.failed else "ok",
-        "changes": [{"path": c.path, "old": _cut(c.old or "", 1500), "new": _cut(c.new or "", 1500), "deleted": c.deleted} for c in e.changes[:20]],
-    } for e in tl.events]
-    return {"events": events, "turns": tl.turns, "skills": skills, "agents": ["" if a in DEFAULT_AGENTS else a for a in tl.agents], "start": {"branch": vcs.get("branch"), "commit": vcs.get("commit")}}
+    subagents = [{"id": s["id"], "name": s["name"], "task": _cut(s.get("task", "")), "result": _cut(s.get("result", "")), "went_well": s.get("went_well"),
+                  "files": sorted(set(s["edits"]))[:50], "events": _events(tl.subagent_events[s["id"]][:300])} for s in tl.subagents[:200]]
+    return {"events": _events(tl.events), "subagents": subagents, "turns": tl.turns, "skills": skills, "agents": ["" if a in DEFAULT_AGENTS else a for a in tl.agents], "start": {"branch": vcs.get("branch"), "commit": vcs.get("commit")}}
 
 
 @router.get("/api/sessions/{session_id}")
@@ -233,6 +274,7 @@ async def one_session(row: Session = Depends(own_session), user: User = Depends(
             data = None
         if data:
             out["timeline"] = await asyncio.to_thread(timeline_json, data["session"], data.get("guidance"))
+    out["subagents"] = await _subagents(db, row, out["timeline"].pop("subagents") if out["timeline"] else [])
     return out
 
 

@@ -42,6 +42,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-3",
      "name": "ana"
@@ -79,6 +80,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-3",
      "name": "ana"
@@ -116,6 +118,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-3",
      "name": "ana"

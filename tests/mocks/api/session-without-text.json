@@ -93,6 +93,7 @@
    "steps": []
   },
   "started_at": "2026-12-01T10:00:00Z",
+  "subagents": [],
   "summary": {
    "check_ideas": [
     "The agent did not verify the final result against all three requirements before closing."
@@ -160,7 +161,7 @@
     "untested_edit": 2
    },
    "cli": "0.0.0",
-   "converter": 10,
+   "converter": 11,
    "prompts": 10
   }
  },

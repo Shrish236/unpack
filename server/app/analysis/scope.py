@@ -6,9 +6,10 @@ how they did. In the texts of a session, a path in such another repository begin
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.sql.elements import ColumnElement
 
 from unpack_core.schema import Finding
@@ -32,6 +33,28 @@ def touching(repo_id: int) -> ColumnElement[bool]:
 def about(repo_id: int) -> ColumnElement[bool]:
     """Sessions that worked in the repository, or whose agent comes from it."""
     return or_(Session.repo_id == repo_id, _linked(repo_id, SessionRepo.agent.is_(True)))
+
+
+# A session and its subagents count as one: what a subagent did, the session did.
+root: ColumnElement[int] = func.coalesce(Session.part_of, Session.id)
+
+
+def root_of(s: Session) -> int:
+    return int(s.part_of or s.id)
+
+
+def whole(rows: Iterable[Session]) -> list[Session]:
+    """Each session once, without its subagents. A subagent stands for its session where that one isn't among them."""
+    rows = list(rows)
+    seen = {s.id for s in rows if s.part_of is None}
+    out = []
+    for s in rows:
+        if s.part_of is not None:
+            if s.part_of in seen:
+                continue
+            seen.add(s.part_of)
+        out.append(s)
+    return out
 
 
 def strip(text: str, name: str) -> str:

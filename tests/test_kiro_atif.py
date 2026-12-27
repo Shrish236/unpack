@@ -8,6 +8,8 @@ import atif
 import pytest
 
 from tests.kiro_log import ROOT, SKILL, SNAPSHOT, Log
+from unpack_core.ai.claims import check_claim
+from unpack_core.ai.summary import UNTESTED, code_summary
 from unpack_core.kiro_atif import MAX_TEXT, convert_kiro_session, rfc3339
 from unpack_core.schema import (
     EXT,
@@ -131,7 +133,7 @@ def test_subagents_are_linked() -> None:
     text = log.atif(sub_executions={"s-1": child.lines})
     assert validation_errors(text) == []
     tl = log.timeline(sub_executions={"s-1": child.lines})
-    assert tl.subagents == [{"id": "s-1", "name": "reviewer", "log_found": True, "edits": ["src/a.py"], "ran_tests": False}]
+    assert tl.subagents == [{"id": "s-1", "name": "reviewer", "log_found": True, "edits": ["src/a.py"], "ran_tests": False, "result": "All fine"}]
     assert not log.timeline().subagents[0]["log_found"]
 
 
@@ -249,3 +251,71 @@ def test_models_of_copied_turns_do_not_count() -> None:
     log = Log().model("opus").user("Plan it").say("A plan.").end().model("sonnet").user("Build it").say("Built.").end()
     log.meta |= {"parentSessionId": "sess_0", "createdAt": next(r["timestamp"] for r in log.records if r["payload"].get("content") == "Build it")}
     assert log.timeline().models == ["sonnet"]
+
+
+def _background(sid: str = "sess_kid", **end: object) -> Log:
+    """A subagent that works in the background, in the shape that Kiro 3.14 writes: only a job in the log of the session."""
+    log = Log().user("Fix add()").tool("invoke_sub_agent", {"name": "fixer", "prompt": "Make add() add"}, "Sub-agent 'fixer' is running in the background")
+    call = log.records[-1]["payload"]["toolCallId"]
+    log.rec("session_metadata", key="job", value={"event": "started", "jobId": sid, "details": {"kind": "subagent", "agentName": "fixer"}, "cardToolCallId": f"invoke_subagent_{call}"})
+    log.say("It is running.").end()
+    log.rec("session_metadata", key="job", value={"event": "ended", "jobId": sid, "details": {"kind": "subagent", "files": []}, "status": "completed", "result": "add() adds now"} | end)
+    log.turn_no += 1
+    return log.rec("user", content=f"[JOB NOTIFICATION]\n\n<notification jobId=\"{sid}\" kind=\"subagent\">", _meta={"kiro": {"notification": {"id": "n"}}}).rec("turn_start").say("I changed src/a.py.").end()
+
+
+def _kid() -> Log:
+    log = Log("sess_kid").user("Make add() add").tool("str_replace", {"path": "src/a.py", "oldStr": "-", "newStr": "+"}).say("add() adds now").end()
+    log.meta |= {"parentSessionId": "sess_test", "createdReason": "subagent", "createdAt": "2026-12-01T10:00:02.000Z",
+                 "_meta": {"kiro": {"serverSession": {"role": "subagent", "ownerSessionId": "sess_test", "agentId": "fixer"}}}}
+    return log
+
+
+def test_a_subagent_in_the_background_is_part_of_its_session() -> None:
+    """Before, the session said that nothing was changed and left out what the subagent had cost."""
+    log, kid = _background(), _kid()
+    tl = build_timeline(convert_kiro_session(session_meta=log.meta, lines=log.lines, sub_executions={"sess_kid": kid.lines}))
+    assert tl.subagents == [{"id": "sess_kid", "name": "fixer", "log_found": True, "edits": ["src/a.py"], "ran_tests": False,
+                             "task": "Make add() add", "result": "add() adds now", "went_well": True, "own_session": True}]
+    assert [e.note for e in tl.events if e.note.startswith(("subagent", "workflow"))] == ["subagent_started", "subagent_finished"]  # the notification adds nothing
+    assert len(tl.users()) == 1 and tl.total_credits() == round(sum(log_credits(log)) + sum(log_credits(kid)), 6)
+    s = code_summary(tl, [])
+    assert s.files_changed == ["src/a.py"] and s.outcome_reason == UNTESTED
+    assert check_claim({"type": "file_changed", "target": "src/a.py", "quote": "I changed src/a.py", "step": 99}, tl)[0] == "unknown"  # not "false"
+
+
+def log_credits(log: Log) -> list[float]:
+    last = [r["payload"]["value"] for r in log.records if r["payload"].get("key") == "creditSplit"][-1]
+    return list(last.values())
+
+
+def test_a_subagent_without_its_log_or_that_failed() -> None:
+    log = _background(status="failed", result=None, error="It ran out of time")
+    [s] = log.timeline().subagents
+    assert (s["log_found"], s["went_well"], s["result"]) == (False, False, "It ran out of time")
+    odd = Log().user("x").rec("session_metadata", key="job", value={"event": "started", "jobId": "j-1", "details": {"kind": "shell"}}).rec(
+        "session_metadata", key="job", value={"event": "ended", "jobId": "sess_unknown", "details": {}}).say("ok").end()
+    assert odd.timeline().subagents == []
+
+
+def test_the_session_of_a_subagent_knows_its_cost_and_is_no_rewind() -> None:
+    kid = _kid()
+    tl = kid.timeline()
+    assert tl.run["kind"] == "subagent" and tl.run["started_by"] == "sess_test" and not tl.copied_turns
+    assert tl.total_credits() == round(sum(log_credits(kid)), 6)  # was unknown
+    assert '"forked_from": null' in convert_kiro_session(session_meta=kid.meta, lines=kid.lines)
+
+
+def test_asking_leave_for_a_subagent_starts_no_turn() -> None:
+    """Kiro writes the approval of a subagent's edit under the subagent's id. That counted as a turn of its own."""
+    log = Log().user("review").rec("sub_agent_start", subSessionId="s-1", subAgentName="fixer")
+    log.rec("pending_interaction", toolCallId="c1", executionId="s-1").rec("interaction_resolved", toolCallId="c1", selectedOption="accept", executionId="s-1")
+    log.rec("sub_agent_complete", subSessionId="s-1", response="ok").say("ok").end()
+    assert len(log.timeline().turns) == 1
+
+
+def test_what_subagents_did_counts_for_the_outcome() -> None:
+    log = Log().user("review").rec("sub_agent_start", subSessionId="s-1", subAgentName="fixer").rec("sub_agent_complete", subSessionId="s-1", response="ok").say("ok").end()
+    did = Log().tool("str_replace", {"path": "src/a.py", "oldStr": "a", "newStr": "b"}).sh("pytest -q", "3 passed")
+    tl = build_timeline(convert_kiro_session(session_meta=log.meta, lines=log.lines, sub_executions={"s-1": did.lines}))
+    assert code_summary(tl, []).outcome_reason.startswith("Subagents changed code and ran tests")

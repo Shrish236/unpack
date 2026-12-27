@@ -21,7 +21,7 @@ from ..jobs.queue import enqueue
 from ..models import Issue, Repo, Session, SessionFinding
 from . import llm
 from .ingest import level_of
-from .scope import about
+from .scope import about, root
 
 log = logging.getLogger("unpack.overview")
 MOST = 200  # sessions, the newest
@@ -90,7 +90,7 @@ def check(d: dict[str, Any], ids: list[int]) -> dict[str, Any]:
 
 
 def _reviewed(repo_id: int) -> list[Any]:
-    return [about(repo_id), Session.finished.is_(True), Session.ai == "done"]
+    return [about(repo_id), Session.part_of.is_(None), Session.finished.is_(True), Session.ai == "done"]
 
 
 async def queue_overview(db: AsyncSession, repo_id: int) -> None:
@@ -117,9 +117,10 @@ async def write_overview(repo_id: int) -> str:
             repo.overview = None
             return "too_few"
         problems: dict[int, list[str]] = {}
-        for f in (await db.execute(select(SessionFinding).where(SessionFinding.session_id.in_([s.id for s in rows]), SessionFinding.marked_wrong.is_(False)))).scalars():
+        for f, sid in await db.execute(select(SessionFinding, root).join(Session, Session.id == SessionFinding.session_id).where(
+                root.in_([s.id for s in rows]), SessionFinding.marked_wrong.is_(False))):
             if level_of(f.type, f.severity, f.verdict) == "problem":
-                problems.setdefault(f.session_id, []).append(f.body["title"])
+                problems.setdefault(sid, []).append(f.body["title"])
         issues = (await db.execute(select(Issue).where(Issue.repo_id == repo_id, Issue.status == "open"))).scalars().all()
     counted = "\n".join(f"- {i.title}{f' ({_short(i.target, 200)})' if i.target else ''}: {i.sessions} sessions" for i in issues) or "nothing"
     for size in (400, 250, 150, 90, 60):

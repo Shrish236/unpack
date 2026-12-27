@@ -170,6 +170,7 @@
    "steps": []
   },
   "started_at": "2026-12-01T10:00:00Z",
+  "subagents": [],
   "summary": {
    "check_ideas": [],
    "context_peak_pct": null,
@@ -659,7 +660,7 @@
     "untested_edit": 2
    },
    "cli": "0.0.0",
-   "converter": 10,
+   "converter": 11,
    "prompts": 10
   }
  },

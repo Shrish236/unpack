@@ -290,3 +290,40 @@ test("a rule file that was not needed is marked where the session's guidance is 
   await screen.findByRole("heading", { level: 1 });
   expect(within(panel("Guidance the agent had")).getAllByText("not needed here")).toHaveLength(1);
 });
+
+const shown = async (title: string) => { await screen.findByRole("heading", { name: title, level: 2 }); return panel(title); };
+const sub = { id: null, name: "fixer", task: "Fix add()", result: "It adds now", went_well: true, files: ["calc.py"], credits: null, outcome: null, problems: 0, titles: [], events: [] };
+
+test("subagents are shown inside the session that started them", async () => {
+  const d = session("clean-question");
+  const event = { ...d.timeline!.events.find((e) => e.kind === "say")!, step: 1, text: "Looking at calc.py" };
+  const { user } = open(`/sessions/${d.id}`, { [`/api/sessions/${d.id}`]: { ...d, subagents: [
+    { ...sub, id: "kid", problems: 2, titles: ["A rule was broken"], credits: 0.05, outcome: "likely_done" }, { ...sub, name: "reader", went_well: false, events: [event] }] } });
+  const p = await shown("Subagents (2)");
+  for (const text of ["1. fixer", "Fix add()", "It adds now", "calc.py", "2 problems", "A rule was broken", "0.050 credits", "failed", "Their steps are shown, but not reviewed on their own"]) expect(p).toHaveTextContent(text);
+  expect(within(p).getByRole("link", { name: "Open its review and its steps" })).toHaveAttribute("href", "/sessions/kid");
+  await user.click(within(p).getByText("Show 1 event"));
+  expect(within(p).getByText("Looking at calc.py")).toBeVisible();
+  expect(screen.getByText("2 problems in its subagents")).toBeVisible();
+});
+
+test("a session without subagents says nothing about them", async () => {
+  const d = session("clean-question");
+  open(`/sessions/${d.id}`, { [`/api/sessions/${d.id}`]: d });
+  await shown("Files changed");
+  expect(screen.queryByText(/Subagents/)).toBeNull();
+});
+
+test("the page of a subagent leads back to its session", async () => {
+  const d = session("clean-question"), boss = { id: "boss", title: "Fix it all", step: "", outcome: "likely_done" as const, credits: 1, problems: 0 };
+  open(`/sessions/${d.id}`, { [`/api/sessions/${d.id}`]: { ...d, run: { ...d.run, kind: "subagent" }, same_run: { parent: boss, steps: [] } } });
+  expect(await shown("Not started by a person")).toHaveTextContent("This is a subagent. The agent of another session started this session and wrote its instructions.It is part of Fix it all.");
+  for (const link of screen.getAllByRole("link", { name: "Fix it all" })) expect(link).toHaveAttribute("href", "/sessions/boss");
+});
+
+test("the list names how many subagents a session had", async () => {
+  const all = rows();
+  all.sessions[0].subagent_count = 2;
+  open("/", { [list]: all });
+  expect((await within(await screen.findByRole("main")).findAllByRole("listitem"))[0]).toHaveTextContent("2 subagents");
+});

@@ -6,12 +6,12 @@ import { plain, problemsOf } from "./Findings";
 const WHAT: Record<string, string> = {
   user: "Person", say: "Agent", thinking: "Thinking", shell: "Command", read: "Read", edit: "Edit", search: "Search", tool: "Tool", skill: "Skill", note: "Note",
 };
-const NOTE: Record<string, string> = { guidance_loaded: "Guidance loaded", prompt: "", compaction: "The conversation was shortened to save space", rollback: "The person went back to an earlier point", workflow_news: "News from the workflow", steer: "Said while the agent worked" };
+const NOTE: Record<string, string> = { guidance_loaded: "Guidance loaded", prompt: "", compaction: "The conversation was shortened to save space", rollback: "The person went back to an earlier point", workflow_news: "News from the workflow", steer: "Said while the agent worked", subagent_started: "Subagent started", subagent_finished: "Subagent finished" };
 
-const Row = memo(function Row({ e, bad, at }: { e: Event; bad: boolean; at: boolean }) {
+export const Row = memo(function Row({ e, bad = false, at = false, inside }: { e: Event; bad?: boolean; at?: boolean; inside?: boolean }) {
   const long = e.output || e.changes.length > 0;
   return (
-    <li id={`step-${e.step}`} className={`event ${e.kind === "user" && !e.by_program ? "person" : ""} ${bad ? "flag" : ""} ${at ? "at" : ""}`} aria-current={at || undefined}>
+    <li id={inside ? undefined : `step-${e.step}`} className={`event ${e.kind === "user" && !e.by_program ? "person" : ""} ${bad ? "flag" : ""} ${at ? "at" : ""}`} aria-current={at || undefined}>
       <span className="no">{e.step}</span>
       <div>
         <div className="row small">

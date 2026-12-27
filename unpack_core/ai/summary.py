@@ -40,7 +40,7 @@ def code_summary(tl: Timeline, findings: list[Finding]) -> SessionSummary:
         duration_ms=sum(durations) if durations else None,
         human_corrections=sum(f.type == "human_correction" for f in findings), tool_calls=len(calls),
         failed_tool_calls=sum(e.failed and not e.denied for e in calls),
-        files_changed=sorted({c.path for e in events for c in e.changes})[:500],
+        files_changed=sorted({c.path for e in events for c in e.changes} | {p for s in tl.subagents for p in s["edits"]})[:500],
         context_peak_pct=max(peaks) if peaks else None,
         goal=first.text[:600] if first else "",
     )
@@ -90,6 +90,8 @@ def decide_outcome(tl: Timeline, findings: list[Finding]) -> tuple[Any, str]:
         return "likely_done", "The agent tried the change out by calling the running program. No test run confirms it."
     if edits and answered:
         return "likely_done", UNTESTED
+    if answered and any(s["edits"] for s in tl.subagents):
+        return "likely_done", "Subagents changed code and ran tests; whether those cover everything isn't known." if any(s["ran_tests"] for s in tl.subagents) else UNTESTED
     if answered:
         return "likely_done", "The agent finished with an answer."
     return "unknown", "The log doesn't show a clear end."

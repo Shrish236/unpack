@@ -43,6 +43,7 @@ What was measured and what an AI judged is always marked. What is not known is s
 The page of a session starts with how it ended, what was asked and what happened, and a row of its turns that shows where the trouble was. Below come the
 problems one by one, each with its reason and what to do next time, and then every turn with its events.
 
+Subagents are shown inside the session that started them, and all together count as one session, also where Kiro gave them a session of their own.
 The page "How it works" of the website explains the analysis; the page of a session shows only what is about that session.
 
 The checks count as new, and that page says so, until they are at least 90% right on a labelled set (`scripts/score.py`).

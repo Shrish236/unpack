@@ -14,7 +14,7 @@ from unpack_core.schema import Finding
 from ..config import settings
 from ..models import GuidanceFile, Issue, PullRequest, Repo, Session, SessionFinding
 from .ingest import belongs
-from .scope import full_name, guidance_of, local, touching
+from .scope import full_name, guidance_of, local, root, root_of, touching, whole
 
 Z = 1.96
 DONE = ("verified", "likely_done")
@@ -125,9 +125,9 @@ async def effect(db: AsyncSession, pr: PullRequest) -> dict[str, Any]:
     issue = await db.get(Issue, pr.issue_id)
     repo = await db.get(Repo, issue.repo_id) if issue is not None else None
     assert issue is not None and repo is not None
-    sessions = (await db.execute(select(Session).where(touching(issue.repo_id), Session.finished.is_(True)))).scalars().all()
-    hits = {f.session_id for f in (await db.execute(
-        select(SessionFinding.session_id, SessionFinding.type, SessionFinding.severity, SessionFinding.verdict)
+    sessions = whole((await db.execute(select(Session).where(touching(issue.repo_id), Session.finished.is_(True)))).scalars())
+    hits = {f.id for f in (await db.execute(
+        select(root.label("id"), SessionFinding.type, SessionFinding.severity, SessionFinding.verdict).join(Session, Session.id == SessionFinding.session_id)
         .where(SessionFinding.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
     )) if belongs(issue.level, f.type, f.severity, f.verdict)}
     versions = {h: at for h, at in (await db.execute(select(GuidanceFile.content_hash, GuidanceFile.seen_at).where(
@@ -145,7 +145,7 @@ async def effect(db: AsyncSession, pr: PullRequest) -> dict[str, Any]:
             continue
         has = its.get("hash")
         row = {
-            "hit": s.id in hits, "agent": s.agent, "model": s.model, "outcome": s.outcome, "credits": s.credits, "turns": s.turns,
+            "hit": root_of(s) in hits, "agent": s.agent, "model": s.model, "outcome": s.outcome, "credits": s.credits, "turns": s.turns,
             "corrections": s.corrections, "failed_calls": s.failed_calls, "kind": "changes files" if s.summary.get("files_changed") else "questions",
             "others": {p: g["hash"] for p, g in s.guidance.items() if g is not its and g.get("scope") == "workspace"},
         }

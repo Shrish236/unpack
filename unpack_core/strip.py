@@ -48,7 +48,7 @@ def without_text(atif_text: str) -> str:
             e = (t.get("extensions") or {}).get(EXT, {})
             head = _keep(t, ("status", "start_time", "end_time", "parent_trajectory_id", "parent_reason", "parent_step_id"))
             head["agent"] = _keep(t.get("agent"), ("name", "model"))
-            head["extensions"] = {EXT: _keep(e, ("converter", "credits", "log_found")) | {
+            head["extensions"] = {EXT: _keep(e, ("converter", "credits", "log_found", "went_well", "own_session")) | {
                 "capture_mode": "metadata", "guidance_available": "unknown", "turns": [_keep(x, _TURN) for x in e.get("turns", [])],
             } | ({"run": _keep(e["run"], _RUN)} if e.get("run") else {})}
             r = _keep(r, ("type", "trajectory_id")) | {"trajectory": head}

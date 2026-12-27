@@ -42,6 +42,10 @@ export const How = () => (
       <p>Each loaded file takes up part of the agent's context. In each session Tier 2 names the longer files whose subject had nothing to do with the work. General rules, short files, and files whose commands or paths turned up in the session are left out.
         A file is listed for a repository when it was not needed in at least half of the sessions that loaded it. The suggested change is to its header, so that it loads for certain files or by its description.</p>
     </Panel>
+    <Panel title="Subagents">
+      <p>When an agent sends off subagents, they are shown inside its session, with their task, result and changed files. All of them together count as one session, and their cost belongs to it.</p>
+      <p>Kiro gives some subagents a session of their own. Those are reviewed like any other, and their problems count for the session that started them. Of the others Kiro keeps only the steps, which are shown but not reviewed on their own.</p>
+    </Panel>
     <Panel title="Rules that code can check">
       <p>A rule like "Never run <code>x</code>" or "Don't edit <code>path/</code>" can be checked exactly in every session. A rule like "Keep functions short" can't, so only the AI review looks at it. The page of a repository shows how many rules of each file are of the first kind.</p>
     </Panel>
