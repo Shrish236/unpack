@@ -14,11 +14,12 @@ from pathlib import Path
 
 from cli import paths
 from cli.store import Store
-from unpack_core.ai import PROMPT_VERSION, AIUnavailable
+from unpack_core.ai import AIUnavailable
 
 log = logging.getLogger("unpack.ai")
 MODEL = "claude-haiku-4.5"  # the best score for its price on our labelled sessions
 DAILY_CREDITS = 100.0
+ANSWERS = 9  # a stored answer is used again for the very same question. A higher number asks everything anew, and costs credits
 AT_ONCE = 4  # questions to Kiro at the same time; with more, Kiro refuses some of them
 ESTIMATE = 0.03  # credits reserved for one call; the real figure replaces it
 _calls = threading.BoundedSemaphore(AT_ONCE)
@@ -117,7 +118,7 @@ class KiroAI:
         self.store, self.limit, self.model, self.timeout = store, limit, model, timeout
 
     def __call__(self, prompt: str) -> str:
-        key = hashlib.sha256(f"{PROMPT_VERSION}|{self.model}|{prompt}".encode(errors="replace")).hexdigest()
+        key = hashlib.sha256(f"{ANSWERS}|{self.model}|{prompt}".encode(errors="replace")).hexdigest()
         if (known := self.store.answer(key)) is not None:
             return known
         binary = kiro_binary()

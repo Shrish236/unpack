@@ -94,7 +94,8 @@
     "status": "open",
     "target": ".kiro/steering/rules.md: Never edit files in `gen/`.",
     "title": "A written rule is not followed",
-    "type": "rule_broken"
+    "type": "rule_broken",
+    "under": null
    }
   ],
   "last_30_days": {

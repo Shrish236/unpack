@@ -216,11 +216,12 @@ async def one_session(row: Session = Depends(own_session), user: User = Depends(
     known = await repeated(db, findings) if findings else {}
     owners = {r.id: {"id": r.public_id, "name": f"{r.owner}/{r.name}"} for r in (await db.execute(
         select(Repo).where(Repo.id.in_({f.repo_id for f in findings} - {row.repo_id, None})))).scalars()}
+    unneeded = {f.body["data"].get("file") for f in findings if f.type == "loaded_unneeded" and not f.marked_wrong}
     out = _row(row, repo, team) | {
         "other_repos": await _places(db, row),
         "ended_at": row.ended_at, "summary": row.summary, "corrections": row.corrections, "tool_calls": row.tool_calls,
         "failed_calls": row.failed_calls, "versions": row.versions, "findings": [finding_json(f, known, owners.get(f.repo_id)) for f in findings],
-        "guidance": [{"path": p, **g} for p, g in (row.guidance or {}).items()] if row.guidance is not None else None,
+        "guidance": [{"path": p, **g, **({"unneeded": True} if p in unneeded else {})} for p, g in (row.guidance or {}).items()] if row.guidance is not None else None,
         "same_run": await same_run(db, row),
         "tools": [{"name": n, **t} for n, t in sorted((row.tools or {}).items())], "timeline": None, "text_expires": row.updated_at + timedelta(days=team.session_days),
     }

@@ -170,7 +170,8 @@
     "status": "open",
     "target": "",
     "title": "The same failing command is run again and again",
-    "type": "repeated_failure"
+    "type": "repeated_failure",
+    "under": null
    },
    {
     "credits": null,
@@ -195,7 +196,19 @@
     "status": "open",
     "target": ".kiro/steering/rules.md: Never call pytest directly.",
     "title": "A written rule is not followed",
-    "type": "rule_broken"
+    "type": "rule_broken",
+    "under": {
+     "groups": [
+      {
+       "sessions": 2,
+       "title": "Only one test was wanted"
+      }
+     ],
+     "once": 1,
+     "read": 3,
+     "repeated": 2,
+     "unclear": 0
+    }
    }
   ],
   "last_30_days": {

@@ -102,7 +102,8 @@
     "status": "open",
     "target": ".kiro/steering/team.md: Never edit files in `legacy/`.",
     "title": "A written rule is not followed",
-    "type": "rule_broken"
+    "type": "rule_broken",
+    "under": null
    }
   ],
   "last_30_days": {

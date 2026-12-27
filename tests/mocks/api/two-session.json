@@ -381,7 +381,7 @@
    },
    "cli": "0.0.0",
    "converter": 10,
-   "prompts": 9
+   "prompts": 10
   }
  },
  "path": "/api/sessions/id-1"

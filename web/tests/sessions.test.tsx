@@ -274,3 +274,19 @@ test("other repositories that were changed or only open are listed, with a link 
   expect(main).toHaveTextContent("Worked in acme/shop. Also changed 2 files in x/docs. Also open: x/tools.");
   expect(within(main).queryByRole("link", { name: "x/docs" })).toBeNull();
 });
+
+test("a session shows only what is about that session", async () => {
+  show("many-turns");
+  await screen.findByRole("heading", { name: "Not done" });
+  const text = screen.getByRole("main").textContent!;
+  for (const general of ["How Unpack finds these", "is a rule in Unpack's code", "accuracy has not been measured"]) expect(text).not.toContain(general);
+  expect(screen.getByRole("link", { name: "How Unpack works" })).toHaveAttribute("href", "/how-it-works");
+});
+
+test("a rule file that was not needed is marked where the session's guidance is listed", async () => {
+  const d = session("custom-agent");
+  d.guidance![0].unneeded = true;
+  show("custom-agent", { guidance: d.guidance });
+  await screen.findByRole("heading", { level: 1 });
+  expect(within(panel("Guidance the agent had")).getAllByText("not needed here")).toHaveLength(1);
+});

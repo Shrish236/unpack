@@ -70,7 +70,7 @@ export interface SessionDetail extends SessionRow {
   ended_at: string | null; corrections: number; tool_calls: number; failed_calls: number; findings: Finding[]; text_expires: string;
   summary: { outcome_reason: string; goal: string; summary: string; main_cause: string; written_by: "code" | "ai"; duration_ms: number | null;
     files_changed: string[]; context_peak_pct: number | null; check_ideas: string[]; turn_notes?: { turn: number; note: string; trouble: string; events: number[] }[]; started_by?: "person" | "program" | "unclear" | ""; started_by_why?: string };
-  guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string; given_by?: string | null; not_opened?: boolean }[] | null;
+  guidance: { path: string; kind: string; scope: string; loaded: boolean; loads?: string | null; why?: string; given_by?: string | null; not_opened?: boolean; unneeded?: boolean }[] | null;
   same_run: { parent: RunSession | null; steps: RunSession[] };
   tools: { name: string; calls: number; failed: number }[];
   timeline: { events: Event[]; skills: { name: string; why: string; state: "never_loads" | "not_loaded" | "given" | "loaded_late" | "partly_followed" | "fully_followed" | "loaded"; step: number | null; missing: string[] }[];
@@ -86,7 +86,8 @@ export interface IssueRow {
   id: string; type: string; title: string; target: string; status: "open" | "ignored" | "wrong" | "fixed" | "gone"; sessions: number; people: number;
   credits: number | null; first_seen: string; last_seen: string; recent: number; has_fix: boolean; pull: Pull | null;
   level: "problem" | "habit" | "maybe";
-  detail: { of: number; found_by: Partial<Record<FoundBy, number>>; confirmed: number; more: number; mostly: { what: string; sessions: number }[] } | null;
+  detail: { of: number; found_by: Partial<Record<FoundBy, number>>; confirmed: number; more: number; mostly: { what: string; sessions: number }[]; loaded?: number } | null;
+  under: { read: number; repeated: number; once: number; unclear: number; groups: { title: string; sessions: number }[] } | null;
 }
 export interface AgentRow extends Figures { name: string; home: string; here: boolean; with_problems: number; repos: (Ref & { sessions: number })[] }
 interface Use { available: number; loaded: number; broken: number }
@@ -96,7 +97,7 @@ export interface RepoDetail {
   figures_need: number; issues: IssueRow[]; checked: number; reviewed: number;
   overview: { text: string; patterns: { title: string; why: string; do: string; sessions: number; yours: { id: string; title: string }[] }[]; read: number; at: string } | null;
   analysing: boolean; ai: string | null;
-  guidance: { sessions: number; unknown: number; files: (Use & { path: string; kind: string; not_opened?: number; by_agent?: (Use & { agent: string })[]; size?: number; rules?: number; checked?: number; unchecked?: string[] })[] };
+  guidance: { sessions: number; unknown: number; files: (Use & { path: string; kind: string; not_opened?: number; unneeded?: number; by_agent?: (Use & { agent: string })[]; size?: number; rules?: number; checked?: number; unchecked?: string[] })[] };
   tools: { name: string; available: number; used: number; calls: number; failed: number }[];
 }
 export interface Side {
@@ -107,7 +108,10 @@ export interface Effect {
   left_out: { version_unknown: number; newer_version: number };
 }
 export interface Fix { id: string; kind: string; path: string; why: string; text: string; find: string; editable: boolean; key: string | null; by_ai: boolean; diff: string | null; outdated: boolean }
-export interface IssueDetail extends IssueRow {
+type CaseOf = { what: string; session: string | null };
+export interface Underneath { read: number; repeated: number; unclear: number; at: string; once: CaseOf[]; groups: { title: string; why: string; do: string; sessions: number; cases: CaseOf[] }[] }
+export interface IssueDetail extends Omit<IssueRow, "under"> {
+  under: Underneath | null; compares: boolean;
   repo: Ref; causes: { cause: string; sessions: number }[]; fix: Fix | null; ai: string | null; needed: number; github_app: boolean; on_github: boolean; can_connect: boolean;
   evidence: { at: string; title: string; detail: string; review: string; found_by: FoundBy; session: string | null; yours: boolean;
     credits: number | null; basis: string; model: string; worked_in: string | null; agent: string }[];

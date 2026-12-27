@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from server.app.analysis import fix, overview
+from server.app.analysis import fix, overview, underneath
 from tests import replay
 from unpack_core.ai import claims, review, summary, turns
 from unpack_core.ai.turns import describe
@@ -66,7 +66,8 @@ def test_without_ai_the_fixed_checks_still_say_the_same(home) -> None:
 
 def test_each_kind_of_question_is_told_apart() -> None:
     prompts = {"claims": claims.PROMPT, "turns": turns.PROMPT, "summary": summary.PROMPT, "second_reading": review.CONFIRM, "second_look": review.SECOND_LOOK,
-               "review": review.PROMPT, "overview": overview.PROMPT, "fix": fix.PROMPT, "description": fix.DESCRIBE}
+               "review": review.PROMPT, "overview": overview.PROMPT, "fix": fix.PROMPT, "description": fix.DESCRIBE,
+               "underneath": underneath.PROMPT, "load_less": fix.LOAD_LESS}
     assert {k: replay.kind_of(p.replace("{{", "{").replace("}}", "}")) for k, p in prompts.items()} == {k: k for k in replay.KINDS}
 
 

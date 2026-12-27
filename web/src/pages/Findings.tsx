@@ -48,6 +48,7 @@ export const WHY: Record<string, string> = {
   skill_partly_followed: "Steps you wrote down may have been left out.",
   skill_loaded_late: "Part of the work was done before the instructions were read.",
   mcp_failing: "The agent can't rely on this tool until it is repaired.",
+  loaded_unneeded: "It takes up the agent's context in sessions that have nothing to do with it, costs credits, and hides the rules that matter.",
 };
 
 /** What a person can do about a kind of problem, so that it doesn't happen in the next session. */
@@ -177,15 +178,7 @@ export function Findings({ d }: { d: SessionDetail }) {
       <Folded title="Small notes" list={notes} sid={d.id} />
       <Folded title="Dismissed, or had a good reason" list={dismissed} sid={d.id} />
       {d.summary.check_ideas.length > 0 && <details className="fold"><summary>Worth checking yourself ({d.summary.check_ideas.length})</summary><ul className="bullets">{d.summary.check_ideas.map((c) => <li key={c}>{c}</li>)}</ul></details>}
-      {d.findings.length > 0 && (
-        <details className="fold">
-          <summary>How Unpack finds these</summary>
-          <p className="quiet">A <b>fixed check</b> is a rule in Unpack's code that reads the session log, for example "the same command failed three times with no change between". It uses no AI, and it can't
-            know your reasons. The <b>AI review (Tier 1)</b> reads every turn, says why each finding happened and takes back those that the check got wrong, and the <b>AI summary (Tier 2)</b> compares the whole session with the request.</p>
-          {misread.length > 0 && <details><summary>Taken back by the AI review ({misread.length})</summary><ul className="bullets">{misread.map((f) => <li key={f.id}>{f.title}. {plain(f.verdict_reason)}</li>)}</ul></details>}
-          {d.findings.some((f) => f.experimental) && <p className="quiet">These checks are new, and their accuracy has not been measured on enough sessions yet. "Not a problem" takes a wrong one out of the count.</p>}
-        </details>
-      )}
+      {misread.length > 0 && <details className="fold"><summary>Taken back by the AI review ({misread.length})</summary><ul className="bullets">{misread.map((f) => <li key={f.id}>{f.title}. {plain(f.verdict_reason)}</li>)}</ul></details>}
     </Panel>
   );
 }

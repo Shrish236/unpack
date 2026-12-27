@@ -19,6 +19,7 @@ from typing import Any
 
 from unpack_core.ai import PROMPT_VERSION, AIUnavailable
 from unpack_core.ai.claims import false_claims, wrong_results
+from unpack_core.ai.needed import candidates
 from unpack_core.ai.problems import Problem, as_findings
 from unpack_core.ai.review import (
     confirm,
@@ -500,7 +501,7 @@ class Runner:
                 return not misread(ask, f, tl, ws, notes) if f.type == "human_correction" else confirm(ask, f, tl, ws, notes) is not None
 
             across: list[Problem] = []
-            answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes, across, _agreed)
+            answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes, across, _agreed, candidates(tl, ws, findings))
             if answer is not None:
                 summary, extra = answer
                 findings = findings + extra

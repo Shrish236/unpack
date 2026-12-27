@@ -331,6 +331,7 @@ class Issue(Base):
     people = Column(Integer, nullable=False, default=0)
     level = Column(Text, nullable=False, default="problem", server_default="problem")  # problem | habit | maybe
     detail = Column(Private, nullable=True)  # what it is made of: see group.py
+    under = Column(Private, nullable=True)  # what its cases have in common: see underneath.py
     credits = Column(Float, nullable=True)
     first_seen = Column(DateTime(timezone=True), nullable=False)
     last_seen = Column(DateTime(timezone=True), nullable=False)

@@ -86,6 +86,7 @@ const Judged = ({ d }: { d: SessionDetail }) => (
   <Panel title="How this was analysed">
     <p className="row small">{ran(d).map(([name, state]) => <span key={name} className={`chip ${state === "ran" ? "ok" : ""}`}>{name}: {state}</span>)}</p>
     {d.run.kind === "person" && d.summary.started_by && <p className="quiet">Started by {d.summary.started_by === "unclear" ? "a person or a program, that is not clear" : d.summary.started_by === "person" ? "a person" : "a program"}, as far as the AI summary can tell. {plain(d.summary.started_by_why ?? "")}</p>}
+    <p className="small"><Link className="link" href="/how-it-works">How Unpack works</Link></p>
   </Panel>
 );
 
@@ -127,7 +128,7 @@ export function Session({ id }: { id: string }) {
               </Panel>
               <Panel title="Guidance the agent had">
                 {d.guidance === null ? <p className="quiet">Unknown for this session.</p> : d.guidance.length === 0 ? <p className="quiet">None.</p> :
-                  <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> <span className="quiet">{g.not_opened ? "not given, because its repository was not opened" : g.given_by ? `given in full by the custom agent ${g.given_by}` : <>{g.loaded ? "loaded" : "not loaded"}{g.loads && LOADS[g.loads] && `, loads ${LOADS[g.loads]}`}</>}</span>
+                  <ul className="files">{d.guidance.map((g) => <li key={g.path}><code>{g.path}</code> {g.unneeded && <><span className="chip warn">not needed here</span> </>}<span className="quiet">{g.not_opened ? "not given, because its repository was not opened" : g.given_by ? `given in full by the custom agent ${g.given_by}` : <>{g.loaded ? "loaded" : "not loaded"}{g.loads && LOADS[g.loads] && `, loads ${LOADS[g.loads]}`}</>}</span>
                     {g.why && <div className="small error">{g.why}</div>}</li>)}</ul>}
               </Panel>
               <Panel title="Loaded by description">

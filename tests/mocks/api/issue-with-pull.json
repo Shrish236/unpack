@@ -8,6 +8,7 @@
     "sessions": 3
    }
   ],
+  "compares": true,
   "credits": null,
   "detail": {
    "confirmed": 3,
@@ -102,7 +103,37 @@
   "status": "open",
   "target": ".kiro/steering/rules.md: Never call pytest directly.",
   "title": "A written rule is not followed",
-  "type": "rule_broken"
+  "type": "rule_broken",
+  "under": {
+   "at": "2026-12-01T10:00:00Z",
+   "groups": [
+    {
+     "cases": [
+      {
+       "session": "id-3",
+       "what": "One test file was run to look at a failure"
+      },
+      {
+       "session": "id-10",
+       "what": "A single test was run after a change"
+      }
+     ],
+     "do": "Say how to run one test.",
+     "sessions": 2,
+     "title": "Only one test was wanted",
+     "why": "`make test` runs everything, so the agent called the program itself."
+    }
+   ],
+   "once": [
+    {
+     "session": "id-11",
+     "what": "The test program was called from a script"
+    }
+   ],
+   "read": 3,
+   "repeated": 2,
+   "unclear": 0
+  }
  },
  "path": "/api/issues/id-13"
 }

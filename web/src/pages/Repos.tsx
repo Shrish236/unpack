@@ -93,9 +93,11 @@ function Rows({ list, d }: { list: IssueRow[]; d: RepoDetail }) {
       <li key={i.id}>
         <Link href={`/issues/${i.id}`} className="item">
           <span className="item-main">
-            <b>{i.title}{/^(skill|guidance|mcp)_/.test(i.type) && i.target && <>: <code>{i.target}</code></>}</b>
+            <b>{i.title}{/^(skill|guidance|mcp|loaded)_/.test(i.type) && i.target && <>: <code>{i.target}</code></>}</b>
             {WHY[i.type] && <small>{WHY[i.type]}</small>}
             {i.type === "rule_broken" && i.target && <small>Rule: {i.target}</small>}
+            {i.under && <Under u={i.under} />}
+            {!!i.detail?.loaded && <small>Loaded in {plural(i.detail.loaded, "reviewed session")}, not needed in {i.sessions} ({pct(i.sessions, i.detail.loaded)})</small>}
             {(i.detail?.mostly.length ?? 0) > 0 && <small>Mostly: {i.detail!.mostly.map((m, n) => <span key={m.what}>{n > 0 && ", "}{MOSTLY[m.what] ?? <code>{m.what}</code>} ({m.sessions})</span>)}</small>}
             <small><Sources i={i} /> {d.team.personal ? "" : `${plural(i.people, "person", "people")} · `}{i.recent} in the last 14 days · last seen {when(i.last_seen)}</small>
           </span>
@@ -160,18 +162,15 @@ const Agents = ({ d }: { d: RepoDetail }) => (
   </Panel>
 );
 
-function Tiers({ d }: { d: RepoDetail }) {
-  return (
-    <details className="fold">
-      <summary>Where these come from</summary>
-      <ul className="bullets">
-        <li><b>Fixed checks</b> read the log of every session, without AI: {plural(d.checked, "session")} in the last 12 weeks.</li>
-        <li><b>AI review (Tier 1)</b> judges single cases, and <b>AI summary (Tier 2)</b> compares each session with the request: {d.reviewed} of these sessions.</li>
-        <li>Code then counts the same problem across sessions. A clear problem is listed from {d.needed} sessions on. A smaller thing also needs a tenth of all sessions.</li>
-        <li><b>Tier 3</b> looks at the repository as a whole. It writes the overview further down, and for each problem a suggested change to a rule or skill, which you can open as a pull request. After the merge, Unpack compares the sessions before and after.</li>
-      </ul>
-    </details>
-  );
+/** How much was read. How it is read stands on a page of its own. */
+const Read = ({ d }: { d: RepoDetail }) => (
+  <p className="quiet">{plural(d.checked, "session")} in the last 12 weeks went through the fixed checks, and AI reviewed {d.reviewed} of them. <Link className="link" href="/how-it-works">How Unpack works</Link></p>
+);
+
+/** What lies under a repeated problem, in one line. */
+function Under({ u }: { u: NonNullable<IssueRow["under"]> }) {
+  if (!u.groups.length) return <small>Underneath: nothing in common in {plural(u.read, "case")}{u.unclear > 0 && `, ${u.unclear} of them unclear`}</small>;
+  return <small>Underneath: {pct(u.repeated, u.read)} repeated ({u.groups.map((g, n) => <span key={g.title}>{n > 0 && "; "}{g.title}, {g.sessions}</span>)}), {pct(u.once, u.read)} happened once{u.unclear > 0 && `, ${pct(u.unclear, u.read)} unclear`}</small>;
 }
 
 export function Repo({ id }: { id: string }) {
@@ -207,7 +206,7 @@ export function Repo({ id }: { id: string }) {
                   <p className="quiet">A fixed check asks these questions, and no AI review has answered them yet.</p>
                   <Rows list={maybe} d={d} />
                 </details>}
-                <Tiers d={d} />
+                <Read d={d} />
               </Panel>
               <Panel title="Small things that add up">
                 <p className="quiet">{habits.length > 0 ? `None of these is a problem by itself. They are listed because they happen in at least ${d.needed} sessions and in a tenth of all sessions.`
@@ -221,13 +220,12 @@ export function Repo({ id }: { id: string }) {
                 {d.guidance.files.length === 0 ? <p className="quiet">No steering or skill file was seen in the last 12 weeks.</p> : (
                   <div className="scroll"><table className="table">
                     <thead><tr><th>File</th><th>Size</th><th>Available in</th><th>Loaded in</th><th>Rules broken in</th><th>Rules that code can check</th></tr></thead>
-                    <tbody>{d.guidance.files.map((g) => <Fragment key={g.path}><tr><td><code>{g.path}</code>{(g.size ?? 0) > 4000 && g.available >= d.needed && g.loaded * 5 < g.available && <> <span className="chip warn" title="Long, and loaded in less than one of five sessions">Large, rarely used</span></>}{!!g.not_opened && <div className="small quiet">Not given in {plural(g.not_opened, "more session")}, because another folder was opened</div>}</td><td>{g.size === undefined ? "–" : `${num(g.size / 1000, 1)} kB`}</td><td>{plural(g.available, "session")}</td><td>{g.loaded} ({pct(g.loaded, g.available)})</td><td>{g.broken || "–"}</td><td>{g.rules ? `${g.checked} of ${g.rules}` : "–"}</td></tr>
+                    <tbody>{d.guidance.files.map((g) => <Fragment key={g.path}><tr><td><code>{g.path}</code>{(g.size ?? 0) > 4000 && g.available >= d.needed && g.loaded * 5 < g.available && <> <span className="chip warn" title="Long, and loaded in less than one of five sessions">Large, rarely used</span></>}{!!g.not_opened && <div className="small quiet">Not given in {plural(g.not_opened, "more session")}, because another folder was opened</div>}</td><td>{g.size === undefined ? "–" : `${num(g.size / 1000, 1)} kB`}</td><td>{plural(g.available, "session")}</td><td>{g.loaded} ({pct(g.loaded, g.available)}){!!g.unneeded && <div className="small quiet">not needed in {g.unneeded}</div>}</td><td>{g.broken || "–"}</td><td>{g.rules ? `${g.checked} of ${g.rules}` : "–"}</td></tr>
                       {g.by_agent?.map((a) => <tr key={a.agent} className="sub"><td colSpan={2}>{a.agent ? <>with agent <b>{a.agent}</b></> : "with Kiro's own agent"}</td><td>{plural(a.available, "session")}</td><td>{a.loaded} ({pct(a.loaded, a.available)})</td><td>{a.broken || "–"}</td><td /></tr>)}</Fragment>)}</tbody>
                   </table></div>
                 )}
                 {d.guidance.files.some((g) => g.unchecked?.length) && <details>
                   <summary>Rules that code can't check</summary>
-                  <p className="quiet">Only AI review looks at these. A rule like “Never run `x`” or “Don't edit `path/`” can be checked exactly.</p>
                   {d.guidance.files.filter((g) => g.unchecked?.length).map((g) => <div key={g.path}><code>{g.path}</code><ul className="bullets">{g.unchecked!.map((r, i) => <li key={i}>{r}</li>)}</ul></div>)}
                 </details>}
                 {d.guidance.unknown > 0 && <p className="quiet">For {plural(d.guidance.unknown, "older session")} the files of that time are unknown.</p>}

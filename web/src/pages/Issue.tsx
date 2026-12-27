@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, ApiError, type Effect, type Fix, type IssueDetail, type Pull, type Side } from "../api";
+import { api, ApiError, type Effect, type Fix, type IssueDetail, type Pull, type Side, type Underneath } from "../api";
 import { Copy, Gate, Head, Link, num, Panel, pct, plural, Problem, useApi, useChange, when } from "../ui";
 import { cost, FoundByChip, plain } from "./Findings";
 import { cause } from "./Session";
@@ -66,6 +66,32 @@ function FixView({ d, fix }: { d: IssueDetail; fix: Fix }) {
   );
 }
 
+const Cases = ({ list }: { list: Underneath["once"] }) => (
+  <ul className="bullets">{list.map((c, i) => <li key={i}>{c.what || "No description"} {c.session && <Link className="link" href={`/sessions/${c.session}`}>Open your session</Link>}</li>)}</ul>
+);
+
+/** The problem has one name, its cases have different causes: which of them come back, and which happened once. */
+function Under({ u, total }: { u: Underneath; total: number }) {
+  const parts: [string, number, string][] = [["Repeated", u.repeated, "repeated"], ["Happened once", u.once.length, "once"], ["Unclear", u.unclear, "unclear"]];
+  const some = parts.filter(([, n]) => n > 0);
+  return (
+    <>
+      <div className="shares" aria-hidden="true">{some.map(([label, n, kind]) => <span key={label} className={kind} style={{ flexGrow: n }} />)}</div>
+      <ul className="figures">{some.map(([label, n, kind]) => <li key={label}><i className={`dot ${kind}`} aria-hidden="true" /><b>{pct(n, u.read)}</b> {label.toLowerCase()} ({n} of {u.read})</li>)}</ul>
+      {u.groups.length === 0 ? <p>{u.once.length ? "Nothing in common was found: each of these cases had a cause of its own, so one change would hardly prevent them all." : "The evidence doesn't tell what caused these cases."}</p> :
+        <ol className="list">{u.groups.map((g) => (
+          <li key={g.title} className="finding">
+            <div className="row"><b>{g.title}</b><span className="chip warn">{g.sessions} of {u.read} ({pct(g.sessions, u.read)})</span></div>
+            <p>{g.why}</p>
+            {g.do && <p><b>What would help:</b> {g.do}</p>}
+            <details><summary>Show its {g.sessions} cases</summary><Cases list={g.cases} /></details>
+          </li>))}</ol>}
+      {u.once.length > 0 && <details className="fold"><summary>Happened once ({u.once.length})</summary><Cases list={u.once} /></details>}
+      <p className="quiet">Sorted by AI (Tier 3), so it can be wrong. {u.read < total && `It has read ${u.read} of the ${total} cases. `}<Link className="link" href="/how-it-works">How Unpack works</Link></p>
+    </>
+  );
+}
+
 export function Issue({ id }: { id: string }) {
   const q = useApi<IssueDetail>(`/api/issues/${id}`, 15_000);
   const status = useChange((s: string) => api(`/api/issues/${id}`, "PATCH", { status: s }));
@@ -91,6 +117,9 @@ export function Issue({ id }: { id: string }) {
                 {p.effect ? <EffectView needed={d.needed} e={p.effect} /> : <p className="quiet">{p.state === "open" ? "Waiting for you to review and merge it." : p.state === "closed" ? "Closed without merging." : "Being opened."}</p>}
               </Panel>
             ))}
+            {(d.compares || d.under) && <Panel title="What lies underneath">
+              {d.under ? <Under u={d.under} total={d.sessions} /> : <p className="quiet">{d.ai ? "The cases have not been compared yet. “Analyse again” on the page of the repository does it now." : "This server has no AI, so it can't compare the cases."}</p>}
+            </Panel>}
             <Panel title="Suggested fix">
               {d.fix ? <FixView key={d.fix.id} d={d} fix={d.fix} /> : <div className="row">
                 <p className="quiet">{ask.isSuccess ? "Asked. This takes about a minute." : d.ai ? "There is no suggestion yet." : d.can_connect ? "To write a fix, Unpack asks Kiro or Claude Code on this computer, but found neither. Install one and sign in to it." : "This server has no AI, so it writes no suggestions."}</p>

@@ -19,6 +19,7 @@ from ..analysis import llm, reanalyse
 from ..analysis.compare import DONE, effect
 from ..analysis.ingest import belongs, counts
 from ..analysis.scope import about, full_name, guidance_of, local, touching
+from ..analysis.underneath import eligible, only, shares
 from ..config import settings
 from ..db import get_db
 from ..deps import IssueAccess, RepoAccess, audit, issue_member, now, repo_member, signed_in
@@ -187,9 +188,13 @@ async def _guidance_health(db: AsyncSession, repo: Repo) -> dict[str, Any]:
                 x["available"] += 1
                 x["loaded"] += bool(g["loaded"])
     broken = (await db.execute(select(SessionFinding.body, SessionFinding.marked_wrong, SessionFinding.session_id).where(
-        SessionFinding.repo_id == repo.id, SessionFinding.session_id.in_([s.id for s in rows]), SessionFinding.type == "rule_broken"))).all()
+        SessionFinding.repo_id == repo.id, SessionFinding.session_id.in_([s.id for s in rows]), SessionFinding.type.in_(("rule_broken", "loaded_unneeded"))))).all()
     for body, wrong, sid in broken:
         f = local(Finding.model_validate(body), full_name(repo))
+        if f.type == "loaded_unneeded":
+            if not wrong and f.data.get("file") in files:
+                files[f.data["file"]]["unneeded"] = files[f.data["file"]].get("unneeded", 0) + 1
+            continue
         path = (f.data.get("rule") or {}).get("path")
         if not wrong and counts(f) and path in files:
             files[path]["broken"] += 1
@@ -225,7 +230,22 @@ async def _overview(db: AsyncSession, repo: Repo, user: User) -> dict[str, Any] 
 
 def _issue(i: Issue) -> dict[str, Any]:
     return {"id": i.public_id, "type": i.type, "title": i.title, "target": i.target, "status": i.status, "sessions": i.sessions,
-            "people": i.people, "level": i.level, "detail": i.detail, "credits": i.credits, "first_seen": i.first_seen, "last_seen": i.last_seen}
+            "people": i.people, "level": i.level, "detail": i.detail, "under": _in_short(i), "credits": i.credits, "first_seen": i.first_seen, "last_seen": i.last_seen}
+
+
+def _in_short(i: Issue) -> dict[str, Any] | None:
+    s = shares(i.under)
+    return s and {**{k: s[k] for k in ("read", "repeated", "unclear")}, "once": len(s["once"]), "groups": [{"title": g["title"], "sessions": len(g["cases"])} for g in s["groups"][:3]]}
+
+
+def _underneath(i: Issue, mine: dict[int, str], there: set[int]) -> dict[str, Any] | None:
+    """What the cases have in common, and what happened once. A few words for each case, and links only to the reader's own sessions."""
+    s = shares(only(i.under, there))
+
+    def _cases(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{"what": c["what"], "session": mine.get(c["session"])} for c in cases]
+    return s and {**{k: s[k] for k in ("read", "repeated", "unclear", "at")}, "once": _cases(s["once"]), "groups": [
+        {k: g[k] for k in ("title", "why", "do")} | {"sessions": len(g["cases"]), "cases": _cases(g["cases"])} for g in s["groups"]]}
 
 
 def _pull(p: PullRequest) -> dict[str, Any]:
@@ -259,7 +279,7 @@ async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = 
     pulls_ = (await db.execute(select(PullRequest).where(PullRequest.issue_id == i.id).order_by(PullRequest.id.desc()))).scalars().all()
     files = await fixes.latest_guidance(db, i.repo_id)
     return {
-        **_issue(i), "repo": {"id": access.repo.public_id, "name": f"{access.repo.owner}/{access.repo.name}"}, "evidence": list(seen.values())[:50],
+        **_issue(i), "under": _underneath(i, {s.id: s.public_id for _, s in rows if s.user_id == access.user.id}, set(seen)), "compares": eligible(i), "repo": {"id": access.repo.public_id, "name": f"{access.repo.owner}/{access.repo.name}"}, "evidence": list(seen.values())[:50],
         "causes": sorted(({"cause": c, "sessions": len(v)} for c, v in causes.items()), key=lambda x: -x["sessions"]),
         "fix": _fix(fix, files) if fix else None, "ai": llm.who(), "github_app": (await github_app(db)).can_open_pulls,
         "needed": settings.ISSUE_MIN_SESSIONS, "on_github": pulls.on_github(access.repo), "can_connect": settings.is_local,
@@ -277,7 +297,7 @@ def _fix(fix: Fix, files: dict[str, Any]) -> dict[str, Any]:
     elif current is not None and not out["outdated"]:
         try:
             before = current["text"] if fix.body["op"] != "always_load" else f"---\ninclusion: {current.get('inclusion') or 'manual'}\n---\n"
-            if fix.body["op"] == "header":
+            if fix.body["op"] in ("header", "headers"):
                 before = fixes.raw_of(fix.path, current) or ""
             out["diff"] = fixes.diff(fix.path, before, fixes.apply(before, fix.body))
         except ValueError:

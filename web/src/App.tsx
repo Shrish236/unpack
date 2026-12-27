@@ -4,6 +4,7 @@ import { api, ApiError, type Me } from "./api";
 import { Gate, Head, Link, loginHref, Panel, useAddress, useApi } from "./ui";
 import { Approve, Devices, Join, Settings, TeamPage, Teams } from "./pages/Account";
 import { Setup } from "./pages/GitHub";
+import { How } from "./pages/How";
 import { Issue } from "./pages/Issue";
 import { Repo, Repos } from "./pages/Repos";
 import { Session } from "./pages/Session";
@@ -48,6 +49,7 @@ function Page({ me }: { me: Me }) {
   if (a === "teams") return id ? <TeamPage key={id} id={id} /> : <Teams me={me} />;
   if (a === "machines") return <Devices me={me} />;
   if (a === "settings") return <Settings me={me} />;
+  if (a === "how-it-works") return <How />;
   if (a === "setup") return <Setup me={me} />;
   if (a === "device") return <Approve me={me} />;
   if (a === "join") return <Join />;
@@ -64,7 +66,7 @@ const Welcome = () => (
   </main>
 );
 
-const NAV: [string, string][] = [["/", "Sessions"], ["/repos", "Repositories"], ["/teams", "Teams"], ["/machines", "Machines"], ["/settings", "Settings"]];
+const NAV: [string, string][] = [["/", "Sessions"], ["/repos", "Repositories"], ["/teams", "Teams"], ["/machines", "Machines"], ["/settings", "Settings"], ["/how-it-works", "How it works"]];
 
 export default function App() {
   const { path } = useAddress();
