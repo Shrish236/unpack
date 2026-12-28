@@ -251,3 +251,10 @@ def test_a_repository_inside_another_is_told_apart(home, two) -> None:  # noqa: 
     log = work(shop).user("And the library").tool("str_replace", {"path": f"{inner}/a.py", "oldStr": "1", "newStr": "2"}).say("Done.").end()
     body, _ = run(home, write(home, [hub], log))
     assert body["repo"]["name"] == "shop" and "acme/lib:a.py" in body["summary"]["files_changed"]
+
+
+def test_long_path_in_a_log_does_not_crash(home, two) -> None:  # noqa: F811
+    _, shop = two
+    log = Log().user("Look at /" + "a" * 300 + "/file.txt").say("Done.").end()
+    where = locate([str(shop)], {}, log.lines, {})
+    assert where.name == "acme/shop" and where.others == ()

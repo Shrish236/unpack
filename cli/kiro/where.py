@@ -208,7 +208,7 @@ def locate(places: list[str], meta: dict[str, Any], lines: list[str], subs: dict
 
     changed: dict[str, set[str]] = {}
     work = base
-    if len(opened) > 1 or project.kind != "repo" or any((t := repos.tree(d)) and repos.key(t) != base or not d.exists() for d in _named(text, str(cwd or ""))):
+    if len(opened) > 1 or project.kind != "repo" or any((t := repos.tree(d)) and repos.key(t) != base or not os.path.exists(d) for d in _named(text, str(cwd or ""))):
         changed, used = _score(meta, lines, subs, _key)
         work = _most(changed, used, base)
     names = list(dict.fromkeys(n for n in [*(agents_seen or []), str(meta.get("agentMode") or "")] if n not in DEFAULT_AGENTS))
