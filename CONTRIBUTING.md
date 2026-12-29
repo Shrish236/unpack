@@ -2,6 +2,8 @@
 
 Bug reports and pull requests are welcome. For a larger change, open an issue first. Coding agents and people follow the same few rules: [AGENTS.md](AGENTS.md).
 
+By sending a change you agree that it is published under the licence of the files it touches, see [LICENSING.md](LICENSING.md).
+
 ## Run your changes
 
 To see a change, run `./install.sh --server local` again. Or run the parts by hand, with reload; this needs Python 3.12, Node 22 and

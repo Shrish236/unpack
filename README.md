@@ -40,3 +40,7 @@ Open http://localhost:8000. You need no account and no API key; the AI review us
 - [Commands](cli/README.md) of the laptop program
 - [Privacy](docs/privacy.md): what is stored, and who can see it
 - [Contributing](CONTRIBUTING.md)
+
+## License
+
+[AGPL-3.0](LICENSE). The laptop program and the analysis are [Apache-2.0](LICENSING.md).

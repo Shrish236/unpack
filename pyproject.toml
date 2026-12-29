@@ -8,6 +8,7 @@ version = "0.6.0"
 description = "Session observability and continuous improvement for AI coding agents"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "AGPL-3.0-only AND Apache-2.0"
 authors = [
     { name = "Shrish" }
 ]
