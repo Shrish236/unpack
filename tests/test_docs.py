@@ -11,7 +11,7 @@ import pytest
 from cli.main import build_parser
 
 ROOT = Path(__file__).parent.parent
-PAGES = [*ROOT.glob("*.md"), *(p for d in ("docs", "cli", "deploy", "tests", "web", ".github") for p in (ROOT / d).glob("*.md"))]
+PAGES = [*ROOT.glob("*.md"), *(p for d in ("docs", "cli", "deploy", "server", "tests", "unpack_core", "web", ".github") for p in (ROOT / d).glob("*.md"))]
 
 
 def _commands() -> dict[str, argparse.ArgumentParser]:
@@ -44,3 +44,18 @@ def test_links_between_the_pages_work(page: Path) -> None:
         if part:
             heads = [re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in re.findall(r"^#+ (.+)$", target.read_text(), re.MULTILINE)]
             assert part in heads, f"{page.name}: {link}"
+
+
+RULES = [ROOT / "AGENTS.md", *sorted(p for p in ROOT.glob("*/AGENTS.md"))]
+
+
+@pytest.mark.parametrize("page", RULES, ids=lambda p: str(p.relative_to(ROOT)))
+def test_the_rules_for_coding_agents_are_found_and_name_real_files(page: Path) -> None:
+    assert (page.parent / "CLAUDE.md").read_text() == "@AGENTS.md\n", "CLAUDE.md only points to AGENTS.md"
+    text = page.read_text()
+    if page.parent == ROOT:
+        for other in RULES[1:]:
+            assert f"]({other.relative_to(ROOT)})" in text, f"AGENTS.md doesn't name {other.relative_to(ROOT)}"
+    named = set(re.findall(r"`([\w./-]*(?:/|\.(?:py|md|tsx?|css|mjs|toml)))`", text)) - {".unpack.yml"}
+    here = (page.parent, page.parent / "app", ROOT, ROOT / "unpack_core/ai", ROOT / "server/app/analysis", ROOT / "web/src/styles")
+    assert not {n for n in named if not any((h / n).exists() for h in here)}

@@ -1,6 +1,7 @@
 # Contributing
 
-Bug reports and pull requests are welcome. Please keep to the [code of conduct](CODE_OF_CONDUCT.md). For a larger change, open an issue first. Coding agents and people follow the same few rules: [AGENTS.md](AGENTS.md).
+Bug reports and pull requests are welcome. Please keep to the [code of conduct](CODE_OF_CONDUCT.md). For a larger change, open an issue first. Coding agents and people follow the same rules: [AGENTS.md](AGENTS.md) for
+everything, and a file of the same name in each folder.
 
 By sending a change you agree that it is published under the licence of the files it touches, see [LICENSING.md](LICENSING.md).
 
