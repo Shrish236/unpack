@@ -46,26 +46,17 @@ With many people, repositories and agents, one person sees only their own sessio
 
 ## How it works
 
-```mermaid
-flowchart TB
-    subgraph laptop["Each developer's computer"]
-        direction LR
-        H["Agentic<br/>harness"] -- logs --> C["Common format,<br/>secrets removed"] --> F["Fixed<br/>checks"] --> T1["Tier 1<br/>every turn"] --> T2["Tier 2<br/>whole session"]
-    end
-    subgraph server["Unpack server: the same computer, or your own"]
-        direction LR
-        DB[("All<br/>results")] --> T3["Tier 3<br/>what repeats, and why"] --> W["Website:<br/>suggested change"]
-    end
-    laptop -- results --> server
-    server --> PR["Pull request that you review and merge:<br/>better rules and skills for the next session"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
+  <img alt="Unpack reads the logs of your agentic harness on your computer: a clean log, fixed checks, Tier 1 and Tier 2. The Unpack server finds what repeats and suggests a change, which becomes a pull request with one click." src="docs/images/how-it-works-light.svg">
+</picture>
 
 | | Where | What it does |
 | --- | --- | --- |
 | **Fixed checks** | Your computer | Code finds facts: broken rules, unused skills, repeated failures, failing tests |
 | **Tier 1** | Your computer | AI reads every turn, judges those findings and looks for more, such as false claims and unfinished work |
 | **Tier 2** | Your computer | AI compares the whole session with what you asked for |
-| **Tier 3** | Your server, which can be the same computer | AI finds what repeats across sessions, why, and what to change |
+| **Tier 3** | Unpack server | AI finds what repeats across sessions, why, and what to change |
 
 What an AI finds needs a step in the session as proof, and is marked as an AI result. It can still be wrong, and the checks are new: one click on
 "Not a problem" takes a result out of every count. [More on the analysis](docs/how-it-works.md)
