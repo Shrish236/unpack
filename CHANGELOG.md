@@ -6,4 +6,4 @@ What changed for people who use Unpack. For everything else, see the [commits](h
 
 - Finds skills that the agent should have used: by their description and commands, and with the AI review, no longer by their name alone.
 - The AI review always sees the start and the end of a tool's output, and is told what Unpack left out. It no longer blames the agent for that.
-- Unpack is open source: AGPL-3.0, and Apache-2.0 for the laptop program and the analysis.
+- Unpack is open source, under AGPL-3.0-only. For Apache-2.0 exceptions, see [LICENSING.md](LICENSING.md).
