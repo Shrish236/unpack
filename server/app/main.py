@@ -43,7 +43,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Unpack API",
-    version="0.5.0",
+    version="0.6.0",
     description="Session observability and continuous improvement for AI coding agents",
     lifespan=lifespan,
     docs_url=None,

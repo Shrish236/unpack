@@ -103,6 +103,15 @@ test("the trend has a table with the same figures", async () => {
   expect(screen.getByText(/credits per completed task,/)).toHaveTextContent("0.05 credits per completed task, 5 completed, 1 not done");
 });
 
+test("a skill that was never loaded is marked, once there were enough sessions to tell", async () => {
+  const file = (path: string, kind: string, available: number, loaded: number) => ({ path, kind, available, loaded, broken: 0, size: 500, rules: 0, checked: 0, unchecked: [] });
+  show({ guidance: { sessions: 8, unknown: 0, files: [file("never.md", "skill", 5, 0), file("once.md", "skill", 5, 1), file("new.md", "skill", 4, 0), file("rule.md", "steering", 8, 0)] } });
+  await screen.findByRole("heading", { level: 1 });
+  const marked = panel("Rules and skills in this repository").querySelectorAll("tr:has(.chip.warn)");
+  expect([...marked].map((r) => r.querySelector("code")!.textContent)).toEqual(["never.md"]);
+  expect(marked[0]).toHaveTextContent("Never used");
+});
+
 test("rules, skills and tools of the repository", async () => {
   show({ guidance: { sessions: 8, unknown: 1, files: [{ path: "big.md", kind: "skill", available: 8, loaded: 1, broken: 0, size: 5000, rules: 4, checked: 1, unchecked: ["Be kind."] }] },
     tools: [{ name: "stock", available: 4, used: 2, calls: 10, failed: 5 }] });

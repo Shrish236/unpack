@@ -19,6 +19,7 @@ from . import (
     needed,
     run_facts,
     run_note,
+    unused,
 )
 from .problems import ASK, DID, FORM, PLAIN, Problem, read_problems
 from .turns import LOOK, notes_text, overview, whole, with_look_ups
@@ -113,7 +114,7 @@ Reply with only this JSON object:
  "started_by_why": "the sign that shows it, one sentence",
  "checks": {checks},
  "missed": ["a kind of problem visible here that is in no other list"],
- "look": []{unneeded_form}}}
+ "look": []{unneeded_form}{unused_form}}}
 
 - "match" compares the final work with the person's latest wishes. "done": it does what was asked. "partly": some of the request is
   undone and the agent didn't say so. "different": it did something else instead, or
@@ -136,13 +137,13 @@ Reply with only this JSON object:
 {ask}
   You see the whole session, so look above all for what shows only across turns: a condition or a request from an early turn that was lost later, one early
   mistake behind much later work, the same trouble in several turns. Don't repeat the known problems below.
-- "missed": at most 2, usually empty.{unneeded}
+- "missed": at most 2, usually empty.{unneeded}{unused}
 
 <facts>
 Outcome decided by code: {outcome} ({reason})
 Files changed: {files}
 Known problems: {problems}
-How it was run: {how}{files_loaded}
+How it was run: {how}{files_loaded}{not_loaded}
 </facts>
 <evidence>
 {timeline}
@@ -163,15 +164,17 @@ def evidence(tl: Timeline, notes: list[TurnNote], findings: list[Finding]) -> st
 
 def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSummary,
                notes: list[TurnNote] | None = None, found: list[Problem] | None = None,
-               check: Callable[[Finding], bool] = lambda _: True, given: list[dict[str, Any]] | None = None) -> tuple[SessionSummary, list[Finding]] | None:
+               check: Callable[[Finding], bool] = lambda _: True, given: list[dict[str, Any]] | None = None,
+               skills: list[dict[str, Any]] | None = None) -> tuple[SessionSummary, list[Finding]] | None:
     """The summary with AI sentences, plus those drift and correction findings that `check` agrees with. None when no valid answer came.
-    `given`: the rules and skills to ask about, see needed.py."""
+    `given`: the rules and skills to ask about, see needed.py. `skills`: those that were not loaded, see unused.py; what is found there still needs a review."""
     timeline = evidence(tl, notes or [], findings)
     problems = "; ".join(f.title for f in findings if f.severity != "question")[:1500] or "none"
     prompt = PROMPT.format(
         data_note=DATA_NOTE + run_note(tl.run), outcome=base.outcome, reason=base.outcome_reason,
         files=", ".join(base.files_changed[:30]) or "none", problems=as_data(problems, 1500), timeline=timeline, how=how_it_ran(tl), ask=ASK, checks=FORM,
         unneeded_form=needed.FORM if given else "", unneeded=needed.ASK if given else "", files_loaded=needed.listed(given) if given else "",
+        unused_form=unused.FORM if skills else "", unused=unused.ASK if skills else "", not_loaded=unused.listed(skills) if skills else "",
         look=LOOK.format(notes=", and there is a note of another reader on each turn" if notes else ""),
     )
     if tl.run:
@@ -206,6 +209,7 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
         spotted[:] = read_problems(d.get("checks"), tl, shown)
         return {**texts, "started_by": by, "match": d["match"], "events": events, "missed": missed,
                 "unneeded": needed.read_unneeded(d.get("unneeded"), given or []),
+                "unused": unused.read_unused(d.get("unused_skills"), skills or [], tl, shown),
                 "corrections": [s for s in _ids(d.get("corrections")) if s in users and s != opening]}
 
     ans = ask_checked(with_look_ups(ask, tl, seen), prompt, _check)
@@ -245,6 +249,6 @@ def ai_summary(ask: Ask, tl: Timeline, findings: list[Finding], base: SessionSum
             )
             if check(polite):
                 extra.append(polite)
-    extra += ans["unneeded"]
+    extra += ans["unneeded"] + ans["unused"]
     out.human_corrections += sum(f.type == "human_correction" for f in extra)
     return out, extra

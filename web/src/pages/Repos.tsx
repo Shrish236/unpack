@@ -5,6 +5,8 @@ import { day, Gate, Head, Kpi, Link, num, Panel, pct, plural, useApi, useChange,
 import { FoundByChip, WHY } from "./Findings";
 import { Install } from "./Sessions";
 
+const NEVER_USED_FROM = 5; // sessions; with fewer, the right kind of work may just not have come up
+
 export function Repos({ me }: { me: Me }) {
   const q = useApi<RepoRow[]>("/api/repos");
   return (
@@ -220,7 +222,7 @@ export function Repo({ id }: { id: string }) {
                 {d.guidance.files.length === 0 ? <p className="quiet">No steering or skill file was seen in the last 12 weeks.</p> : (
                   <div className="scroll"><table className="table">
                     <thead><tr><th>File</th><th>Size</th><th>Available in</th><th>Loaded in</th><th>Rules broken in</th><th>Rules that code can check</th></tr></thead>
-                    <tbody>{d.guidance.files.map((g) => <Fragment key={g.path}><tr><td><code>{g.path}</code>{(g.size ?? 0) > 4000 && g.available >= d.needed && g.loaded * 5 < g.available && <> <span className="chip warn" title="Long, and loaded in less than one of five sessions">Large, rarely used</span></>}{!!g.not_opened && <div className="small quiet">Not given in {plural(g.not_opened, "more session")}, because another folder was opened</div>}</td><td>{g.size === undefined ? "–" : `${num(g.size / 1000, 1)} kB`}</td><td>{plural(g.available, "session")}</td><td>{g.loaded} ({pct(g.loaded, g.available)}){!!g.unneeded && <div className="small quiet">not needed in {g.unneeded}</div>}</td><td>{g.broken || "–"}</td><td>{g.rules ? `${g.checked} of ${g.rules}` : "–"}</td></tr>
+                    <tbody>{d.guidance.files.map((g) => <Fragment key={g.path}><tr><td><code>{g.path}</code>{(g.size ?? 0) > 4000 && g.available >= d.needed && g.loaded * 5 < g.available && <> <span className="chip warn" title="Long, and loaded in less than one of five sessions">Large, rarely used</span></>}{g.kind === "skill" && g.available >= NEVER_USED_FROM && g.loaded === 0 && <> <span className="chip warn" title={`The agent could have loaded it in ${g.available} sessions and never did. Its description decides that.`}>Never used</span></>}{!!g.not_opened && <div className="small quiet">Not given in {plural(g.not_opened, "more session")}, because another folder was opened</div>}</td><td>{g.size === undefined ? "–" : `${num(g.size / 1000, 1)} kB`}</td><td>{plural(g.available, "session")}</td><td>{g.loaded} ({pct(g.loaded, g.available)}){!!g.unneeded && <div className="small quiet">not needed in {g.unneeded}</div>}</td><td>{g.broken || "–"}</td><td>{g.rules ? `${g.checked} of ${g.rules}` : "–"}</td></tr>
                       {g.by_agent?.map((a) => <tr key={a.agent} className="sub"><td colSpan={2}>{a.agent ? <>with agent <b>{a.agent}</b></> : "with Kiro's own agent"}</td><td>{plural(a.available, "session")}</td><td>{a.loaded} ({pct(a.loaded, a.available)})</td><td>{a.broken || "–"}</td><td /></tr>)}</Fragment>)}</tbody>
                   </table></div>
                 )}

@@ -157,12 +157,12 @@
     "rewritten_later": 1,
     "rule_broken": 1,
     "skill_followed": 2,
-    "skill_not_loaded": 2,
+    "skill_not_loaded": 3,
     "untested_edit": 2
    },
    "cli": "0.0.0",
    "converter": 11,
-   "prompts": 10
+   "prompts": 11
   }
  },
  "path": "/api/sessions/id-5"

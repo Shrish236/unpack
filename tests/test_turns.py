@@ -82,7 +82,7 @@ def test_every_turn_is_read_in_order_with_the_notes_before_it() -> None:
 
 def test_only_long_output_is_cut_and_its_end_is_kept() -> None:
     text = "\n".join(turns.fit(list(long_session(2).timeline().events), 40_000) or [])
-    assert "characters" not in text and "end-1-5" in text and "start-0-0" in text and "Request 1" in text and "Part 1 is done." in text
+    assert "characters cut by Unpack" in text and "[… " not in "".join(x for x in text.split("\n") if "PERSON" in x or "AGENT" in x) and "end-1-5" in text and "start-0-0" in text and "Request 1" in text and "Part 1 is done." in text
 
 
 def test_one_very_long_turn_is_read_in_pieces_and_gets_one_note() -> None:

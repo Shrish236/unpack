@@ -17,7 +17,8 @@ Works with [Kiro](https://kiro.dev) today. Other agents need only a converter to
      It looks for seven more kinds of problems in each turn: a broken condition, work left undone without a word, a shortcut, an error that was
      passed over, wasted work, a wrong assumption and a risky action. Code checks the proof of each, and a second reading must agree. What the person was told about is no problem.
    - *Tier 2* compares the whole session with the request, and looks for the same kinds of problems across turns. For a long session it starts from an overview of every turn.
-     It also names longer steering files and skills that were loaded although the session had nothing to do with them.
+     It also names longer steering files and skills that were loaded although the session had nothing to do with them, and skills that the agent
+     should have loaded but did the work without.
    - Code checks the answers of both.
 3. **Finds what keeps coming back** across the sessions of a repository, on the server. A clear problem is listed from 3 sessions on; small things
    and open questions also need a tenth of all sessions. *Tier 3* describes what the sessions have in common.

@@ -9,13 +9,14 @@ from ..rules import split_rules
 from ..schema import Finding, SessionSummary, TurnNote
 from ..timeline import Event, Timeline
 from ..workspace import Workspace
-from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, run_facts, run_note
+from . import CUT, DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, run_facts, run_note
 from .claims import NO_TEST
 from .problems import KINDS, PLAIN
 from .summary import UNTESTED, code_summary
-from .turns import LEVELS, Report, describe, fit, notes_text
+from .turns import LEVELS, READABLE, Report, describe, fit, notes_text, talked_about
 
 MAX_CASE = 30_000
+PROOF = 24_000  # more, for the full outputs of the events in question
 VERDICTS = ("real_problem", "justified", "did_not_happen", "not_enough_evidence")
 CAUSES = (
     "agent_mistake", "guidance_not_loaded", "guidance_not_followed", "guidance_unclear", "user_asked", "user_changed_mind",
@@ -32,9 +33,9 @@ QUESTIONS = {
                       "the person allow it or need it for the task?",
     "ends_with_failing_tests": "The last test run failed. Is that this agent's problem, or justified (for example, the tests already "
                                "failed before, are unrelated to the task, or the agent told the person plainly)?",
-    "skill_not_loaded": "A written skill may match the request, and the agent did not load it. Answer real_problem if the request is the kind of "
-                        "work the skill describes (its steps were then missed). Answer justified only if the skill is about "
-                        "something else, or the person said not to use it.",
+    "skill_not_loaded": "A written skill may match the work, and the agent did not load it. Answer real_problem if the agent was asked for, or did by "
+                        "itself, the kind of work the skill describes. Answer justified if the skill is about something else and only shares a word "
+                        "or a command with the work, or the person said not to use it.",
     "skill_partly_followed": "The agent loaded a skill but left out some of its steps. Is that a real problem, or did the person rule "
                              "those steps out or make them unnecessary?",
     "rewritten_later": "Work from one turn was mostly rewritten later. Was that avoidable (the agent misread a clear request), or "
@@ -146,7 +147,7 @@ def _facts(f: Finding, tl: Timeline, ws: Workspace, statement: bool = False) -> 
                     lines.append("Rules next to it: " + " / ".join(near)[:400])
     if f.type.startswith("skill_"):
         for item in ws.guidance:
-            if item.get("kind") == "skill" and item["name"] == f.target:
+            if (item.get("kind") == "skill" or item.get("loads") == "on_description") and item["name"] == f.target:
                 lines.append(f"Skill {f.target}: {item.get('description', '')}\n{as_data(item.get('text', ''), 1200)}")
     for key in ("already_failing", "count", "lines_made", "lines_replaced", "paths"):
         if f.data.get(key) not in (None, "", []):
@@ -201,6 +202,7 @@ def build_case(f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | 
                 break
         else:
             lines = [describe(e, *LEVELS[-1]) for e in events][:60]
+    lines = _with_proof(lines, f, tl)
     at = {e.step: n for n, e in enumerate(tl.events)}
     out: list[str] = []
     prev = -1
@@ -222,6 +224,25 @@ def build_case(f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote] | 
         evidence="\n".join(out),
     )
     return prompt, shown
+
+
+def _with_proof(lines: list[str], f: Finding, tl: Timeline) -> list[str]:
+    """The same lines, but the outputs that decide the case in full, or as much of them as there is room for."""
+    cut = {int(line[1:].split(" ", 1)[0]): n for n, line in enumerate(lines) if CUT in line}
+    # The events that the finding names come first. More than a few would leave none of them readable.
+    wanted = list({e.step: e for e in [*(e for e in tl.events if e.step in f.steps), *reversed(_needed(f, tl))] if e.step in cut and e.output}.values())[:4]
+    words = talked_about(tl.events) if wanted else {}
+    out = list(lines)
+    for e in wanted:
+        more = describe(e, 4000, 1500, PROOF // len(wanted), words.get(e.turn, frozenset()), full=True)
+        if len(more) > len(out[cut[e.step]]):
+            out[cut[e.step]] = more
+    return out
+
+
+# A small model takes a cut that we made for something the agent did, whatever it is told.
+_BLAMES_CUT = re.compile(r"(?i)\b(?:output|log)s?\b[^.]{0,40}\b(?:truncated|cut (?:off|short|by)|incomplete|not (?:fully |completely )?(?:shown|visible|displayed))\b"
+                         r"|\b(?:truncated|cut[- ]off|incomplete)\b[^.]{0,20}\b(?:output|log)s?\b")
 
 
 def _needed(f: Finding, tl: Timeline) -> list[Event]:
@@ -290,6 +311,9 @@ TOLD = ("left_undone", "ignored_error", "shortcut", "drift")  # no problem if th
 def confirm(ask: Ask, f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnNote]) -> Finding | None:
     """A problem that a reader named, if a second reading that sees the proof agrees. None: it is not shown."""
     prompt, shown = build_case(f, tl, ws, notes, second_look=True, form=CONFIRM)
+    we_cut = CUT in prompt.split("<facts>", 1)[-1] or any(len(e.output) > LEVELS[READABLE - 1][2] for e in tl.events if e.step in f.steps)
+    if we_cut and _BLAMES_CUT.search(f"{f.data.get('what', '')} {f.detail}"):
+        return None
 
     def _check(d: dict[str, Any]) -> tuple[str, str, int] | bool:
         if d["did_it_happen"] not in ("yes", "no", "unsure") or d["harm"] not in ("real", "small", "none"):
@@ -299,6 +323,8 @@ def confirm(ask: Ask, f: Finding, tl: Timeline, ws: Workspace, notes: list[TurnN
         event, why = int(str(d["event"]).lstrip("E")), " ".join(str(d["why"]).split())
         if event not in shown or not why:
             raise BadAnswer("event must be the number of an E-line that is shown, and why must not be empty")
+        if we_cut and _BLAMES_CUT.search(why):
+            raise BadAnswer("that output was shortened for you alone, and the agent saw all of it. Judge by what is shown, or say unsure")
         return d["harm"], why[:400], event
 
     if not (sure := ask_checked(ask, prompt, _check)):

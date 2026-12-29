@@ -16,7 +16,7 @@ export const How = () => (
       <dl className="facts">
         <dt><FoundByChip by="check" /></dt><dd>A rule in Unpack's code that reads the session log, for example "the same command failed three times with no change between". It uses no AI and gives the same answer every time, but it can't know your reasons.</dd>
         <dt><FoundByChip by="tier1" /></dt><dd>An AI reads the session turn by turn. It says why each finding of the fixed checks happened, and takes back those that a check got wrong. It also looks for what code can't see: a broken condition, work left undone without a word, a shortcut, an ignored error, wasted work, a wrong assumption, a risky action or a false claim.</dd>
-        <dt><FoundByChip by="tier2" /></dt><dd>An AI looks at the whole session and compares the result with the request. It finds what shows only across turns, and says which loaded rules and skills had nothing to do with the work.</dd>
+        <dt><FoundByChip by="tier2" /></dt><dd>An AI looks at the whole session and compares the result with the request. It finds what shows only across turns, and says which loaded rules and skills had nothing to do with the work, and which skills the agent should have loaded but didn't.</dd>
         <dt><span className="chip">Repository · Tier 3</span></dt><dd>An AI reads the results of many sessions, not their full text. It describes what they have in common, looks for what lies underneath a repeated problem, and writes the suggested change.</dd>
       </dl>
       <p className="quiet">What an AI finds needs an event in the log as proof, and most of it a second reading that agrees. It can still be wrong. "Not a problem" takes a result out of every count.</p>

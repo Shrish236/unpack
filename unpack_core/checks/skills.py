@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from ..guidance import explain
 from ..rules import _is_command
 from ..schema import UNKNOWN, Finding
-from ..timeline import Timeline
+from ..timeline import Event, Timeline
 from ..workspace import Workspace
 from . import check
 from .loading import loaded_at
@@ -112,29 +113,103 @@ def skill_followed(tl: Timeline, ws: Workspace) -> list[Finding]:
     return out
 
 
-@check("skill_not_loaded", 2)
-def skill_not_loaded(tl: Timeline, ws: Workspace) -> list[Finding]:
-    """The request looks close to a skill that wasn't loaded. A question for review, not a fact."""
+# Too common in descriptions to say what a skill is about.
+_WEAK = _STOP | {_w for _w in ("ask", "asked", "call", "check", "correct", "data", "default", "detail", "example", "fix", "follow", "follows", "guide", "guidelines", "handle",
+                              "instructions", "need", "needs", "page", "part", "process", "request", "requests", "right", "rules", "set", "start", "task", "test", "tests",
+                              "thing", "time", "type", "update", "way", "whole", "not", "before", "after", "about", "please", "can", "could", "would", "get", "one", "two", "all",
+                              "also", "only", "other", "but", "was", "were", "been", "chang", "changed", "standard", "standards")}
+_EVERYDAY = re.compile(r"(?:git (?:add|status|diff|log|commit|push|pull|checkout|switch|branch|fetch|show)|(?:npm|yarn|pnpm|bun|pip3?|uv) (?:install|i|ci|add|sync))\b"
+                       r"|(?:ls|cd|cat|echo|grep|rg|find|mkdir|cp|mv|rm|touch|head|tail|sed|pwd|export|source)\b")
+_QUESTION = re.compile(r"(?i)\W*(?:how|what|why|where|which|who|when|is|are|does|do|did)\b")
+MOST = 5  # of these questions in one session
+
+
+def commands_of(item: dict[str, Any]) -> list[str]:
+    """What the skill tells the agent to run: the fixed start of each command, of at least two words. Everyday ones say nothing about a skill."""
+    text = item.get("text") or ""
+    found = re.findall(r"(?<!`)`([^`\n]+)`(?!`)", text)
+    for block in re.findall(r"(?ms)^[ \t]*(?:```|~~~)[^\n]*\n(.*?)^[ \t]*(?:```|~~~)", text):
+        found += block.splitlines()
+    out = []
+    for c in found:
+        start: list[str] = []
+        for word in c.strip().removeprefix("$ ").split():
+            if not re.fullmatch(r"[\w./:@][\w./:@-]*", word):
+                break  # an option, a value in quotes or a gap to fill in: they differ from run to run
+            start.append(word)
+        if len(start) > 1 and not _EVERYDAY.match(want := " ".join(start)):
+            out.append(want)
+    return list(dict.fromkeys(out))
+
+
+def available_unused(tl: Timeline, ws: Workspace) -> list[dict[str, Any]]:
+    """What the agent could have loaded by its description, and did not. Empty when nobody knows what it was offered."""
     if not tl.agents_known or (tl.guidance == UNKNOWN and not ws.guidance):
         return []
-    out = []
-    for item in ws.guidance:
-        if not _by_description(item) or item.get("not_opened") or item.get("loads") in ("never", "on_request") or loaded_at(tl, item):
-            continue
-        name_words = _words(item["name"].replace("-", " ").replace("_", " "))
-        about = _words(item.get("description") or "") | name_words
-        for u in tl.users():
-            did_work = any(e.turn == u.turn and e.changes for e in tl.events)
-            shared = about & _words(u.text)
-            if did_work and name_words and name_words <= _words(u.text) and shared:
-                out.append(Finding(
-                    type="skill_not_loaded", check="skill_not_loaded", check_version=2,
-                    title=f"The request looks like a match for the skill {item['name']}, which wasn't loaded",
-                    detail=(item.get("description") or "")[:600], target=item["name"], steps=[u.step], turn=u.turn,
-                    severity="question", data={"file": item["path"], "shared_words": sorted(shared), "file_version": item.get("content_hash")},
-                ))
+    return [i for i in ws.guidance if _by_description(i) and not i.get("not_opened") and i.get("loads") not in ("never", "on_request") and not loaded_at(tl, i)]
+
+
+def _about(item: dict[str, Any]) -> set[str]:
+    return _words(f"{item['name'].replace('-', ' ').replace('_', ' ')} {item.get('description') or ''}") - _WEAK
+
+
+def _did_work(e: Event) -> bool:
+    return bool(e.changes) or (e.kind in ("shell", "tool") and e.finished and not e.denied)
+
+
+@check("skill_not_loaded", 3)
+def skill_not_loaded(tl: Timeline, ws: Workspace) -> list[Finding]:
+    """The request fits the name or the description of a skill that wasn't loaded, or the agent ran the skill's commands by itself.
+    A question for review, not a fact."""
+    items = available_unused(tl, ws)
+    if not items:
+        return []
+    # A word or a command that other files have too doesn't point to this one.
+    abouts = {i["path"]: _about(i) for i in ws.guidance if _by_description(i)}
+    others = {i["path"]: commands_of(i) for i in ws.guidance}
+    ran = [(e, seg) for e in tl.events if e.shell and not e.denied and not e.is_test for seg in e.shell.segments]
+    users = [u for u in tl.users() if u.turn not in tl.copied_turns]
+    found: list[tuple[float, Finding]] = []
+    for item in items:
+        path, name = item["path"], item["name"]
+        name_words = _words(name.replace("-", " ").replace("_", " "))
+        about = abouts[path] - {w for p, words in abouts.items() if p != path for w in words}
+        best: tuple[float, str, Event, list[int], dict[str, Any]] | None = None
+        own = [c for c in commands_of(item) if not any(c in cs for p, cs in others.items() if p != path)]
+        hits = {c: e.step for c in own for e, seg in reversed(ran) if (seg + " ").startswith(c + " ")}
+        if hits:
+            first = min(hits.values())
+            asked = next((u for u in reversed(users) if u.step < first), None)
+            if asked and (len(hits) > 1 or len(own) == 1 or any(about & _words(u.text) for u in users)):
+                best = (2, f"The agent ran {_listed(hits)} by itself, without the skill {name} that describes it", asked, sorted(set(hits.values())),
+                        {"match": "commands", "commands": sorted(hits)})
+        for u in users if best is None else []:
+            work = [e for e in tl.events if u.turn <= e.turn <= u.turn + 1 and e.step > u.step and _did_work(e)]
+            if not work or (_QUESTION.match(u.text) and not any(e.changes for e in work)):
+                continue
+            said = _words(u.text)
+            # One word alone, such as "review", says little: then a file must have changed, or the description must fit too.
+            if name_words and name_words <= said and (len(name_words) > 1 or (about - name_words) & said or any(e.changes for e in work)):
+                best = (3, f"The request looks like a match for the skill {name}, which wasn't loaded", u, [], {"match": "name", "shared_words": sorted(name_words)})
                 break
-    return out
+            shared = about & said
+            share = len(shared) / len(about) if about else 0
+            # A long message holds many words by chance.
+            if len(shared) >= 2 and share >= (0.3 if len(said) <= 40 else 0.6) and (best is None or share > best[0]):
+                best = (share, f"The request looks like a match for the description of the skill {name}, which wasn't loaded", u, [],
+                        {"match": "description", "shared_words": sorted(shared)})
+        if best is not None:
+            score, title, u, steps, data = best
+            found.append((score, Finding(
+                type="skill_not_loaded", check="skill_not_loaded", check_version=3, title=title[:300], detail=(item.get("description") or "")[:600], target=name,
+                steps=[u.step, *steps][:200], turn=u.turn, severity="question", data={"file": path, "file_version": item.get("content_hash"), **data},
+            )))
+    return [f for _, f in sorted(found, key=lambda x: -x[0])[:MOST]]
+
+
+def _listed(commands: Iterable[str]) -> str:
+    names = [f"`{c[:60]}`" for c in commands]
+    return ", ".join(names[:2]) + (f" and {len(names) - 2} more" if len(names) > 2 else "")
 
 
 @check("mcp_failing")

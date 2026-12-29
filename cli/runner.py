@@ -17,7 +17,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from unpack_core.ai import PROMPT_VERSION, AIUnavailable
+from unpack_core.ai import PROMPT_VERSION, AIUnavailable, unused
 from unpack_core.ai.claims import false_claims, wrong_results
 from unpack_core.ai.needed import candidates
 from unpack_core.ai.problems import Problem, as_findings
@@ -501,10 +501,14 @@ class Runner:
                 return not misread(ask, f, tl, ws, notes) if f.type == "human_correction" else confirm(ask, f, tl, ws, notes) is not None
 
             across: list[Problem] = []
-            answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes, across, _agreed, candidates(tl, ws, findings))
+            answer = ai_summary(ask, tl, [f for f in findings if f.verdict != "wrong"], summary, notes, across, _agreed, candidates(tl, ws, findings),
+                                unused.candidates(tl, ws, findings))
             if answer is not None:
                 summary, extra = answer
-                findings = findings + extra
+                named = [f for f in extra if f.check == unused.CHECK]
+                findings = findings + [f for f in extra if f.check != unused.CHECK]
+                # The review sees the text of the skill, not only its description.
+                findings = findings + [f for f in at_once(lambda f: review_finding(ask, f, tl, ws, notes), named) if f.verdict == "real_problem"]
                 findings = findings + _sure(across, whole_session=True)
         except AIUnavailable as exc:
             log.info("AI review is waiting: %s", exc)
