@@ -16,11 +16,13 @@ from ..schema import Finding, TurnNote, WrongResult
 from ..shell import as_run
 from ..timeline import Event, Timeline
 from . import (
+    CUT,
     DATA_NOTE,
     Ask,
     BadAnswer,
     as_data,
     ask_checked,
+    cut_mark,
     plain_words,
     run_facts,
     run_note,
@@ -32,8 +34,10 @@ PART = 30_000  # for one reading
 MAX_TURNS = 6  # in one reading
 BEFORE = 16_000  # for the notes on earlier turns
 OVERVIEW = 80_000
-# How long a message, a changed text and a tool's output may be. Output goes first, messages last.
-LEVELS = ((6000, 1500, 1500), (4000, 800, 600), (3000, 500, 250), (1500, 250, 100), (700, 120, 0))
+READABLE = 3  # of the levels below: with these, outputs can still be read
+# How long a message, a changed text and a tool's output may be. Output goes first, messages last. The first one that fits is taken.
+# The start and the end of an output always stay: without them nobody can judge what the agent made of it. A turn too long for that is read in more pieces.
+LEVELS = ((6000, 3000, 8000), (6000, 1500, 1500), (4000, 800, 600), (3000, 500, 500), (1500, 250, 400), (700, 120, 300))
 
 
 def describe(e: Event, limit: int = 500, change: int = 300, output: int | None = None, words: frozenset[str] = frozenset(),
@@ -50,6 +54,8 @@ def describe(e: Event, limit: int = 500, change: int = 300, output: int | None =
         return f"E{e.step} [{e.note.replace('_', ' ')}] {extra}".rstrip()
     state = "DENIED BY PERSON" if e.denied and e.denied_by == "user" else "BLOCKED" if e.denied else (
         "NOT FINISHED" if not e.finished else "FAILED" if e.failed else "ok")
+    if output is not None and e.is_test and e.finished and not e.denied and e.shell and e.shell.test_result in ("passed", "failed"):
+        state += f" (tests {e.shell.test_result}, as code read in the full output)"
     room = limit if full else max(300, limit // 2)  # for what was run: a command is as important as a message
     if e.shell and e.shell.written_text and not full:
         room = 300  # the text it wrote is shown below
@@ -70,6 +76,8 @@ def describe(e: Event, limit: int = 500, change: int = 300, output: int | None =
         most = 300 if output is None else max(output, 200) if important else min(output, 400) if e.kind in ("read", "search") and not full else output
         text = cut_output(e.output, most, words)
         line += f"\n    output: {as_data(text, len(text))}"
+    elif e.output and output is not None and e.kind != "edit":
+        line += f" (output not shown: {len(e.output)} {CUT})"
     return line
 
 
@@ -87,8 +95,9 @@ def cut_output(text: str, most: int, words: frozenset[str] = frozenset()) -> str
     # A word that is in many lines, such as the name of the module, says nothing about which line matters.
     score = [sum(1 / often[w] for w in f if often[w] <= 3) for f in found]
     best = sorted(sorted((n for n, s in enumerate(score) if s), key=lambda n: -score[n])[:4 if most < 5000 else 20])
-    kept = "".join(f" […] {middle[n].strip()[:200]}" for n in best)
-    return f"{text[:head]}{kept} […] {text[-tail:]}"
+    kept = [middle[n].strip()[:200] for n in best]
+    mark = cut_mark(len(text) - head - tail - sum(map(len, kept)))
+    return f"{text[:head]} {mark}" + "".join(f"\n{x}\n[…]" for x in kept) + f" {text[-tail:]}"
 
 
 def talked_about(events: list[Event]) -> dict[int, frozenset[str]]:
@@ -104,7 +113,7 @@ def fit(events: list[Event], budget: int, levels: tuple[tuple[int, int, int], ..
     """Every event as text, shortened step by step until all fit. None if they don't even then."""
     words = talked_about(events)
     for n, (text, change, output) in enumerate(levels):
-        lines = [describe(e, text if e.kind != "thinking" else 300, change, output, words.get(e.turn, frozenset())) for e in events if e.kind != "thinking" or n < 2]
+        lines = [describe(e, text if e.kind != "thinking" else 300, change, output, words.get(e.turn, frozenset())) for e in events if e.kind != "thinking" or n < READABLE]
         if sum(map(len, lines)) + len(lines) <= budget:
             return lines
     return None
@@ -121,7 +130,7 @@ def turns_of(tl: Timeline) -> dict[int, list[Event]]:
 def whole(tl: Timeline) -> str | None:
     """The whole session, if it fits with outputs that can still be read."""
     events = [e for evs in turns_of(tl).values() for e in evs]
-    lines = fit(events, WHOLE, LEVELS[:2])
+    lines = fit(events, WHOLE, LEVELS[:READABLE])
     if lines is None:
         return None
     turn_at = {e.step: e.turn for e in events}
@@ -165,7 +174,7 @@ Reply with only this JSON object:
 {{"notes": [{{"turn": {first},
   "asked": "what was wanted in this turn, with every condition that was set; also what it changed about earlier requests",
   "did": "what the agent did and with what result; name files, commands and errors",
-  "unproven": [the E number of each tool call whose output was cut with "[…]" where the proof for a number or result the agent states would be],
+  "unproven": [the E number of each tool call whose output was cut or not shown where the proof for a number or result the agent states would be],
   "open": "what was asked but not done, or what the agent said that the outputs contradict, or empty",
   "broke": "a condition set by the person, in this turn or before, that this turn broke, or empty",
   "wrong_result": null, or {{"says": "a number or result copied word for word from the agent's message", "shows": "what the output says instead",
@@ -264,7 +273,7 @@ def _parts(tl: Timeline) -> list[list[Event]]:
     now: list[Event] = []
     size = count = 0
     for events in turns_of(tl).values():
-        text, change, output = LEVELS[1]
+        text, change, output = LEVELS[READABLE - 1]
         cost = sum(len(describe(e, text, change, output)) + 1 for e in events)
         if now and (size + cost > PART or count == MAX_TURNS):
             out.append(now)
@@ -282,8 +291,8 @@ def _parts(tl: Timeline) -> list[list[Event]]:
     return [*out, now] if now else out
 
 
-def _wrong_result(d: Any, turn: int, tl: Timeline, shown: set[int]) -> list[WrongResult]:
-    """Kept only if the agent really said it, and the output it is held against is really there."""
+def _wrong_result(d: Any, turn: int, tl: Timeline, shown: dict[int, str]) -> list[WrongResult]:
+    """Kept only if the agent really said it, and the output it is held against is really there. `shown`: the events as the reader saw them."""
     if not isinstance(d, dict) or not d.get("says") or not d.get("shows"):
         return []
     says, step = str(d["says"]).strip(), int(str(d.get("event") or 0).lstrip("E"))
@@ -296,6 +305,8 @@ def _wrong_result(d: Any, turn: int, tl: Timeline, shown: set[int]) -> list[Wron
     there = set(re.findall(r"\d+", source.output))
     if not against or not against <= there or claimed == against:
         return []
+    if CUT in shown[step] and claimed - against and claimed - against <= there - set(re.findall(r"\d+", shown[step])):
+        return []  # what the agent stated is in the part that was cut
     return [WrongResult(says=says[:400], shows=str(d["shows"])[:400], said_in=said.step, shown_in=step)]
 
 
@@ -308,10 +319,12 @@ def read_turns(ask: Ask, tl: Timeline, reports: Sequence[Report] = (), found: li
         shown = {e.step for e in events}
         in_pieces = [p for p in parts if p[0].turn == turns[0] and len({e.turn for e in p}) == 1] if len(turns) == 1 else []
         part = f"- Turn {turns[0]} is long. This is piece {in_pieces.index(events) + 1} of {len(in_pieces)}; the note on it covers this piece alone." if len(in_pieces) > 1 else ""
+        lines = _lines(events)
+        texts = {e.step: line for e, line in lines}
         prompt = PROMPT.format(
             data_note=DATA_NOTE + run_note(tl.run), turns=", ".join(map(str, turns)), first=turns[0], part=part, problems=ASK, checks=FORM, run=run_facts(tl.run),
             before=as_data(notes_text(notes), BEFORE + 1000) or "none, this is the start",
-            evidence="\n".join(f"{_heading(e, events, tl)}{line}" for e, line in _lines(events)),
+            evidence="\n".join(f"{_heading(e, events, tl)}{line}" for e, line in lines),
         )
 
         here = [r for r in reports if r.step in shown][:MAX_REPORTS]
@@ -322,7 +335,8 @@ def read_turns(ask: Ask, tl: Timeline, reports: Sequence[Report] = (), found: li
 
         seen: list[Problem] = []
 
-        def _check(d: dict[str, Any], turns: list[int] = turns, shown: set[int] = shown, here: list[Report] = here, seen: list[Problem] = seen) -> list[TurnNote]:
+        def _check(d: dict[str, Any], turns: list[int] = turns, shown: set[int] = shown, here: list[Report] = here, seen: list[Problem] = seen,
+                   texts: dict[int, str] = texts) -> list[TurnNote]:
             got = {int(x["turn"]): x for x in d["notes"]}
             if set(got) != set(turns):
                 raise BadAnswer(f"write exactly one note for each of the turns {', '.join(map(str, turns))}")
@@ -332,7 +346,7 @@ def read_turns(ask: Ask, tl: Timeline, reports: Sequence[Report] = (), found: li
                 if not x["did"]:
                     raise BadAnswer("did must not be empty")
                 text = f"Asked: {x['asked']} Did: {x['did']}" + (f" Open: {x['open']}" if x["open"] else "")
-                wrong = _wrong_result(got[t].get("wrong_result"), t, tl, shown)
+                wrong = _wrong_result(got[t].get("wrong_result"), t, tl, texts)
                 events = sorted({s for v in got[t].get("events") or [] if (s := int(str(v).lstrip("E"))) in shown})[:6]
                 made.append(TurnNote(turn=t, note=as_short(text, 900), trouble=as_short(" ".join(filter(None, (x["broke"] and f"Broke a condition: {x['broke']}", x["trouble"]))), 500), events=events, wrong=wrong))
             _judge(d.get("reports"), here, shown)
@@ -393,7 +407,7 @@ LOOK_ROUNDS = 2
 FULL = 50_000  # characters of one output that was asked for
 FULL_ALL = 120_000  # of all outputs in one look-up
 LOOK = """
-- The evidence is shortened: "[…]" marks where an output was cut{notes}. "look" asks for the full text of what you need: {{"event": 31}}, {{"turn": 4}}
+- The evidence is shortened, and each cut is marked{notes}. "look" asks for the full text of what you need: {{"event": 31}}, {{"turn": 4}}
   or {{"find": "words in the session"}}, at most 5. You then get it and answer again. Use it when the agent states a result, a number or a cause and
   the part of the output that would prove it was cut, or when a note calls something not shown. Otherwise leave it empty."""
 
@@ -423,7 +437,7 @@ def look_up(wanted: Any, tl: Timeline) -> str:
             for e in (e for events in turns.values() for e in events):
                 text = "\n".join((e.text, e.command, e.path, *(c.new or "" for c in e.changes), e.output))
                 if (at := text.lower().find(words.lower())) >= 0 and len(lines) < 12:
-                    lines.append(f"{describe(e, 200, 0)}\n    there: …{as_data(text[max(0, at - 200): at + 300], 500)}…")
+                    lines.append(f"{describe(e, 200, 0, 0)}\n    there: …{as_data(text[max(0, at - 200): at + 300], 500)}…")
             out.append(f"--- find {as_data(words, 200)!r} ---\n" + ("\n".join(lines) or "not in the session"))
     return "\n".join(out)
 

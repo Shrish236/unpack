@@ -7,6 +7,7 @@ build-backend = "hatchling.build"
 name = "unpack-cli"
 dynamic = ["version"]
 description = "Unpack: finds what goes wrong in AI coding sessions, on your own machine"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "atif[pydantic]==2.0.0",
