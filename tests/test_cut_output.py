@@ -50,7 +50,18 @@ def test_a_reader_sees_the_result_of_a_test_run_however_short_the_output_is_cut(
 
 def test_an_output_that_is_left_out_is_named() -> None:
     e = next(e for e in _log(1).timeline().events if e.command.startswith("python"))
-    assert f"(output not shown: {len(e.output)} {CUT})" in turns.describe(e, *turns.LEVELS[-1])
+    assert f"(output not shown: {len(e.output)} {CUT})" in turns.describe(e, 200, 0, 0)
+
+
+def test_the_start_and_the_end_of_every_output_are_shown_however_long_the_turn_is() -> None:
+    log = Log().user("Do the big job")
+    for i in range(200):
+        log.sh(f"python step_{i}.py", f"START{i} " + "word " * 600 + f" END{i}.")
+    prompts: list[str] = []
+    turns.read_turns(lambda p: prompts.append(p) or "{}", log.say("All done.").end().timeline())
+    shown = "\n".join(p.split("<evidence>")[-1] for p in prompts)
+    assert [i for i in range(200) if f"START{i} " not in shown or f"END{i}." not in shown] == [] and "output not shown" not in shown
+    assert all(len(p) < turns.PART + turns.BEFORE + 6000 for p in prompts)
 
 
 def test_a_short_session_shows_long_outputs_nearly_whole() -> None:

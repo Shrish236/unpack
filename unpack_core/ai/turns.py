@@ -36,7 +36,8 @@ BEFORE = 16_000  # for the notes on earlier turns
 OVERVIEW = 80_000
 READABLE = 3  # of the levels below: with these, outputs can still be read
 # How long a message, a changed text and a tool's output may be. Output goes first, messages last. The first one that fits is taken.
-LEVELS = ((6000, 3000, 8000), (6000, 1500, 1500), (4000, 800, 600), (3000, 500, 250), (1500, 250, 100), (700, 120, 0))
+# The start and the end of an output always stay: without them nobody can judge what the agent made of it. A turn too long for that is read in more pieces.
+LEVELS = ((6000, 3000, 8000), (6000, 1500, 1500), (4000, 800, 600), (3000, 500, 500), (1500, 250, 400), (700, 120, 300))
 
 
 def describe(e: Event, limit: int = 500, change: int = 300, output: int | None = None, words: frozenset[str] = frozenset(),
