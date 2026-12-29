@@ -2,7 +2,7 @@
 
 1. **Checks each session on your machine.** Fixed code measures facts: rules that were broken, skills that were not loaded, commands that
    failed again and again, work that ended with failing tests, corrections you had to make.
-2. **Lets a small AI review each session**, through your own Kiro sign-in and inside a daily credit limit.
+2. **Lets a small AI review each session**, through the sign-in of your agentic harness and inside a daily credit limit.
    - *Tier 1* reads the session turn by turn and hands its notes on to the next turn. It also judges whether a problem had a good reason, and
      finds claims that are not true ("all tests pass"). Long tool output is shortened; no turn and no tool call is left out.
      After the notes on a turn it also judges what the fixed checks found there. It adds a one-line reason, or takes back a finding that a check got
@@ -22,17 +22,10 @@
 4. **Suggests one small change** to your steering or skill files. You can edit it and open a pull request from the website; Unpack never merges.
 5. **Compares sessions before and after** the change, and says so when there is not enough data.
 
-## Custom agents
-
-Unpack notes which Kiro agent ran a session. What the agent's own file lists as `file://` is given to it in full, although the
-log doesn't say so, and counts as loaded. Of `skill://` files the agent gets the name and the description, and loads the rest when it needs it. Kiro
-stores only the agent chosen last, so after a switch inside an older session the first one isn't known.
-
 ## Agents kept in one repository that work in another
 
 A session is shown under the repository where the work happened: the one with the most changed
-files, whichever folder was opened. The others are listed on its page. Unpack finds the agent's home in the opened folders, in `~/.kiro/agents` and the
-files listed there, or through the session that started the workflow. The rules of both are checked, each against its own files, and a problem counts in
+files, whichever folder was opened. The others are listed on its page. The rules of both are checked, each against its own files, and a problem counts in
 the repository that holds the rule, so its pull request goes there. The page of the agent's repository shows how each agent and rule does everywhere.
 Rules of a repository that wasn't opened never reach the agent; Unpack says so and does not suggest a new wording for them. If any repository that was
 opened or changed in a session has opted out, or sends no text, that holds for the whole session.
@@ -43,11 +36,15 @@ What was measured and what an AI judged is always marked. What is not known is s
 The page of a session starts with how it ended, what was asked and what happened, and a row of its turns that shows where the trouble was. Below come the
 problems one by one, each with its reason and what to do next time, and then every turn with its events.
 
-Subagents are shown inside the session that started them, and all together count as one session, also where Kiro gave them a session of their own.
+Subagents are shown inside the session that started them, and all together count as one session, also where the harness gave them a session of their own.
 The page "How it works" of the website explains the analysis; the page of a session shows only what is about that session.
 
 The checks count as new, and that page says so, until they are at least 90% right on a labelled set (`scripts/score.py`).
 
-## Workflows and scripts
+## Workflows, scripts and worktrees
 
-Steps of a Kiro workflow, sessions started by another agent and runs from a script are analysed too, and marked as such. Their instructions don't count as a person's words. So are runs of Kiro Crew. Where Kiro notes nothing, for example when your own script starts sessions one by one, the AI summary judges who ran the session. It sees how many messages there were, how long the waits were, and how many other sessions began with the same instructions. The website marks that as a guess. A session in a git worktree belongs to the repository the worktree was made from, also after the worktree is deleted; where nothing tells which one it was, it is listed under `local/unknown-repository`.
+Steps of a workflow, sessions started by another agent and runs from a script are analysed too, and marked as such. Their instructions don't count as a
+person's words. A session in a git worktree belongs to the repository the worktree was made from, also after the worktree is deleted; where nothing tells
+which one it was, it is listed under `local/unknown-repository`.
+
+What is special to one harness, such as custom agents in Kiro, is in [Supported agentic harnesses](harnesses.md).

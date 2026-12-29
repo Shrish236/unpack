@@ -1,6 +1,6 @@
 # Tests
 
-They need Postgres on `localhost:5432` (user `unpack`, password `unpackpass`), but no Kiro account, no credits, no GitHub and no internet.
+They need Postgres on `localhost:5432` (user `unpack`, password `unpackpass`), but no account of any harness, no credits, no GitHub and no internet.
 
 | Command | What it runs | Takes about |
 | --- | --- | --- |

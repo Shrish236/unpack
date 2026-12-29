@@ -1,6 +1,6 @@
 # Contributing
 
-Bug reports and pull requests are welcome. For a larger change, open an issue first. Coding agents and people follow the same few rules: [AGENTS.md](AGENTS.md).
+Bug reports and pull requests are welcome. Please keep to the [code of conduct](CODE_OF_CONDUCT.md). For a larger change, open an issue first. Coding agents and people follow the same few rules: [AGENTS.md](AGENTS.md).
 
 By sending a change you agree that it is published under the licence of the files it touches, see [LICENSING.md](LICENSING.md).
 
@@ -31,7 +31,7 @@ make dev-worker
 
 | Folder | What it is |
 | --- | --- |
-| `unpack_core/` | Session format, Kiro converter, checks, AI questions, secret removal. No server code. |
+| `unpack_core/` | Session format, converters for harness logs (Kiro today), checks, AI questions, secret removal. No server code. |
 | `cli/` | The [laptop program](cli/README.md) |
 | `server/` | API and worker (FastAPI, Postgres) |
 | `web/` | The website |
@@ -45,7 +45,7 @@ make dev-worker
 make test lint
 ```
 
-The tests need Postgres, but no Kiro account and no credits: sessions and AI answers are stored files. [How they work](tests/README.md), and
+The tests need Postgres, but no account of any harness and no credits: sessions and AI answers are stored files. [How they work](tests/README.md), and
 how to change behaviour on purpose. Real sessions are private and never belong in this repository; examples in tests are made up.
 
 To judge how often the checks are right, make a review page from labelled sessions, press Right or Wrong in the browser, and score the answers:
