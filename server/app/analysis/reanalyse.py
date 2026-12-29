@@ -12,6 +12,7 @@ from ..jobs.queue import enqueue
 from ..models import Issue, Job, PullRequest, Session
 from .group import NO_FIX_UNASKED, group_repo
 from .ingest import recheck
+from .scope import touching
 
 BATCH = 20  # so that one job never runs into the time limit
 
@@ -31,7 +32,7 @@ async def analyse_repo_job(payload: dict[str, Any]) -> None:
     repo_id = int(payload["repo_id"])
     async with session_scope() as db:
         ids = (await db.execute(select(Session.id).where(
-            Session.repo_id == repo_id, Session.id > int(payload["after"]), Session.blob.is_not(None), Session.capture_mode == "full",
+            touching(repo_id), Session.id > int(payload["after"]), Session.blob.is_not(None), Session.capture_mode == "full",
             Session.finished.is_(True)).order_by(Session.id).limit(BATCH))).scalars().all()
     for i in ids:
         async with session_scope() as db:

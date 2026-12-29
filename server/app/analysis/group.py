@@ -9,7 +9,7 @@ import math
 from collections import Counter, defaultdict
 from typing import Any
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, distinct, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from unpack_core.schema import Finding, found_by
@@ -17,11 +17,13 @@ from unpack_core.shell import as_run
 
 from ..config import settings
 from ..jobs.queue import enqueue
-from ..models import Issue, PullRequest, Session, SessionFinding
+from ..models import Issue, PullRequest, Repo, Session, SessionFinding
 from ..security import new_id
 from .compare import effect
 from .ingest import HABITS, group_key, level_of, target_of
 from .overview import queue_overview
+from .scope import full_name, guidance_of, local, root, touching
+from .underneath import only
 
 TITLES = {
     "rule_broken": "A written rule is not followed",
@@ -53,13 +55,17 @@ TITLES = {
     "wasted_work": "Work is wasted on dead ends",
     "wrong_assumption": "Work is built on things that were not checked",
     "risky_action": "Risky things are done without asking",
+    "loaded_unneeded": "Rules or a skill are loaded without need",
 }
 SHARE = 0.1  # of a repository's sessions, for what is not a clear problem
+JUDGES_NEED = 10  # the first version of the questions that asks Tier 2 which files were not needed
 NO_FIX_UNASKED = {"repeated_read"}  # guidance rarely helps, so a suggestion is written only when someone asks
 
 
 def _personal(f: Finding, guidance: dict[str, Any] | None) -> bool:
     """A skill from someone's own folder. The team has no part in it."""
+    if f.type == "loaded_unneeded":
+        return f.data.get("scope") == "global"
     if not f.type.startswith("skill_"):
         return False
     scopes = {g.get("scope") for p, g in (guidance or {}).items() if f"/skills/{f.target}/" in p}
@@ -86,19 +92,22 @@ def _detail(items: list[Any], total: int, more: int) -> dict[str, Any]:
 async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
     """Bring a repo's issues in line with its sessions. Returns the issues that need a suggested fix."""
     await db.execute(text("SELECT pg_advisory_xact_lock(7002, :r)"), {"r": repo_id % 2**31})
+    repo = await db.get(Repo, repo_id)
+    if repo is None:
+        return []
     rows = (await db.execute(
-        select(SessionFinding.id.label("finding_id"), SessionFinding.group_key, SessionFinding.body, Session.id, Session.user_id, Session.started_at, Session.credits,
-               Session.guidance)
+        select(SessionFinding.id.label("finding_id"), SessionFinding.group_key, SessionFinding.body, root.label("id"), Session.user_id, Session.started_at, Session.credits,
+               Session.guidance, Session.part_of)
         .join(Session, Session.id == SessionFinding.session_id)
-        .where(Session.repo_id == repo_id, SessionFinding.marked_wrong.is_(False))
+        .where(SessionFinding.repo_id == repo_id, SessionFinding.marked_wrong.is_(False))
         .order_by(Session.started_at, SessionFinding.id)
     )).all()
-    total = (await db.execute(select(func.count()).select_from(Session).where(Session.repo_id == repo_id, Session.finished.is_(True)))).scalar_one()
+    total = (await db.execute(select(func.count(distinct(root))).select_from(Session).where(touching(repo_id), Session.finished.is_(True)))).scalar_one()
     often = max(settings.ISSUE_MIN_SESSIONS, math.ceil(total * SHARE))
     known = {i.group_key: i for i in (await db.execute(select(Issue).where(Issue.repo_id == repo_id))).scalars()}
     groups: dict[str, list[Any]] = defaultdict(list)
     for r in rows:
-        f = Finding.model_validate(r.body)
+        f = local(Finding.model_validate(r.body), full_name(repo))
         key = group_key(repo_id, f)
         if key != r.group_key:  # stored by an older version, which told problems apart in another way
             await db.execute(update(SessionFinding).where(SessionFinding.id == r.finding_id).values(group_key=key))
@@ -107,9 +116,10 @@ async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
             if old is not None and key not in known and not (f.type in HABITS and old.target and old.status in ("ignored", "wrong")):
                 known[key] = known.pop(r.group_key)
                 known[key].group_key = key
-        if level_of(f.type, f.severity, f.verdict) and not _personal(f, r.guidance):
+        if level_of(f.type, f.severity, f.verdict) and not _personal(f, r.guidance) and not (r.part_of and f.type == "loaded_unneeded"):  # the session itself may have needed it
             groups[key].append((f, r))
 
+    loaded = await _loaded(db, repo) if any(items[0][0].type == "loaded_unneeded" for items in groups.values()) else Counter()
     want_fix = []
     for key, everything in groups.items():
         clear = [(f, r) for f, r in everything if level_of(f.type, f.severity, f.verdict) == "problem"]
@@ -133,6 +143,9 @@ async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
         costly = cost is not None and cost >= settings.ISSUE_COSTLY_CREDITS
         enough = len(sessions) >= often if level != "problem" else (
             len(sessions) >= settings.ISSUE_MIN_SESSIONS or (len(sessions) >= settings.ISSUE_MIN_SESSIONS_COSTLY and costly))
+        had = loaded[items[-1][0].data.get("file")] if items[-1][0].type == "loaded_unneeded" else 0
+        if had:  # a file that is of use in most sessions may well be there in the others
+            enough = enough and 2 * len(sessions) >= had
         if issue is None:
             if not enough:
                 continue
@@ -144,7 +157,8 @@ async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
         issue.target = target_of(f)
         grew = len(sessions) > (issue.sessions or 0)
         issue.sessions, issue.people, issue.credits = len(sessions), len({r.user_id for _, r in items}), cost
-        issue.level, issue.detail = level, _detail(items, total, len(everyone) - len(sessions))
+        issue.level, issue.detail = level, _detail(items, total, len(everyone) - len(sessions)) | ({"loaded": had} if had else {})
+        issue.under = only(issue.under, sessions)
         issue.first_seen, issue.last_seen = items[0][1].started_at, items[-1][1].started_at
         if issue.status == "ignored" and issue.ignored_until_sessions is not None and len(sessions) >= issue.ignored_until_sessions:
             issue.status, issue.ignored_until_sessions = "open", None  # it kept coming back
@@ -167,18 +181,29 @@ async def group_repo(db: AsyncSession, repo_id: int) -> list[int]:
         if linked is None and issue.status in ("open", "gone"):
             await db.execute(delete(Issue).where(Issue.id == issue.id))
         else:
-            issue.sessions, issue.people, issue.credits = 0, 0, None
+            issue.sessions, issue.people, issue.credits, issue.under = 0, 0, None, None
             issue.status = "gone" if issue.status == "open" else issue.status
     return want_fix
+
+
+async def _loaded(db: AsyncSession, repo: Repo) -> Counter[str]:
+    """In how many sessions each file was loaded and Tier 2 was asked whether it was needed."""
+    out: Counter[str] = Counter()
+    for guidance, its, versions in await db.execute(select(Session.guidance, Session.repo_id, Session.versions).where(
+            touching(repo.id), Session.part_of.is_(None), Session.finished.is_(True), Session.ai == "done", Session.guidance.is_not(None))):
+        if int((versions or {}).get("prompts") or 0) >= JUDGES_NEED:
+            out.update(p for p, g in guidance_of(guidance, its, repo).items() if g.get("loaded"))
+    return out
 
 
 def _cost(items: list[Any]) -> float | None:
     """Credits spent on the problem. Overlapping results in one session never add up to more than the session."""
     per_session: dict[int, float] = defaultdict(float)
     known = False
-    limits = {}
+    limits: dict[int, float | None] = {}
     for f, r in items:
-        limits[r.id] = r.credits
+        if limits.get(r.id) is None or (r.credits or 0) > limits[r.id]:  # a session costs more than each of its subagents
+            limits[r.id] = r.credits
         if f.cost.credits is not None:
             known = True
             per_session[r.id] += f.cost.credits

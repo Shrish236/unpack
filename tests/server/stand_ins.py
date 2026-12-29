@@ -46,6 +46,7 @@ class GitHub:
         self.calls: list[str] = []
         self.installed, self.permission, self.user_id = True, "write", 101
         self.refuse_branch = False
+        self.repo = "acme/shop"
         self.errors: dict[str, int] = {}  # a part of the address -> the error it answers with
 
     def handle(self, req: httpx.Request) -> httpx.Response:
@@ -54,7 +55,7 @@ class GitHub:
         for part, code in self.errors.items():
             if part in f"{req.method} {path}":
                 return httpx.Response(code, json={})
-        base = "/repos/acme/shop"
+        base = f"/repos/{self.repo}"
         if path == f"{base}/installation":
             return httpx.Response(200 if self.installed else 404, json={"id": 77})
         if path.endswith("/access_tokens"):
@@ -82,10 +83,10 @@ class GitHub:
             return httpx.Response(200, json={})
         if path == f"{base}/pulls" and req.method == "POST":
             self.pulls.append(body)
-            return httpx.Response(201, json={"number": len(self.pulls), "html_url": f"https://github.com/acme/shop/pull/{len(self.pulls)}"})
+            return httpx.Response(201, json={"number": len(self.pulls), "html_url": f"https://github.com/{self.repo}/pull/{len(self.pulls)}"})
         if path == f"{base}/pulls":
             head = req.url.params["head"].removeprefix("acme:")
-            return httpx.Response(200, json=[{"number": n, "html_url": f"https://github.com/acme/shop/pull/{n}"} for n, p in enumerate(self.pulls, 1) if p["head"] == head])
+            return httpx.Response(200, json=[{"number": n, "html_url": f"https://github.com/{self.repo}/pull/{n}"} for n, p in enumerate(self.pulls, 1) if p["head"] == head])
         return httpx.Response(500, json={"unexpected": path})
 
 

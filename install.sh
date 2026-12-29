@@ -102,19 +102,32 @@ local_server() {
     "$PYTHON" -m cli.local_server start
 }
 
-# With the Node of this computer if it is new enough, otherwise inside Docker.
+# With the Node of this computer if it is new enough, otherwise inside Docker. If the first way fails, the other one is tried.
 website() {
+    LOG="$WORK/website.log"
+    : >"$LOG"
     NODE="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
     if [ "$NODE" -ge 22 ] && command -v npm >/dev/null; then
-        (cd web && npm ci --silent --no-audit --no-fund && npx vite build --logLevel error --emptyOutDir --outDir "$WORK/web") || fail "The website could not be built."
+        if (cd web && npm ci --no-audit --no-fund && npx vite build --logLevel error --emptyOutDir --outDir "$WORK/web") >"$LOG" 2>&1; then
+            return
+        fi
+        say "     The Node $(node -v) of this computer could not build it:"
+        reason
+        say "     Trying inside Docker instead. This can take a few minutes."
+        rm -rf "$WORK/web"
+    fi
+    if docker build --target web-builder -t unpack-web-build -f server/Dockerfile . >"$LOG" 2>&1 &&
+        BOX="$(docker create unpack-web-build 2>>"$LOG")" && docker cp "$BOX:/web/dist" "$WORK/web" >>"$LOG" 2>&1; then
+        docker rm "$BOX" >/dev/null
+        docker rmi unpack-web-build >/dev/null
         return
     fi
-    docker build --quiet --target web-builder -t unpack-web-build -f server/Dockerfile . >/dev/null || fail "The website could not be built."
-    BOX="$(docker create unpack-web-build)"
-    docker cp "$BOX:/web/dist" "$WORK/web" >/dev/null
-    docker rm "$BOX" >/dev/null
-    docker rmi unpack-web-build >/dev/null
+    say "     Docker could not build it:"
+    reason
+    fail "The website could not be built. The lines above say why."
 }
+
+reason() { tail -n 15 "$LOG" | sed 's/^/     | /'; }
 
 find_uv() {
     if command -v uv >/dev/null; then

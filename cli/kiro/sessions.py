@@ -77,7 +77,29 @@ def read_session(folder: Path) -> tuple[dict[str, Any], list[str], dict[str, lis
             subs[path.stem] = [x for x in path.read_text(encoding="utf-8", errors="replace").split("\n") if x.strip()]
         except OSError:
             continue
+    for sid in dict.fromkeys(re.findall(r'"jobId": ?"(sess_[\w-]+)"', "\n".join(x for x in lines if '"job"' in x))):
+        if (path := _own_subagent(folder, sid)) is not None:
+            try:
+                subs[sid] = [x for x in path.read_text(encoding="utf-8", errors="replace").split("\n") if x.strip()]
+            except OSError:
+                continue
     return meta, lines, subs
+
+
+def is_subagent(meta: dict[str, Any]) -> bool:
+    return meta.get("createdReason") == "subagent"
+
+
+def _own_subagent(folder: Path, sid: str) -> Path | None:
+    """The log of a subagent that Kiro gave a session of its own, if this session started it."""
+    for other in folder.parent.parent.glob(f"*/{sid}/session.json"):
+        try:
+            meta = json.loads(other.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict) and is_subagent(meta) and meta.get("parentSessionId") == folder.name:
+            return other.parent / "messages.jsonl"
+    return None
 
 
 def resolve_repo_for_workspace(

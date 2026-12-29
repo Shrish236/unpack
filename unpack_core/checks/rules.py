@@ -54,10 +54,11 @@ def rule_broken(tl: Timeline, ws: Workspace) -> list[Finding]:
     for item in ws.guidance:
         if item.get("kind") == "skill":
             continue
+        seen = tl.seen_by(item)
         for rule in split_rules(item):
             if not rule.checkable:
                 continue
-            hits = [(e, w) for e in tl.events if (w := _breaks(rule, e))]
+            hits = [(e, w) for e in seen if (w := _breaks(rule, e))]
             if not hits:
                 continue
             blocked = [e for e, _ in hits if e.denied]
@@ -69,6 +70,7 @@ def rule_broken(tl: Timeline, ws: Workspace) -> list[Finding]:
             title = {
                 "loaded": "A rule was given to the agent and not followed",
                 "not_loaded": "A rule was broken; the log shows it was never given to the agent",
+                "not_opened": "A rule was broken that the agent never got, because its repository was not opened",
                 UNKNOWN: "A rule was broken; not known whether the agent had seen it",
             }[loaded]
             if asked:
@@ -88,7 +90,10 @@ def rule_broken(tl: Timeline, ws: Workspace) -> list[Finding]:
 
 
 def _never_loaded(tl: Timeline, item: dict[str, Any]) -> str:
-    """"not_loaded" only when this log clearly records loading and this file isn't there."""
+    """"not_loaded" only when this log clearly records loading and this file isn't there. "not_opened": the agent worked in the repository, but
+    was opened in another folder, and the rules of a repository load only where it is opened."""
+    if item.get("not_opened"):
+        return "not_opened" if tl.agents_known else UNKNOWN
     records = any(e.note == "guidance_loaded" for e in tl.events)
     return "not_loaded" if records and str(item.get("scope")) != "global" and tl.agents_known and not item.get("given_by") else UNKNOWN
 

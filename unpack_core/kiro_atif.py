@@ -31,7 +31,7 @@ from .kiro_transcript import (
 )
 from .schema import ATIF_VERSION, EXT, UNKNOWN
 
-CONVERTER_VERSION = 9
+CONVERTER_VERSION = 11
 MAX_TEXT = 200_000  # characters kept per message or tool output; longer ones are marked as cut
 
 # Kiro tool name -> ATIF shared action name. Names from CLI 2.x, 3.x and the desktop app.
@@ -239,7 +239,7 @@ class _Trajectory:
         if rec_type == "user":
             self._user(ts, rec_id, p)
             return
-        if exec_id and exec_id not in self._exec_turn:
+        if exec_id and exec_id not in self._exec_turn and exec_id not in self.children:  # a subagent asks for leave under its own id
             # The prompt comes first and has no execution id: it belongs to the turn it opened.
             cur = self.turns[-1] if self.turns else None
             if cur is None or cur["complete"] or cur.get("execution_id"):
@@ -309,6 +309,8 @@ class _Trajectory:
         synthetic = p.get("syntheticUserMessageReason")
         kiro = (p.get("_meta") or {}).get("kiro") if isinstance(p.get("_meta"), dict) else None
         notice = kiro.get("notification") if isinstance(kiro, dict) else None
+        if text.startswith("[JOB NOTIFICATION]") and any(info.get("own_session") and info.get("end_time") and sub_id in text for sub_id, info in self.children.items()):
+            return  # tells the agent what the job's own record has said already
         if isinstance(notice, dict):  # Kiro telling the agent how a workflow goes, in the place of a person's message
             self._workflow_news(ts, rec_id, text, notice)
             return
@@ -445,13 +447,31 @@ class _Trajectory:
         info["name"] = str(p.get("subAgentName") or p.get("agentName") or info.get("name") or UNKNOWN)
         if rec_type == "sub_agent_start":
             info["start_time"] = ts
+            info["task"] = _flatten_text(p.get("prompt")).strip()[:4000]
             self.step("system", ts, rec_id,
                       ext={"kind": "subagent_started", "subagent": sub_id, "name": info["name"]})
             return
         info["end_time"] = ts
         text = _flatten_text(p.get("response") or p.get("content") or p.get("output")).strip()
+        info["result"] = text[:4000]
+        if p.get("status"):
+            info["went_well"] = str(p["status"]) in ("success", "completed")
         self.step("system", ts, rec_id, content=[_text_part(text)] if text else [],
                   ext={"kind": "subagent_finished", "subagent": sub_id, "name": info["name"]})
+
+    def _job(self, ts: str, rec_id: str, job: dict[str, Any]) -> None:
+        """Kiro can let a subagent work in the background. It then gets a session of its own, and here only its start and end are noted."""
+        details = job.get("details") if isinstance(job.get("details"), dict) else {}
+        sub_id = str(job.get("jobId") or "")
+        if not sub_id or (details.get("kind") != "subagent" and sub_id not in self.children):
+            return
+        if job.get("event") == "started":
+            call = self._calls.get(str(job.get("cardToolCallId") or "").removeprefix("invoke_subagent_"))
+            self._subagent("sub_agent_start", ts, rec_id, {
+                "subSessionId": sub_id, "subAgentName": details.get("agentName"), "prompt": call[0].arguments.get("prompt") if call else job.get("description")})
+            self.children[sub_id]["own_session"] = True
+        elif job.get("event") == "ended":
+            self._subagent("sub_agent_complete", ts, rec_id, {"subSessionId": sub_id, "response": job.get("result") or job.get("error"), "status": job.get("status")})
 
     def _metadata(self, ts: str, rec_id: str, p: dict[str, Any]) -> None:
         key = str(p.get("key") or "")
@@ -461,6 +481,8 @@ class _Trajectory:
             if isinstance(pct, int | float):
                 t = self.turn()
                 t["context_pct"] = max(round(float(pct), 2), t.get("context_pct") or 0.0)
+        elif key == "job" and isinstance(val, dict):
+            self._job(ts, rec_id, val)
         elif key == "creditSplit" and isinstance(val, dict):
             # A running total for the whole session, written after every AI step.
             nums = {k: float(v) for k, v in val.items() if isinstance(v, int | float)}
@@ -602,7 +624,7 @@ def _agents(last: str, guidance: dict[str, Any] | None) -> dict[str, Any]:
     """Which agents ran the session, as far as seen: Kiro notes only the one chosen last. `agents_known`: what they were given is known too."""
     names = [str(n) for n in (guidance or {}).get("agents_seen") or ([last] if last else [])]
     files = (guidance or {}).get("agents") or {}
-    return {"agents": names, "agents_known": all(n in files or n in DEFAULT_AGENTS for n in names)}
+    return {"agents": names, "agents_known": not (guidance or {}).get("agents_unsure") and all(n in files or n in DEFAULT_AGENTS for n in names)}
 
 
 def convert_kiro_session(
@@ -618,7 +640,8 @@ def convert_kiro_session(
 
     `guidance` is a workspace snapshot (see snapshot.py): which steering files and skills existed.
     `repo` may hold remote_url, branch and commit. Both are optional; without them those facts are
-    recorded as unknown.
+    recorded as unknown. Its `places` is set when the session had to do with more than the folder that was opened:
+    {root, home, agent_repo, repos: [{root, name}]}, see timeline.py.
     """
     session_meta, guidance, repo = _clean(session_meta), _clean(guidance), _clean(repo)
     meta = KiroSessionMeta.from_dict(session_meta)
@@ -627,7 +650,7 @@ def convert_kiro_session(
     main = _read(lines, _Trajectory(root_id))
     subs = sub_executions or {}
     raw_meta = session_meta or {}
-    parent = str(raw_meta.get("parentSessionId") or "")
+    parent = "" if raw_meta.get("createdReason") == "subagent" else str(raw_meta.get("parentSessionId") or "")  # only a rewind copies turns
     if parent and meta.created_at:
         _mark_copied(main, meta.created_at)
     shown = raw_meta.get("contextSnapshotModelDisplay")
@@ -650,7 +673,7 @@ def convert_kiro_session(
             for s in guidance.get("skills", []) if s.get("name") and s.get("loads") != "never"
         ]
         agent["mcp_servers"] = [{"name": m["name"]} for m in guidance.get("mcp_servers", []) if m.get("name")]
-        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "description", "patterns", "loads", "problem", "problem_detail", "given_by")
+        keep = ("path", "kind", "scope", "content_hash", "inclusion", "name", "description", "patterns", "loads", "problem", "problem_detail", "given_by", "repo", "not_opened", "everywhere")
         guidance_ext = [
             {k: g[k] for k in keep if k in g}
             for kind in ("steering", "skills", "repo_docs") for g in guidance.get(kind, [])
@@ -677,6 +700,10 @@ def convert_kiro_session(
     def _times(head: dict[str, Any], start: str | None, end: str | None) -> dict[str, Any]:
         return head | {k: v for k, v in (("start_time", start), ("end_time", end)) if v}
 
+    kids = {i: _read(subs.get(i, []), _Trajectory(i)) for i in main.children}
+    if main.credits and (own := [sum(k.credits.values()) for i, k in kids.items() if main.children[i].get("own_session") and k.credits]):
+        main.credits["subagents"] = sum(own)  # Kiro counts them only in their own sessions
+
     done = bool(main.turns) and main.turns[-1]["complete"]
     last = (main.turns[-1].get("ended_at") if main.turns else None) or meta.last_modified_at
     head = {
@@ -690,6 +717,7 @@ def convert_kiro_session(
             **_agents(meta.agent_mode, guidance),
             "forked_from": parent or None,
             **({"run": run} if (run := _run(raw_meta, lines, main, str((repo or {}).get("worktree") or ""), (repo or {}).get("origin") or {})) else {}),
+            **({"places": repo["places"]} if repo and repo.get("places") else {}),
             "guidance_available": guidance_ext,
             "turns": main.turns,
             "credits": {k: round(v, 6) for k, v in main.credits.items()} or UNKNOWN,
@@ -701,13 +729,15 @@ def convert_kiro_session(
         head["title"] = meta.title
     _emit(main, _times(head, meta.created_at, last))
     for sub_id, info in main.children.items():
-        sub = _read(subs.get(sub_id, []), _Trajectory(sub_id))
+        sub = kids[sub_id]
         _emit(sub, _times({
             "parent_trajectory_id": root_id,
             "parent_reason": "subagent",
             "parent_step_id": info["parent_step_id"],
             "status": "completed" if info.get("end_time") else "running",
             "agent": {"name": info["name"]},
-            "extensions": {EXT: {"log_found": sub_id in subs, "turns": sub.turns}},
+            "extensions": {EXT: {"log_found": sub_id in subs, "turns": sub.turns,
+                                 **{k: info[k] for k in ("task", "result", "went_well", "own_session") if info.get(k) not in (None, "")},
+                                 **({"credits": {k: round(v, 6) for k, v in sub.credits.items()}} if sub.credits else {})}},
         }, info.get("start_time"), info.get("end_time")))
     return "\n".join(json.dumps(r, ensure_ascii=False) for r in out) + "\n"

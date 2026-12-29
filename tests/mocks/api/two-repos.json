@@ -1,0 +1,31 @@
+{
+ "answer": [
+  {
+   "elsewhere_30d": 3,
+   "id": "id-6",
+   "issues": 1,
+   "last_session": "2026-12-01T10:00:00Z",
+   "name": "acme/agent-hub",
+   "sessions_30d": 0,
+   "team": {
+    "id": "id-3",
+    "name": "ana",
+    "personal": true
+   }
+  },
+  {
+   "elsewhere_30d": 0,
+   "id": "id-2",
+   "issues": 1,
+   "last_session": "2026-12-01T10:00:00Z",
+   "name": "acme/shop",
+   "sessions_30d": 3,
+   "team": {
+    "id": "id-3",
+    "name": "ana",
+    "personal": true
+   }
+  }
+ ],
+ "path": "/api/repos"
+}

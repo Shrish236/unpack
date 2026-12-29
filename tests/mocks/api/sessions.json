@@ -13,6 +13,10 @@
     "ai": "done",
     "capture_mode": "full",
     "credits": 0.041,
+    "custom_agent": {
+     "name": "payments",
+     "repo": "acme/shop"
+    },
     "finished": true,
     "id": "id-3",
     "imported": false,
@@ -34,6 +38,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-2",
      "name": "Shop"
@@ -46,6 +51,7 @@
     "ai": "done",
     "capture_mode": "full",
     "credits": 0.041,
+    "custom_agent": null,
     "finished": true,
     "id": "id-5",
     "imported": true,
@@ -67,6 +73,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-2",
      "name": "Shop"
@@ -79,6 +86,7 @@
     "ai": "done",
     "capture_mode": "full",
     "credits": 0.031,
+    "custom_agent": null,
     "finished": true,
     "id": "id-6",
     "imported": false,
@@ -100,6 +108,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-2",
      "name": "Shop"
@@ -112,6 +121,7 @@
     "ai": "done",
     "capture_mode": "full",
     "credits": 0.041,
+    "custom_agent": null,
     "finished": true,
     "id": "id-7",
     "imported": false,
@@ -133,6 +143,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-2",
      "name": "Shop"
@@ -145,6 +156,7 @@
     "ai": "done",
     "capture_mode": "full",
     "credits": 0.011,
+    "custom_agent": null,
     "finished": true,
     "id": "id-8",
     "imported": false,
@@ -166,6 +178,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-2",
      "name": "Shop"
@@ -178,6 +191,7 @@
     "ai": "done",
     "capture_mode": "full",
     "credits": 0.081,
+    "custom_agent": null,
     "finished": true,
     "id": "id-9",
     "imported": false,
@@ -199,6 +213,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-2",
      "name": "Shop"
@@ -211,6 +226,10 @@
     "ai": "done",
     "capture_mode": "full",
     "credits": 0.041,
+    "custom_agent": {
+     "name": "payments",
+     "repo": "acme/shop"
+    },
     "finished": true,
     "id": "id-10",
     "imported": false,
@@ -232,6 +251,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-2",
      "name": "Shop"
@@ -244,6 +264,10 @@
     "ai": "done",
     "capture_mode": "full",
     "credits": 0.041,
+    "custom_agent": {
+     "name": "payments",
+     "repo": "acme/shop"
+    },
     "finished": true,
     "id": "id-11",
     "imported": false,
@@ -265,6 +289,7 @@
      "worktree": ""
     },
     "started_at": "2026-12-01T10:00:00Z",
+    "subagent_count": 0,
     "team": {
      "id": "id-2",
      "name": "Shop"

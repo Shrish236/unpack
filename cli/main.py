@@ -22,7 +22,7 @@ from .kiro import formats
 from .kiro.ai import AT_ONCE, daily_limit, kiro_binary
 from .kiro.sessions import resolve_repo_for_workspace
 from .runner import IMPORT_DAYS, Runner
-from .store import Store
+from .store import OF_REPO, Store
 
 log = logging.getLogger("unpack")
 POLL_SECONDS = 5.0
@@ -145,7 +145,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
     while runner.tick(budget_s=3600) and not args.finish:
         pass
     total = len(runner.looked)
-    if args.repo and not total and not store.rows("SELECT 1 FROM sessions WHERE lower(repo) = lower(?) LIMIT 1", args.repo):
+    if args.repo and not total and not store.rows(f"SELECT 1 FROM sessions WHERE {OF_REPO} LIMIT 1", args.repo, args.repo):
         print(f"No Kiro sessions of {args.repo} were found on this machine. Is the name right? Inside the repository, use `--repo .`", file=sys.stderr)
         return 1
     sent, problem = uploader.send_waiting(store, server, limit=10_000)
@@ -397,7 +397,7 @@ def cmd_ignore(args: argparse.Namespace) -> int:
         if args.undo:
             db.execute(LOOK_AGAIN)
         else:  # nothing waiting from it may leave this machine any more
-            db.execute("DELETE FROM uploads WHERE session_id IN (SELECT id FROM sessions WHERE lower(repo) = lower(?))", (args.repo,))
+            db.execute(f"DELETE FROM uploads WHERE session_id IN (SELECT id FROM sessions WHERE {OF_REPO})", (args.repo, args.repo))
     print(f"{args.repo} is {'watched again' if args.undo else 'ignored'}.")
     return 0
 

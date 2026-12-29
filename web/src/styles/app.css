@@ -95,3 +95,6 @@ summary { cursor: pointer; font-size: var(--fs-2); color: var(--ink-3); margin-t
 .trend-bar { width: min(100%, 24px); background: var(--agent); border-radius: 4px 4px 0 0; }
 .trend-none { color: var(--ink-3); }
 .trend-x { display: flex; justify-content: space-between; font-size: var(--fs-2); color: var(--ink-3); margin-top: var(--sp-1); }
+.shares { display: flex; gap: 2px; height: 10px; } .shares span { min-width: 6px; border-radius: 3px; }
+.shares .repeated, .dot.repeated { background: var(--warn); } .shares .once, .dot.once { background: var(--agent); } .shares .unclear, .dot.unclear { background: var(--line-2); }
+.dot { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 2px; }

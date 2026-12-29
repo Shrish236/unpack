@@ -65,7 +65,7 @@ def found_by(kind: str, confidence: str, check: str = "") -> Literal["check", "t
     """Fixed checks need no AI. Tier 1 judges them and looks for more in each turn; Tier 2 reads the whole session."""
     if confidence == "measured":
         return "check"
-    return "tier2" if kind in ("drift", "human_correction") or check == "ai_whole_session" else "tier1"
+    return "tier2" if kind in ("drift", "human_correction") or check in ("ai_whole_session", "loaded_unneeded") else "tier1"
 
 
 class WrongResult(BaseModel):

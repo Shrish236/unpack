@@ -34,7 +34,9 @@ KINDS = {
     "second_look": '"did_it_happen":',
     "review": '"not_enough_evidence"',
     "overview": '"patterns": [',
+    "underneath": '"cases": [',
     "fix": '"kind": "edit_rule"',
+    "load_less": "Reply with only this JSON object, in ",
     "description": '{"description": "..."}',
 }
 

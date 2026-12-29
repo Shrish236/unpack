@@ -252,7 +252,9 @@ class Session(Base):
     run_kind = Column(Text, nullable=False, default="person", server_default="person")  # person | workflow_step | subagent | automated | likely_program (AI thinks so)
     run_id = Column(Text, nullable=True)  # the same for all steps of one workflow run
     run = Column(Private, nullable=True)  # names of the workflow, step and worktree; see kiro_atif._run
+    part_of = _fk("sessions.id", nullable=True, index=True)  # the session whose agent started this one as its subagent, if that is stored too
     guidance = Column(JSONB(none_as_null=True), nullable=True)  # path -> {hash, loaded}; none: unknown
+    places = Column(Private, nullable=True)  # {agents, agent_repo, others: [{name, changed, opened}]}: more than the repository itself; none: nothing known
     versions = Column(JSONB, nullable=False, default=dict)
     blob = Column(Text, nullable=True)  # none once the text has expired
     created_at = _now()
@@ -266,12 +268,23 @@ class Session(Base):
     )
 
 
+class SessionRepo(Base):
+    """Another repository that a session changed or had rules from, or the one that its custom agent comes from. See analysis/scope.py."""
+
+    __tablename__ = "session_repos"
+
+    session_id = _fk("sessions.id", primary_key=True)
+    repo_id = _fk("repos.id", primary_key=True, index=True)
+    agent = Column(Boolean, nullable=False, default=False)
+
+
 class SessionFinding(Base):
     __tablename__ = "findings"
 
     id = _id()
     public_id = _public()
     session_id = _fk("sessions.id", index=True)
+    repo_id = _fk("repos.id", nullable=True, ondelete="SET NULL", index=True)  # the one that can solve it; none: not kept here
     key = Column(String(16), nullable=False)
     type = Column(Text, nullable=False)
     severity = Column(Text, nullable=False)
@@ -319,6 +332,7 @@ class Issue(Base):
     people = Column(Integer, nullable=False, default=0)
     level = Column(Text, nullable=False, default="problem", server_default="problem")  # problem | habit | maybe
     detail = Column(Private, nullable=True)  # what it is made of: see group.py
+    under = Column(Private, nullable=True)  # what its cases have in common: see underneath.py
     credits = Column(Float, nullable=True)
     first_seen = Column(DateTime(timezone=True), nullable=False)
     last_seen = Column(DateTime(timezone=True), nullable=False)

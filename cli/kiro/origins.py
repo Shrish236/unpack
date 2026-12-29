@@ -64,14 +64,14 @@ class Origins:
     def _read(self) -> None:
         if self._read_at and time.monotonic() - self._read_at < KEEP_SECONDS:
             return
-        from cli.kiro.sessions import is_internal_eval_path, session_logs
+        from cli.kiro.sessions import is_internal_eval_path, is_subagent, session_logs
 
         self._read_at, old, self._sessions = time.monotonic(), self._sessions, {}
         for folder, _, _ in session_logs(self.kiro_dir):
             try:
                 meta = json.loads((folder / "session.json").read_text(encoding="utf-8", errors="replace"))
                 places = tuple(str(p) for p in meta.get("workspacePaths") or [] if p)
-                if any(is_internal_eval_path(p) for p in places):
+                if is_subagent(meta) or any(is_internal_eval_path(p) for p in places):  # the agent started those, not a script
                     continue
                 if folder.name in old and old[folder.name].opening:
                     opening = old[folder.name].opening

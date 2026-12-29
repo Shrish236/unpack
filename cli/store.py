@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   state TEXT NOT NULL DEFAULT 'new',      -- new | open | finished | skipped | failed
   why TEXT NOT NULL DEFAULT '',
   repo TEXT NOT NULL DEFAULT '',
+  also TEXT NOT NULL DEFAULT '',          -- other repositories it has to do with, in small letters, each between two spaces
   imported INTEGER NOT NULL DEFAULT 0,
   ai TEXT NOT NULL DEFAULT '',            -- '' | waiting | done | off
   priority REAL NOT NULL DEFAULT 0,
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS ai_spend (id INTEGER PRIMARY KEY, day TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS ai_answers (key TEXT PRIMARY KEY, answer TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS notes (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+OF_REPO = "(lower(repo) = lower(?) OR instr(also, ' ' || lower(?) || ' '))"  # the sessions that a repository has a part in
 
 
 class Store:
@@ -54,6 +56,8 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with self.tx() as db:
             db.executescript(SCHEMA)
+            if "also" not in {r["name"] for r in db.execute("PRAGMA table_info(sessions)")}:  # made by a version before 0.4.0
+                db.execute("ALTER TABLE sessions ADD COLUMN also TEXT NOT NULL DEFAULT ''")
         self.path.chmod(0o600)
 
     @contextmanager

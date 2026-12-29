@@ -5,6 +5,7 @@
   "capture_mode": "full",
   "corrections": 0,
   "credits": 0.011,
+  "custom_agent": null,
   "ended_at": "2026-12-01T10:00:00Z",
   "failed_calls": 0,
   "findings": [
@@ -23,6 +24,8 @@
     "id": "id-22",
     "judged_by": null,
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": null,
     "severity": "info",
     "steps": [
@@ -49,6 +52,8 @@
     "id": "id-23",
     "judged_by": null,
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": null,
     "severity": "problem",
     "steps": [
@@ -75,6 +80,8 @@
     "id": "id-24",
     "judged_by": null,
     "marked_wrong": false,
+    "not_opened": false,
+    "of": null,
     "repeated": null,
     "severity": "problem",
     "steps": [
@@ -92,6 +99,7 @@
   "id": "id-8",
   "imported": false,
   "model": "m-1",
+  "other_repos": [],
   "outcome": "likely_done",
   "problems": 2,
   "repo": {
@@ -113,6 +121,7 @@
    "steps": []
   },
   "started_at": "2026-12-01T10:00:00Z",
+  "subagents": [],
   "summary": {
    "check_ideas": [],
    "context_peak_pct": null,
@@ -261,8 +270,8 @@
     "untested_edit": 2
    },
    "cli": "0.0.0",
-   "converter": 9,
-   "prompts": 9
+   "converter": 11,
+   "prompts": 10
   }
  },
  "path": "/api/sessions/id-8"

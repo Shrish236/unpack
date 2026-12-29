@@ -48,6 +48,7 @@ export const WHY: Record<string, string> = {
   skill_partly_followed: "Steps you wrote down may have been left out.",
   skill_loaded_late: "Part of the work was done before the instructions were read.",
   mcp_failing: "The agent can't rely on this tool until it is repaired.",
+  loaded_unneeded: "It takes up the agent's context in sessions that have nothing to do with it, costs credits, and hides the rules that matter.",
 };
 
 /** What a person can do about a kind of problem, so that it doesn't happen in the next session. */
@@ -77,7 +78,7 @@ const NEXT: Record<string, string> = {
   skill_partly_followed: "Make the skill shorter and number its steps.",
   mcp_failing: "Repair or disconnect this tool.",
 };
-const next = (f: Finding) => f.type === "rule_broken" && f.cause === "guidance_not_loaded" ? "The agent did not have this rule. Make its file load every time, or for the files that it is about." : NEXT[f.type];
+const next = (f: Finding) => f.not_opened ? "The agent worked in this repository, but was opened in another folder, and a repository's rules load only where it is opened. Open this one as well, or name the file with its full path under `resources` in the custom agent's own file." : f.type === "rule_broken" && f.cause === "guidance_not_loaded" ? "The agent did not have this rule. Make its file load every time, or for the files that it is about." : NEXT[f.type];
 
 const judged = (f: Finding) => f.found_by !== "check" ? "" : { real_problem: ", confirmed by AI review (Tier 1)", justified: ", AI review (Tier 1) says it had a good reason",
   not_enough_evidence: ", AI review (Tier 1) could not tell" }[f.judged_by ? f.verdict : ""] ?? "";
@@ -107,10 +108,13 @@ function Buttons({ f, sid }: { f: Finding; sid: string }) {
 
 const reason = (f: Finding) => f.verdict_reason && f.verdict_reason !== f.detail ? f.verdict_reason : "";
 
+/** The other repository that the broken rule or the skill comes from. That one can solve the problem. */
+const Of = ({ f }: { f: Finding }) => f.of && <Link href={`/repos/${f.of.id}`} className="chip" title="The rule or skill is kept in this repository, so the problem is counted there">From {f.of.name}</Link>;
+
 /** A further case of a problem, or a small note. */
 const One = ({ f, sid }: { f: Finding; sid: string }) => (
   <div className="case">
-    <b>{f.title}</b>
+    <b>{f.title}</b> <Of f={f} />
     {f.detail && <p>{plain(f.detail)}</p>}
     {reason(f) && <p>AI review: {plain(reason(f))}</p>}
     <Buttons f={f} sid={sid} />
@@ -126,7 +130,7 @@ function Case({ all, n, sid }: { all: Finding[]; n: number; sid: string }) {
     <li className="problem">
       <span className="problem-no" aria-hidden="true">{n}</span>
       <div className="stack">
-        <div className="row"><h3>{files ? `${all.length} steering or skill files can never load` : f.title}</h3>{rest.length > 0 && !files && <span className="chip warn">{all.length} times</span>}</div>
+        <div className="row"><h3>{files ? `${all.length} steering or skill files can never load` : f.title}</h3>{rest.length > 0 && !files && <span className="chip warn">{all.length} times</span>}<Of f={f} /></div>
         <dl className="facts">
           {f.detail && <><dt>What happened</dt><dd>{files && `${f.title}. `}{plain(f.type === "rule_broken" ? f.detail.replace(" What happened: ", " The agent did: ") : f.detail)}</dd></>}
           {reason(f) && <><dt>Why</dt><dd>{plain(reason(f))}</dd></>}
@@ -140,7 +144,9 @@ function Case({ all, n, sid }: { all: Finding[]; n: number; sid: string }) {
   );
 }
 
-const kinds = (list: Finding[]) => [...new Set(list.map((f) => f.type))].map((t) => list.filter((f) => f.type === t));
+/** One entry for what has the same remedy: a rule of another repository, or one that was never given, needs another than a rule of this one. */
+const remedy = (f: Finding) => `${f.type} ${f.of?.id ?? ""} ${f.not_opened}`;
+const kinds = (list: Finding[]) => [...new Set(list.map(remedy))].map((k) => list.filter((f) => remedy(f) === k));
 /** Confirmed problems first, then those that cost the most. */
 const weight = (all: Finding[]) => (all.some((f) => f.verdict === "real_problem") ? 1e6 : 0) + all.reduce((n, f) => n + (f.cost.credits ?? 0), 0);
 
@@ -172,15 +178,7 @@ export function Findings({ d }: { d: SessionDetail }) {
       <Folded title="Small notes" list={notes} sid={d.id} />
       <Folded title="Dismissed, or had a good reason" list={dismissed} sid={d.id} />
       {d.summary.check_ideas.length > 0 && <details className="fold"><summary>Worth checking yourself ({d.summary.check_ideas.length})</summary><ul className="bullets">{d.summary.check_ideas.map((c) => <li key={c}>{c}</li>)}</ul></details>}
-      {d.findings.length > 0 && (
-        <details className="fold">
-          <summary>How Unpack finds these</summary>
-          <p className="quiet">A <b>fixed check</b> is a rule in Unpack's code that reads the session log, for example "the same command failed three times with no change between". It uses no AI, and it can't
-            know your reasons. The <b>AI review (Tier 1)</b> reads every turn, says why each finding happened and takes back those that the check got wrong, and the <b>AI summary (Tier 2)</b> compares the whole session with the request.</p>
-          {misread.length > 0 && <details><summary>Taken back by the AI review ({misread.length})</summary><ul className="bullets">{misread.map((f) => <li key={f.id}>{f.title}. {plain(f.verdict_reason)}</li>)}</ul></details>}
-          {d.findings.some((f) => f.experimental) && <p className="quiet">These checks are new, and their accuracy has not been measured on enough sessions yet. "Not a problem" takes a wrong one out of the count.</p>}
-        </details>
-      )}
+      {misread.length > 0 && <details className="fold"><summary>Taken back by the AI review ({misread.length})</summary><ul className="bullets">{misread.map((f) => <li key={f.id}>{f.title}. {plain(f.verdict_reason)}</li>)}</ul></details>}
     </Panel>
   );
 }

@@ -282,3 +282,109 @@ test("the recorded status of GitHub can be read", async () => {
   expect(await within(box).findByText("Ready for pull requests")).toBeVisible();
   expect(box).toHaveTextContent("acme/shop");
 });
+
+// An agent that is kept in one repository and works in another
+
+test("the repository of an agent shows what it did in others", async () => {
+  const d = recorded<RepoDetail>("two-hub");
+  openRecorded(`/repos/${d.id}`, ["two-hub"]);
+  const main = await screen.findByRole("main");
+  await within(main).findByRole("heading", { level: 1, name: "acme/agent-hub" });
+  expect(main).toHaveTextContent("3 of 3 sessions in the last 12 weeks worked in other repositories");
+  const agents = panel("Agents");
+  for (const text of ["fixer", "kept here", "3 of 3", "3 (100%)"]) expect(agents).toHaveTextContent(text);
+  expect(within(agents).getByRole("link", { name: "acme/shop" })).toHaveAttribute("href", `/repos/${d.agents[0].repos[0].id}`);
+  expect(panel("Rules and skills in this repository")).toHaveTextContent("with agent fixer3 sessions3 (100%)3");
+});
+
+test("the repository where it worked says where the agent comes from, and which rules never reached it", async () => {
+  const d = recorded<RepoDetail>("two-shop");
+  openRecorded(`/repos/${d.id}`, ["two-shop"]);
+  await screen.findByRole("heading", { level: 1, name: "acme/shop" });
+  expect(panel("Agents")).toHaveTextContent("from acme/agent-hub");
+  expect(panel("Agents")).toHaveTextContent("this repository");
+  expect(panel("Rules and skills in this repository")).toHaveTextContent("Not given in 3 more sessions, because another folder was opened");
+});
+
+test("agents are told apart from Kiro's own, and an unknown home is said", async () => {
+  const d = recorded<RepoDetail>("two-shop"), a = d.agents[0];
+  const own = { ...a, name: "", home: "", sessions: 5, completed: 0, not_done: 0, outcome_unknown: 5, credits_per_completed: null };
+  open(`/repos/${d.id}`, { [`/api/repos/${d.id}`]: { ...d, agents: [{ ...a, home: "" }, { ...own, repos: [a.repos[0], { id: "z", name: "acme/z", sessions: 2 }] }] } });
+  await screen.findByRole("heading", { level: 1, name: "acme/shop" });
+  for (const text of ["its file was not found", "Kiro's own agent", "5 unknown", "acme/z (2)"]) expect(panel("Agents")).toHaveTextContent(text);
+});
+
+test("the list counts what the agents of a repository did elsewhere", async () => {
+  openRecorded("/repos", ["two-repos"]);
+  expect(await screen.findByRole("link", { name: /acme\/agent-hub/ })).toHaveTextContent("3 by its agents elsewhere");
+});
+
+test("evidence says where the work was", async () => {
+  const d = recorded<IssueDetail>("two-issue");
+  openRecorded(`/issues/${d.id}`, ["two-issue"]);
+  await screen.findByRole("heading", { level: 1 });
+  expect(screen.getAllByText(/agent fixer · worked in acme\/shop/).length).toBeGreaterThan(0);
+});
+
+// What lies underneath a repeated problem
+
+test("a repeated problem says in one line which share has a common cause", async () => {
+  show();
+  const row = await screen.findByRole("link", { name: /A written rule is not followed/ });
+  expect(row).toHaveTextContent("Underneath: 67% repeated (Only one test was wanted, 2), 33% happened once");
+});
+
+test("cases without anything in common are named as such", async () => {
+  show({ issues: [issue({ under: { read: 6, repeated: 0, once: 4, unclear: 2, groups: [] } })] });
+  expect(await screen.findByText("Underneath: nothing in common in 6 cases, 2 of them unclear")).toBeVisible();
+});
+
+const under = (change: Partial<IssueDetail> = {}) => {
+  const d = { ...recorded<IssueDetail>("issue-with-fix"), ...change };
+  return { d, ...open(`/issues/${d.id}`, { [`/api/issues/${d.id}`]: d }) };
+};
+
+test("the page of a problem sorts its cases into common causes and single ones", async () => {
+  const { user } = under();
+  await screen.findByRole("heading", { level: 1 });
+  const box = panel("What lies underneath");
+  for (const text of ["67% repeated (2 of 3)", "33% happened once (1 of 3)", "Only one test was wanted", "2 of 3 (67%)", "What would help: Say how to run one test."]) expect(box).toHaveTextContent(text);
+  await user.click(within(box).getByText("Show its 2 cases"));
+  await user.click(within(box).getByText("Happened once (1)"));
+  expect(within(box).getByText(/called from a script/)).toBeVisible();
+  expect(within(box).getAllByRole("link", { name: "Open your session" })).toHaveLength(3);
+});
+
+test.each([
+  [{ under: { read: 4, repeated: 0, unclear: 0, at: "", groups: [], once: [1, 2, 3, 4].map((n) => ({ what: `Reason ${n}`, session: null })) }, sessions: 9 }, ["Nothing in common was found", "It has read 4 of the 9 cases."]],
+  [{ under: { read: 3, repeated: 0, unclear: 3, at: "", groups: [], once: [] } }, ["100% unclear (3 of 3)", "The evidence doesn't tell"]],
+  [{ under: null }, ["have not been compared yet"]],
+  [{ under: null, ai: null }, ["This server has no AI"]],
+])("without a common cause the page says so: %#", async (change, says) => {
+  under(change);
+  await screen.findByRole("heading", { level: 1 });
+  for (const text of says) expect(panel("What lies underneath")).toHaveTextContent(text);
+});
+
+test("a problem that names its cause has no such panel", async () => {
+  under({ under: null, compares: false });
+  await screen.findByRole("heading", { level: 1 });
+  expect(screen.queryByRole("heading", { name: "What lies underneath" })).toBeNull();
+});
+
+test("a file that is loaded without need shows how often, in the list and in the table", async () => {
+  const d = repo();
+  d.guidance.files[0].unneeded = 3;
+  show({ guidance: d.guidance, issues: [issue({ type: "loaded_unneeded", title: "Rules or a skill are loaded without need", target: ".kiro/steering/rules.md", level: "habit", sessions: 3, detail: { ...d.issues[0].detail!, mostly: [], loaded: 4 } })] });
+  const row = await screen.findByRole("link", { name: /loaded without need: .kiro\/steering\/rules.md/ });
+  expect(row).toHaveTextContent("Loaded in 4 reviewed sessions, not needed in 3 (75%)");
+  expect(panel("Small things that add up")).toContainElement(row);
+  expect(panel("Rules and skills in this repository")).toHaveTextContent("4 (100%)not needed in 3");
+});
+
+test("the analysis is explained on one page, which the others only link to", async () => {
+  const { user } = show();
+  await user.click(within(await screen.findByRole("navigation", { name: "Main" })).getByRole("link", { name: "How it works" }));
+  expect(await screen.findByRole("heading", { level: 1, name: "How Unpack works" })).toBeVisible();
+  for (const text of ["Fixed check", "AI review · Tier 1", "AI summary · Tier 2", "Repository · Tier 3"]) expect(panel("Who finds a problem")).toHaveTextContent(text);
+});

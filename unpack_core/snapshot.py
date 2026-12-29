@@ -41,27 +41,35 @@ def _skill_files(base: Path) -> list[Path]:
     return sorted({p.with_name("SKILL.md") if p.with_name("SKILL.md").is_file() else p for p in found}, key=str)[:MAX_FILES_PER_KIND]
 
 
-def _agents(repo_root: Path, kiro_dir: Path) -> Agents:
-    """The files that each custom agent lists. Paths in the repository are relative to it, others start with `~/`."""
-    out: Agents = {}
+def agent_files(kiro: Path) -> dict[str, tuple[Path, dict[str, list[str]]]]:
+    """The custom agents of a `.kiro` folder: name -> (its file, the files it lists and those that its prompt comes from)."""
+    out = {}
+    base = kiro / "agents"
+    for p in sorted(base.rglob("*"))[:300] if base.is_dir() else []:
+        if p.suffix not in (".json", ".md") or p.name == "SKILL.md" or not p.is_file():
+            continue
+        try:
+            raw = p.read_bytes()[:MAX_AGENT_BYTES].decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        found = agent_file(raw, is_json=p.suffix == ".json")
+        if found is not None:  # without a name of its own, Kiro goes by the path below the folder
+            prompt = re.findall(r"\"prompt\"\s*:\s*\"file://([^\"]+)\"", raw) if p.suffix == ".json" else []
+            out[found[0] or p.relative_to(base).with_suffix("").as_posix()] = p, found[1] | {"prompt": prompt}
+    return out
 
+
+def _agents(repo_root: Path, kiro_dir: Path) -> tuple[Agents, list[str]]:
+    """The files that each custom agent lists, and which agents are the repository's own. Paths in the repository are relative to it, others start with `~/`."""
     def _short(x: str) -> str:
         x = re.sub(r"^\$(?:HOME|\{HOME\})(?=/)", "~", x.replace("\\", "/"))
         for root, short in ((repo_root.as_posix(), ""), (kiro_dir.parent.as_posix(), "~/")):
             x = short + x[len(root) + 1:] if x.startswith(root + "/") else x
         return re.sub(r"^(?:\./)+", "", x)
 
-    for base in (kiro_dir / "agents", repo_root / ".kiro" / "agents"):  # an agent of the repository is used before a personal one of the same name
-        for p in sorted(base.rglob("*"))[:300] if base.is_dir() else []:
-            if p.suffix not in (".json", ".md") or p.name == "SKILL.md" or not p.is_file():
-                continue
-            try:
-                found = agent_file(p.read_bytes()[:MAX_AGENT_BYTES].decode("utf-8", errors="replace"), is_json=p.suffix == ".json")
-            except OSError:
-                continue
-            if found is not None:
-                out[found[0] or p.stem] = {kind: [_short(x) for x in listed][:200] for kind, listed in found[1].items()}
-    return out
+    own = agent_files(repo_root / ".kiro")  # used before a personal one of the same name
+    found = agent_files(kiro_dir) | own
+    return {n: {k: [_short(x) for x in listed[k]][:200] for k in ("skills", "files")} for n, (_, listed) in found.items()}, sorted(own)
 
 
 def _files_below(repo_root: Path, pattern: str) -> Iterator[str]:
@@ -130,8 +138,11 @@ def capture_workspace_snapshot(
     *,
     kiro_dir: Path | None = None,
     agents_dir: Path | None = None,
+    listed: Agents | None = None,
 ) -> dict[str, Any]:
-    """Read Kiro steering docs, skills, MCP server metadata, specs, and repo guidance Markdown files."""
+    """Read Kiro steering docs, skills, MCP server metadata, specs, and repo guidance Markdown files.
+
+    `listed`: what agents kept elsewhere list of this repository. Its own agents are then left aside."""
     user_kiro = kiro_dir or (Path.home() / ".kiro")
     steering: list[dict[str, Any]] = []
     skills: list[dict[str, Any]] = []
@@ -187,7 +198,7 @@ def capture_workspace_snapshot(
             item = _read_markdown_item(skill_md, rel, scope, kind="skill")
             if item:
                 skills.append(item)
-    agents = _agents(repo_root, agents_dir or user_kiro)
+    agents, own_agents = _agents(repo_root, agents_dir or user_kiro) if listed is None else (listed, [])
     mark_reachable(steering, skills, agents)
     mark_same_names(steering, skills)
     agent_docs = _listed_elsewhere(repo_root, agents, {i["path"] for i in [*steering, *skills, *repo_docs]})
@@ -208,5 +219,6 @@ def capture_workspace_snapshot(
         "mcp_servers": mcp_servers,
         "specs": specs,
         "agents": agents,
+        "own_agents": own_agents,
         "agent_docs": agent_docs,
     }

@@ -1,5 +1,6 @@
 {
  "agent": "kiro",
+ "agent_repo": "acme/shop",
  "ai": "done",
  "capture_mode": "full",
  "check_errors": {},
