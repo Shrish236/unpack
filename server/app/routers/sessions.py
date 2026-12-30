@@ -25,7 +25,7 @@ from ..analysis.ingest import counts, level_of, queue_grouping
 from ..analysis.retention import delete_sessions, delete_team
 from ..analysis.scope import about
 from ..config import settings
-from ..db import get_db
+from ..db import DB
 from ..deps import audit, not_found, own_session, personal_team, signed_in
 from ..errors import ApiError
 from ..models import (
@@ -47,7 +47,7 @@ MAX_OUTPUT = 4000
 
 
 @router.get("/api/me")
-async def me(user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def me(user: User = Depends(signed_in), db: AsyncSession = DB) -> dict[str, Any]:
     await personal_team(db, user)
     teams = (await db.execute(select(Team, Member.role).join(Member, Member.team_id == Team.id).where(Member.user_id == user.id)
                               .order_by(Team.personal_user_id.is_(None), Team.name))).all()
@@ -76,7 +76,7 @@ async def change_settings(body: SettingsIn, user: User = Depends(signed_in)) -> 
 
 
 @router.delete("/api/me", status_code=204)
-async def delete_me(confirm: str = Query(), user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> None:
+async def delete_me(confirm: str = Query(), user: User = Depends(signed_in), db: AsyncSession = DB) -> None:
     """The account, every session of this person in every team, and their machines."""
     if confirm != user.login:
         raise ApiError(400, "not_confirmed", "type your user name to confirm")
@@ -122,7 +122,7 @@ async def sessions(
     repo: str | None = None, outcome: Literal["verified", "likely_done", "not_done", "unknown"] | None = None,
     after: datetime | None = None, before: datetime | None = None, problems: bool = False,
     started_by: Literal["person", "program"] | None = None, limit: int = Query(default=50, ge=1, le=200),
-    user: User = Depends(signed_in), db: AsyncSession = Depends(get_db),
+    user: User = Depends(signed_in), db: AsyncSession = DB,
 ) -> dict[str, Any]:
     q = select(Session, Repo, Team).join(Repo, Repo.id == Session.repo_id).join(Team, Team.id == Session.team_id).where(
         Session.user_id == user.id, Session.part_of.is_(None))  # a subagent is shown inside its session
@@ -249,7 +249,7 @@ def timeline_json(atif_text: str, guidance: list[dict[str, Any]] | None) -> dict
 
 
 @router.get("/api/sessions/{session_id}")
-async def one_session(row: Session = Depends(own_session), user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def one_session(row: Session = Depends(own_session), user: User = Depends(signed_in), db: AsyncSession = DB) -> dict[str, Any]:
     """Only the owner gets here."""
     repo, team = await db.get(Repo, row.repo_id), await db.get(Team, row.team_id)
     assert repo and team
@@ -279,7 +279,7 @@ async def one_session(row: Session = Depends(own_session), user: User = Depends(
 
 
 @router.delete("/api/sessions/{session_id}", status_code=204)
-async def delete_session(row: Session = Depends(own_session), user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> None:
+async def delete_session(row: Session = Depends(own_session), user: User = Depends(signed_in), db: AsyncSession = DB) -> None:
     audit(db, "session_deleted", user=user, team_id=row.team_id, target=row.public_id)
     await delete_sessions(db, Session.id == row.id)
 
@@ -290,7 +290,7 @@ class Mark(BaseModel):
 
 
 @router.patch("/api/sessions/{session_id}/findings/{finding_id}")
-async def mark(finding_id: str, body: Mark, row: Session = Depends(own_session), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+async def mark(finding_id: str, body: Mark, row: Session = Depends(own_session), db: AsyncSession = DB) -> dict[str, bool]:
     """The user says a result is wrong. It no longer counts anywhere."""
     f = (await db.execute(select(SessionFinding).where(SessionFinding.public_id == finding_id, SessionFinding.session_id == row.id))).scalar_one_or_none()
     if f is None:
@@ -306,7 +306,7 @@ async def mark(finding_id: str, body: Mark, row: Session = Depends(own_session),
 
 
 @router.get("/api/me/export")
-async def export(user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def export(user: User = Depends(signed_in), db: AsyncSession = DB) -> dict[str, Any]:
     """Everything stored about this person's sessions, without the full texts."""
     rows = (await db.execute(select(Session, Repo, Team).join(Repo, Repo.id == Session.repo_id).join(Team, Team.id == Session.team_id)
                              .where(Session.user_id == user.id).order_by(Session.started_at))).all()

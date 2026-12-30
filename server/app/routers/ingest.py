@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..analysis.ingest import prepare, recheck, store
 from ..config import settings
-from ..db import get_db, session_scope
+from ..db import DB, session_scope
 from ..deps import device_auth, rate_limit
 from ..errors import ApiError
 from ..models import Device, Session, Team, User
@@ -51,7 +51,7 @@ async def _body(request: Request) -> bytes:
 
 
 @router.put("/api/v1/sessions/{external_id}")
-async def upload(external_id: str, request: Request, device: Device = Depends(device_auth), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def upload(external_id: str, request: Request, device: Device = Depends(device_auth), db: AsyncSession = DB) -> dict[str, Any]:
     cli = request.headers.get("user-agent", "").removeprefix("unpack-cli/")
     if _version(cli) < _version(settings.MIN_CLI_VERSION):
         raise ApiError(426, "cli_too_old", f"update needed: this server needs Unpack {settings.MIN_CLI_VERSION} or newer")
@@ -79,7 +79,7 @@ def release() -> dict[str, Any] | None:
 
 
 @router.get("/api/v1/cli/config")
-async def cli_config(device: Device = Depends(device_auth), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def cli_config(device: Device = Depends(device_auth), db: AsyncSession = DB) -> dict[str, Any]:
     user = await db.get(User, device.user_id)
     team = await db.get(Team, device.team_id) if device.team_id else None
     assert user is not None

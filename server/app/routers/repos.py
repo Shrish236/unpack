@@ -21,7 +21,7 @@ from ..analysis.ingest import belongs, counts
 from ..analysis.scope import about, full_name, guidance_of, local, root, root_of, touching, whole
 from ..analysis.underneath import eligible, only, shares
 from ..config import settings
-from ..db import get_db
+from ..db import DB
 from ..deps import IssueAccess, RepoAccess, audit, issue_member, now, repo_member, signed_in
 from ..errors import ApiError
 from ..github import pulls
@@ -45,7 +45,7 @@ LEVELS = ["problem", "habit", "maybe"]
 
 
 @router.get("/api/repos")
-async def repos(user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
+async def repos(user: User = Depends(signed_in), db: AsyncSession = DB) -> list[dict[str, Any]]:
     since = now() - timedelta(days=30)
     count = select(Session.repo_id, func.count(distinct(root)).label("n"), func.max(Session.started_at).label("last")).where(
         Session.started_at > since).group_by(Session.repo_id).subquery()
@@ -84,7 +84,7 @@ def _figures(rows: list[Session]) -> dict[str, Any]:
 
 
 @router.get("/api/repos/{repo_id}")
-async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = DB) -> dict[str, Any]:
     repo = access.repo
     team = await db.get(Team, repo.team_id)
     assert team is not None
@@ -125,7 +125,7 @@ async def one(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depe
 
 
 @router.post("/api/repos/{repo_id}/analyse")
-async def analyse(access: RepoAccess = Depends(repo_member), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+async def analyse(access: RepoAccess = Depends(repo_member), db: AsyncSession = DB) -> dict[str, bool]:
     """Check every stored session again, then redo the problems and the suggested fixes."""
     if not await reanalyse.running(db, access.repo.id):
         await reanalyse.start(db, access.repo.id)
@@ -256,7 +256,7 @@ def _pull(p: PullRequest) -> dict[str, Any]:
 
 
 @router.get("/api/issues/{issue_id}")
-async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def issue(access: IssueAccess = Depends(issue_member), db: AsyncSession = DB) -> dict[str, Any]:
     i = access.issue
     rows = (await db.execute(
         select(SessionFinding, Session).join(Session, Session.id == SessionFinding.session_id)
@@ -314,7 +314,7 @@ class Status(BaseModel):
 
 
 @router.patch("/api/issues/{issue_id}")
-async def set_status(body: Status, access: IssueAccess = Depends(issue_member), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+async def set_status(body: Status, access: IssueAccess = Depends(issue_member), db: AsyncSession = DB) -> dict[str, bool]:
     i = access.issue
     i.status = body.status
     # An ignored issue comes back when it is seen in as many new sessions as it takes to become an issue.
@@ -324,7 +324,7 @@ async def set_status(body: Status, access: IssueAccess = Depends(issue_member), 
 
 
 @router.post("/api/issues/{issue_id}/fix")
-async def new_fix(access: IssueAccess = Depends(issue_member), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+async def new_fix(access: IssueAccess = Depends(issue_member), db: AsyncSession = DB) -> dict[str, bool]:
     """Ask for a suggestion, or for a fresh one when the file has changed."""
     if llm.who() is None:
         raise ApiError(409, "ai_off", "there is no AI for writing fixes: neither an API key nor Kiro or Claude Code on this computer")
@@ -339,7 +339,7 @@ class OpenPull(BaseModel):
 
 
 @router.post("/api/issues/{issue_id}/pull")
-async def open_pull(body: OpenPull, access: IssueAccess = Depends(issue_member), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def open_pull(body: OpenPull, access: IssueAccess = Depends(issue_member), db: AsyncSession = DB) -> dict[str, Any]:
     fix = (await db.execute(select(Fix).where(Fix.public_id == body.fix, Fix.issue_id == access.issue.id))).scalar_one_or_none()
     if fix is None or fix.kind == "none":
         raise ApiError(404, "not_found", "this suggestion doesn't exist any more")

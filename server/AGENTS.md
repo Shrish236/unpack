@@ -28,7 +28,8 @@ FastAPI, async SQLAlchemy and Postgres. Two programs share the code: the API (`a
 - A change to `app/models.py` needs a migration in the same commit, with `downgrade()`. Make it with
   `alembic -c server/alembic.ini revision --autogenerate -m "what changes"`, read it, and run `alembic -c server/alembic.ini upgrade head` and
   `alembic -c server/alembic.ini check`. Never change a migration that is on `main`.
-- `get_db` and `session_scope` commit at the end. Don't commit in between without a reason.
+- A route gets its session with `db: AsyncSession = DB`, never with `Depends(get_db)`: only `DB` commits before the answer is sent. Other code uses
+  `session_scope`. Both commit at the end; don't commit in between without a reason.
 
 ## Jobs
 

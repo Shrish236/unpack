@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from fastapi import Depends
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -77,6 +78,10 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:
-    """FastAPI dependency: one session per request, committed on success."""
+    """One session per request, committed on success. Routes use it as `db: AsyncSession = DB`."""
     async with session_scope() as session:
         yield session
+
+
+# FastAPI otherwise commits after the answer was sent: "saved" could be said too early, or of something that then fails.
+DB = Depends(get_db, scope="function")

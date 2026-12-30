@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..db import get_db
+from ..db import DB
 from ..deps import audit, client_ip, github_identity, rate_limit, signed_in
 from ..errors import ApiError
 from ..github import pulls
@@ -62,7 +62,7 @@ class Create(BaseModel):
 
 
 @router.post("/api/setup/github")
-async def create(body: Create, request: Request, response: Response, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def create(body: Create, request: Request, response: Response, db: AsyncSession = DB) -> dict[str, Any]:
     """The first half: a form for GitHub. Only the server's owner gets one."""
     if request.headers.get("x-unpack") != "1":
         raise ApiError(403, "missing_header", "the X-Unpack header is required")
@@ -79,7 +79,7 @@ async def create(body: Create, request: Request, response: Response, db: AsyncSe
 
 
 @router.get("/auth/github/created")
-async def created(request: Request, code: str = "", state: str = "", db: AsyncSession = Depends(get_db)) -> Response:
+async def created(request: Request, code: str = "", state: str = "", db: AsyncSession = DB) -> Response:
     """The second half: GitHub sends the person back with a code that can be exchanged once for the app's keys."""
     target = await finish(db, request, state, "app")
     if target is None or not re.fullmatch(r"[\w-]{8,200}", code):
@@ -105,7 +105,7 @@ async def created(request: Request, code: str = "", state: str = "", db: AsyncSe
 
 
 @router.delete("/api/setup/github", status_code=204)
-async def forget(user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> None:
+async def forget(user: User = Depends(signed_in), db: AsyncSession = DB) -> None:
     """Start again, for example after the app was deleted on GitHub. Only on a server that runs on the person's own computer."""
     if not settings.is_local:
         raise ApiError(403, "local_only", "on a public server, change the settings of the server instead")
@@ -116,7 +116,7 @@ async def forget(user: User = Depends(signed_in), db: AsyncSession = Depends(get
 
 
 @router.get("/auth/github/install")
-async def install(next: str | None = None, db: AsyncSession = Depends(get_db)) -> Response:
+async def install(next: str | None = None, db: AsyncSession = DB) -> Response:
     """To GitHub's page where the person picks the repositories."""
     target = safe_next(next)
     app = await github_app(db)
@@ -128,7 +128,7 @@ async def install(next: str | None = None, db: AsyncSession = Depends(get_db)) -
 
 
 @router.get("/auth/github/installed")
-async def installed(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+async def installed(request: Request, db: AsyncSession = DB) -> Response:
     """GitHub sends people here after installing. What it says in the address can be forged, so none of it is used."""
     try:
         target = safe_next(request.cookies.get(NEXT_COOKIE))
@@ -144,7 +144,7 @@ async def installed(request: Request, db: AsyncSession = Depends(get_db)) -> Res
 
 
 @router.get("/api/github")
-async def status(user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def status(user: User = Depends(signed_in), db: AsyncSession = DB) -> dict[str, Any]:
     """What is connected, and on which of the person's repositories the app is installed."""
     app = await github_app(db)
     who = await github_identity(db, user)

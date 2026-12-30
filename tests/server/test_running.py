@@ -273,3 +273,25 @@ async def test_github_errors_and_limits(monkeypatch) -> None:
     with pytest.raises(GitHubError, match="not configured"):
         gh.app_jwt()
     await gh.aclose()
+
+
+# a change and its answer
+
+
+async def test_a_change_is_stored_before_the_answer_is_sent(ana) -> None:
+    """Whoever is told that something was saved, and looks again at once, must find it."""
+    stored: list[int] = []
+
+    async def _watched(scope, receive, send) -> None:
+        async def _send(message) -> None:
+            if message["type"] == "http.response.start":
+                async with session_scope() as db:
+                    stored.append((await db.execute(text("SELECT count(*) FROM teams WHERE name = 'Shop'"))).scalar_one())
+            await send(message)
+
+        await main.app(scope, receive, _send)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_watched), base_url="https://unpack.test", headers={"X-Unpack": "1"},
+                                 cookies=ana.web.cookies) as web:
+        res = await web.post("/api/teams", json={"name": "Shop"})
+    assert res.is_success and stored == [1]

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..analysis import llm
 from ..config import settings
-from ..db import get_db
+from ..db import DB
 from ..deps import (
     audit,
     client_ip,
@@ -47,7 +47,7 @@ class CodeRequest(Body):
 
 
 @router.post("/api/v1/device/code")
-async def start(body: CodeRequest, request: Request, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def start(body: CodeRequest, request: Request, db: AsyncSession = DB) -> dict[str, Any]:
     await rate_limit(f"code:{client_ip(request)}", 20, 600)
     await db.execute(delete(DeviceCode).where(DeviceCode.expires_at < now() - timedelta(hours=1)))
     if body.invite and await _invite(db, hash_token(body.invite)) is None:
@@ -78,7 +78,7 @@ class TokenRequest(Body):
 
 
 @router.post("/api/v1/device/token")
-async def token(body: TokenRequest, request: Request, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def token(body: TokenRequest, request: Request, db: AsyncSession = DB) -> dict[str, Any]:
     await rate_limit(f"poll:{client_ip(request)}", 300, 60)
     row = await db.get(DeviceCode, hash_token(body.device_code), with_for_update=True)
     if row is None or row.expires_at <= now():
@@ -112,7 +112,7 @@ class RefreshRequest(Body):
 
 
 @router.post("/api/v1/token/refresh")
-async def refresh(body: RefreshRequest, request: Request, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def refresh(body: RefreshRequest, request: Request, db: AsyncSession = DB) -> dict[str, Any]:
     await rate_limit(f"refresh:{client_ip(request)}", 120, 60)
     bad = ApiError(400, "invalid_grant", "this machine is not signed in any more")
     row = await db.get(RefreshToken, hash_token(body.refresh_token), with_for_update=True)
@@ -139,7 +139,7 @@ async def _revoke(db: AsyncSession, device: Device, why: str) -> None:
 
 
 @router.post("/api/v1/device/logout", status_code=204)
-async def device_logout(device: Device = Depends(device_auth), db: AsyncSession = Depends(get_db)) -> None:
+async def device_logout(device: Device = Depends(device_auth), db: AsyncSession = DB) -> None:
     await _revoke(db, device, "signed out")
 
 
@@ -166,7 +166,7 @@ async def _pending(db: AsyncSession, user: User, code: str) -> DeviceCode:
 
 
 @router.get("/api/device-requests/{code}")
-async def look(code: str, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def look(code: str, user: User = Depends(signed_in), db: AsyncSession = DB) -> dict[str, Any]:
     row = await _pending(db, user, code)
     invite = await _invite(db, row.invite_hash)
     team = await db.get(Team, invite.team_id) if invite else None
@@ -186,7 +186,7 @@ class Decision(Body):
 
 
 @router.post("/api/device-requests/{code}")
-async def decide(code: str, body: Decision, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+async def decide(code: str, body: Decision, user: User = Depends(signed_in), db: AsyncSession = DB) -> dict[str, bool]:
     row = await _pending(db, user, code)
     if not body.approve:
         row.status = "denied"
@@ -221,7 +221,7 @@ def _device(d: Device, team: Team | None) -> dict[str, Any]:
 
 
 @router.get("/api/devices")
-async def devices(user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
+async def devices(user: User = Depends(signed_in), db: AsyncSession = DB) -> list[dict[str, Any]]:
     rows = (await db.execute(select(Device, Team).outerjoin(Team, Team.id == Device.team_id).where(
         Device.user_id == user.id, (Device.revoked_at.is_(None)) | (Device.revoked_at > now() - timedelta(days=30))
     ).order_by(Device.revoked_at.is_not(None), Device.last_seen.desc()))).all()
@@ -240,7 +240,7 @@ class DeviceChange(Body):
 
 
 @router.patch("/api/devices/{device_id}")
-async def move(device_id: str, body: DeviceChange, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+async def move(device_id: str, body: DeviceChange, user: User = Depends(signed_in), db: AsyncSession = DB) -> dict[str, bool]:
     """Choose where a machine's new results go."""
     device = await _own_device(db, user, device_id)
     team = await personal_team(db, user)
@@ -255,7 +255,7 @@ async def move(device_id: str, body: DeviceChange, user: User = Depends(signed_i
 
 
 @router.delete("/api/devices/{device_id}", status_code=204)
-async def remove(device_id: str, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> None:
+async def remove(device_id: str, user: User = Depends(signed_in), db: AsyncSession = DB) -> None:
     device = await _own_device(db, user, device_id)
     if device.revoked_at is None:
         await _revoke(db, device, "removed on the website")
