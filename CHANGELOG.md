@@ -13,4 +13,5 @@ What changed for people who use Unpack. For everything else, see the [commits](h
   that Unpack doesn't know is no longer accused of not having run any.
 - "Did the fix help?" leaves out sessions that AI has not read, if only AI can see the problem. Before, it took them for sessions without the problem.
 - "Download my results" also holds the problems that were found.
+- [All settings](docs/configuration.md) are described on one page. `UNPACK_CLOUD` and `RECONCILE_INTERVAL_SECONDS`, which nobody needed, are gone.
 - Unpack is open source, under AGPL-3.0-only. For Apache-2.0 exceptions, see [LICENSING.md](LICENSING.md).

@@ -125,6 +125,7 @@ unless you change it. [Settings, team servers and removing it](docs/self-hosting
 - [How the analysis works](docs/how-it-works.md)
 - [Run it yourself](docs/self-hosting.md), and [set up a server for a team](deploy/README.md)
 - [Commands](docs/commands.md)
+- [Settings](docs/configuration.md): what each value does, and how to change it
 - [Supported harnesses](docs/harnesses.md)
 - [Privacy](docs/privacy.md): what is stored, and who can see it
 

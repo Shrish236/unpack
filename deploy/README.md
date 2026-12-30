@@ -16,7 +16,7 @@ Browser ──HTTPS──► Cloud Run "front door" (Caddy)  ──Direct VPC eg
 ## First-time setup
 
 1. Create the VM and an Artifact Registry repository, and note the Cloud Run front door URL you will use.
-2. On the VM, copy [`.env.prod.example`](.env.prod.example) to `.env` (mode 600) and fill it in. Generate secrets with `openssl rand -hex 32`.
+2. On the VM, copy [`.env.prod.example`](.env.prod.example) to `.env` (mode 600) and fill it in ([what each value does](../docs/configuration.md)). Generate secrets with `openssl rand -hex 32`.
 3. Deploy the front door from `frontdoor/` with its Dockerfile.
 4. Open `/setup` on the public address, enter your `SETUP_CODE`, and let GitHub create the app for sign-in and pull requests.
 

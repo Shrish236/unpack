@@ -22,7 +22,7 @@ is taken, add `--port 8010`.
 ### AI
 
 **Fixes need no API key.** For each one, Unpack starts a new session of a harness on this computer with your own sign-in (Kiro, or Claude Code if there
-is no Kiro): no tools, no files, deleted afterwards. `LOCAL_AI` in the server's settings chooses the agent.
+is no Kiro): no tools, no files, deleted afterwards. `LOCAL_AI` in the [server's settings](configuration.md) chooses the agent.
 
 ### Pull requests
 

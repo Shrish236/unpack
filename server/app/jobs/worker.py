@@ -68,7 +68,7 @@ async def recovery_loop(stop: asyncio.Event) -> None:
                 log.info("reset %s stuck jobs", reset)
         except Exception as exc:
             log.warning("stuck-job recovery tick failed: %s", type(exc).__name__)
-        await _sleep(stop, max(10, int(settings.RECONCILE_INTERVAL_SECONDS or 10)))
+        await _sleep(stop, 10)
 
 
 async def daily_loop(stop: asyncio.Event) -> None:

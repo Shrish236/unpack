@@ -68,7 +68,6 @@ class Settings(BaseSettings):
     # Storage and worker limits
     DATA_DIR: str = "/data"
     WORKER_CONCURRENCY: int = 2
-    RECONCILE_INTERVAL_SECONDS: int = 10  # stuck-job recovery tick interval
     MAX_PAYLOAD_COMPRESSED_BYTES: int = 25 * 1024 * 1024
     MAX_PAYLOAD_UNCOMPRESSED_BYTES: int = 150 * 1024 * 1024
     JOB_STUCK_SECONDS: int = 600

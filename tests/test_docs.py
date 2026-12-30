@@ -47,6 +47,26 @@ def test_links_between_the_pages_work(page: Path) -> None:
             assert part in heads, f"{page.name}: {link}"
 
 
+def test_every_setting_is_on_the_page_about_settings_and_no_other() -> None:
+    """Read from the text of the code, because these tests also run without the server's libraries."""
+    page = (ROOT / "docs/configuration.md").read_text()
+    server = set(re.findall(r"^    ([A-Z][A-Z_]+):", (ROOT / "server/app/config.py").read_text(), re.MULTILINE))
+    code = "".join(p.read_text() for d in ("cli", "server/app") for p in (ROOT / d).rglob("*.py"))
+    machine = set(re.findall(r"""environ(?:\.get\(|\[)"(UNPACK_[A-Z_]+)""", code))
+    compose = set(re.findall(r"\$\{([A-Z_]+)", (ROOT / "docker-compose.yml").read_text() + (ROOT / "deploy/docker-compose.prod.yml").read_text())) | {"UNPACK_REGISTRY"}
+    own = set(re.findall(r"""(?:load_config\(\)|own|source)\.get\("([a-z_]+)""", "".join((ROOT / "cli" / f).read_text() for f in ("main.py", "auth.py", "paths.py", "kiro/ai.py"))))
+    assert len(server) > 30 and len(machine) > 5 and len(own) > 6
+    named = set(re.findall(r"^\| `([A-Za-z_]+)`", page, re.MULTILINE))
+    assert named == server | machine | compose | own
+
+
+@pytest.mark.parametrize("file", [".env.example", "deploy/.env.prod.example", "cli/local_server.py"])
+def test_the_example_files_set_only_what_exists(file: str) -> None:
+    page = (ROOT / "docs/configuration.md").read_text()
+    names = re.findall(r"^([A-Z][A-Z_]+)=", (ROOT / file).read_text(), re.MULTILINE)
+    assert len(names) > 5 and not [n for n in names if f"| `{n}`" not in page]
+
+
 RULES = [ROOT / "AGENTS.md", *sorted(ROOT.glob("*/AGENTS.md"))]
 
 

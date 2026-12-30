@@ -95,6 +95,7 @@ def configure(port: int) -> None:
     path = home() / ".env"
     path.touch(mode=0o600)
     path.write_text(f"""# Settings of the Unpack server on this computer. After a change: unpack server restart
+# What each value does, and what else can be set: https://github.com/unpack-labs/unpack/blob/main/docs/configuration.md
 UNPACK_BASE_URL=http://localhost:{port}
 DATABASE_URL=postgresql://unpack:{secrets.token_hex(16)}@localhost:{_free_port(54320)}/unpack
 DATA_DIR={home() / "data"}

@@ -9,7 +9,6 @@
 # Remove everything again with: unpack uninstall
 set -eu
 
-CLOUD="${UNPACK_CLOUD:-}" # the address of the Unpack cloud, once it is open
 UV_VERSION="0.8.22"
 
 main() {
@@ -51,7 +50,6 @@ main() {
         return
     fi
     [ -z "$PORT" ] || fail "--port is only for --server local."
-    SERVER="${SERVER:-$CLOUD}"
     [ -n "$SERVER" ] || fail "The Unpack cloud is not open yet. To run everything on this computer: ./install.sh --server local"
     curl -fsSL "${SERVER%/}/install.sh" -o "$WORK/cli.sh" || fail "$SERVER does not answer."
     sh "$WORK/cli.sh" "$@"
