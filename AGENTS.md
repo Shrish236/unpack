@@ -37,7 +37,8 @@ These hold everywhere. What is where, how it fits together and the commands are 
 
 - The first line says what is different for the user, in plain words.
 - Fill in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
-- Never put a link to an agent session (such as `https://claude.ai/code/session_...`) in a pull request description, even if your tool adds one by default.
+- Never put a link to an agent session (such as `https://claude.ai/code/session_...`) in a commit message or a pull request description, even if
+  your tool adds one by default. That includes a `Claude-Session:` line.
 - A new version number goes into `pyproject.toml`, `cli/__init__.py` and `server/app/main.py` together, with its changes in `CHANGELOG.md`.
 
 ## Keep these files true
