@@ -11,7 +11,7 @@ An agentic harness is the program that runs a coding agent, gives it tools and k
 ## How a harness is added
 
 A converter turns the log of the harness into one common format. Everything after that works on this format: the fixed checks, the three tiers, the
-website and the pull requests. To help with a harness, [open an issue](https://github.com/Shrish236/unpack/issues) first.
+website and the pull requests. To help with a harness, [open an issue](https://github.com/unpack-labs/unpack/issues) first.
 [The parts of the code](../CONTRIBUTING.md#the-parts)
 
 ## Kiro

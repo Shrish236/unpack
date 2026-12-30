@@ -2,7 +2,7 @@
 
 **Find what goes wrong in your AI coding sessions, and fix it for good.**
 
-[![CI](https://github.com/Shrish236/unpack/actions/workflows/ci.yml/badge.svg)](https://github.com/Shrish236/unpack/actions/workflows/ci.yml)
+[![CI](https://github.com/unpack-labs/unpack/actions/workflows/ci.yml/badge.svg)](https://github.com/unpack-labs/unpack/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB)](pyproject.toml)
 [![TypeScript](https://img.shields.io/badge/website-TypeScript-3178C6)](web/)
@@ -78,7 +78,7 @@ Unpack turns the logs of each harness into one common format, so every check wor
 You need macOS or Linux, git, curl, a supported harness, and Docker running.
 
 ```bash
-git clone https://github.com/Shrish236/unpack.git && cd unpack
+git clone https://github.com/unpack-labs/unpack.git && cd unpack
 ```
 
 ```bash

@@ -3,7 +3,7 @@
 You need macOS or Linux, git and curl. Unpack brings its own Python. The AI review uses the sign-in of your [agentic harness](harnesses.md).
 
 ```bash
-git clone https://github.com/Shrish236/unpack.git && cd unpack
+git clone https://github.com/unpack-labs/unpack.git && cd unpack
 ```
 
 ## On your own computer

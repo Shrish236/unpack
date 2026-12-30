@@ -1,6 +1,6 @@
 # Changelog
 
-What changed for people who use Unpack. For everything else, see the [commits](https://github.com/Shrish236/unpack/commits/main).
+What changed for people who use Unpack. For everything else, see the [commits](https://github.com/unpack-labs/unpack/commits/main).
 
 ## 0.6.0
 
