@@ -48,9 +48,9 @@ from unpack_core.strip import without_text
 from unpack_core.timeline import build_timeline
 from unpack_core.workspace import Workspace, read_repo_facts
 
-from . import __version__, paths
+from . import __version__, harness, paths
 from .git_info import commit_at, current_branch
-from .kiro.ai import AT_ONCE, DAILY_CREDITS, KiroAI
+from .kiro.ai import AT_ONCE, DAILY_CREDITS, DEFAULT, KiroAI
 from .kiro.given import KINDS, combine
 from .kiro.origins import Origins
 from .kiro.sessions import (
@@ -172,10 +172,11 @@ class Runner:
         if self.settings.get("ai", True) is False:
             return None
         limit = float(self.settings.get("daily_credits", DAILY_CREDITS))
+        model = self.settings.get("analysis_model") or DEFAULT
         # Old sessions may use half of the day's credits, so that today's work is always reviewed.
         if self.ask or not imported:
-            return self.ask or KiroAI(self.store, limit=limit, stop=self._stop)
-        return KiroAI(self.store, limit=limit / 2, at_limit="old sessions may use half of today's credits, and have", stop=self._stop)
+            return self.ask or KiroAI(self.store, limit=limit, model=model, stop=self._stop)
+        return KiroAI(self.store, limit=limit / 2, model=model, at_limit="old sessions may use half of today's credits, and have", stop=self._stop)
 
     def left_out(self, repo: str) -> str:
         """Why a repository is not looked at; empty if it is."""
@@ -189,10 +190,14 @@ class Runner:
         days = self.settings.get("import_days", IMPORT_DAYS)  # 0: no limit
         return bool(days) and time.time() - mtime > days * 86400
 
+    def _logs(self) -> list[tuple[Path, int, float]]:
+        """The sessions of the harnesses that the person uses."""
+        return session_logs(self.kiro_dir) if "kiro" in harness.chosen(self.settings) else []
+
     def to_do(self) -> tuple[int, int]:
         """Sessions not looked at yet, and those that are too old to be."""
         known = {r["dir"] for r in self.store.rows("SELECT dir FROM sessions")}
-        new = [self.too_old(mtime) for folder, _, mtime in session_logs(self.kiro_dir) if str(folder) not in known]
+        new = [self.too_old(mtime) for folder, _, mtime in self._logs() if str(folder) not in known]
         return new.count(False), new.count(True)
 
     def _in_focus(self, folder: Path, size: int) -> bool:
@@ -236,7 +241,7 @@ class Runner:
         now = time.time()
         known = {r["dir"]: r for r in self.store.rows("SELECT id, dir, size, mtime, state, imported, ai FROM sessions")}
         live, old = [], []
-        for folder, size, mtime in session_logs(self.kiro_dir):
+        for folder, size, mtime in self._logs():
             if folder.name in self.reviews:
                 continue  # looked at again when that is done
             row = known.get(str(folder))
@@ -290,7 +295,7 @@ class Runner:
                                     imported=int(imported))
 
     def _rest(self) -> str:
-        return f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)}"  # a new day or a new limit ends the rest
+        return f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)} {self.settings.get('analysis_model')}"  # a new day, limit or model ends the rest
 
     def _begin_reviews(self) -> bool:
         """Gives AI finished sessions that wait for it, live ones and those with the most measured problems first. Whether any review is going on."""

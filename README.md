@@ -103,7 +103,7 @@ git clone https://github.com/unpack-labs/unpack.git && cd unpack
 ./install.sh --server local
 ```
 
-Open http://localhost:8000. You need no account and no API key: the AI review uses the sign-in and credits of your harness, at most 100 credits a day
+The installer asks which agentic harness you use. Then open http://localhost:8000. You need no account and no API key: the AI review uses the sign-in and credits of your harness, at most 100 credits a day
 unless you change it. [Settings, team servers and removing it](docs/self-hosting.md)
 
 ## Commands
@@ -115,6 +115,8 @@ unless you change it. [Settings, team servers and removing it](docs/self-hosting
 | `unpack check` | Show how each rule and skill file loads, and which can't |
 | `unpack only owner/name` | Look at this repository and no other |
 | `unpack ai off` | Turn the AI review off; `on` or a number of credits a day also work |
+| `unpack harness` | Show or change which agentic harness you use |
+| `unpack model` | Show or change the AI models that review sessions and write fixes |
 | `unpack server start` | Start the server on this computer; also `stop`, `restart` and `status` |
 | `unpack uninstall` | Remove everything Unpack made here |
 

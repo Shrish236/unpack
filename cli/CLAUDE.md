@@ -18,6 +18,7 @@ database, and `uploader.py` sends it when the server can be reached.
 | `store.py` | `Store`: SQLite with sessions, uploads, AI answers and AI costs |
 | `uploader.py`, `api.py` | Sends results, with retries; HTTP client |
 | `auth.py` | Device sign-in and token storage (key store, or a private file) |
+| `harness.py` | Which agentic harnesses the person uses, and the question in the setup |
 | `service.py` | Installs the background service |
 | `updater.py` | Signed updates, with a way back to the last version |
 | `local_server.py` | The server on this machine, for `./install.sh --server local` |

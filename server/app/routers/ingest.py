@@ -86,7 +86,7 @@ async def cli_config(device: Device = Depends(device_auth), db: AsyncSession = D
     return {
         "user": user.login, "team": team.name if team else None, "ai": user.ai_enabled,
         "daily_credits": settings.DAILY_CREDITS if user.daily_credits is None else user.daily_credits,
-        "metadata_only": user.metadata_only, "excluded_repos": user.excluded_repos, "min_cli": settings.MIN_CLI_VERSION,
+        "analysis_model": settings.ANALYSIS_MODEL or None, "metadata_only": user.metadata_only, "excluded_repos": user.excluded_repos, "min_cli": settings.MIN_CLI_VERSION,
         "auto_update": team.auto_update if team else True, "release": release(),
     }
 

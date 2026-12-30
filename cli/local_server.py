@@ -105,6 +105,10 @@ DEV_VIEWER_LOGIN=local
 
 # Kiro credits a day for all AI work together. `unpack ai 200` changes it too.
 DAILY_CREDITS=100
+# AI models: one reviews sessions, one finds patterns and writes the fixes. Empty: the default model of your harness.
+# `unpack model` shows the names, and changes both for one machine.
+ANALYSIS_MODEL=
+SUGGESTION_MODEL=
 # Sessions needed for a problem to count as repeated, and to judge whether a fix worked.
 ISSUE_MIN_SESSIONS=3
 # Who writes the fixes: auto (Kiro, then Claude Code), kiro, claude or off

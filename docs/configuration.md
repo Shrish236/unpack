@@ -10,6 +10,8 @@ Most things people want to change have a command or a place on the website:
 | You want to | Do this |
 | --- | --- |
 | Change the credits a day | `unpack ai 200` for this computer, or the settings page of the website for all of your computers |
+| Say which agentic harness you use | `unpack harness kiro`. The installer asks for it the first time. |
+| Use a better or a cheaper AI model | `unpack model` shows both models and what you can choose; `unpack model analysis NAME`, `unpack model suggestions NAME` |
 | Turn the AI review off or on | `unpack ai off`, `unpack ai on` |
 | Look further back than 90 days | `unpack days 365` or `unpack days all` |
 | Look at certain repositories only, or leave one out | `unpack only owner/name`, `unpack ignore owner/name` |
@@ -51,7 +53,20 @@ The installer fills these in. For a team server, start from [`.env.prod.example`
 | `ISSUE_MIN_SESSIONS_COSTLY` | The same for problems that cost a lot | `2` |
 | `ISSUE_COSTLY_CREDITS` | From how many credits on a problem counts as costly | `1` |
 
-The model that reviews sessions is fixed, because the checks were measured with it.
+### The two AI models
+
+| Name | What it does | Default |
+| --- | --- | --- |
+| `ANALYSIS_MODEL` | Reviews each session (Tier 1 and Tier 2). It runs on each person's computer, through their own sign-in and credits. | the default model of the harness |
+| `SUGGESTION_MODEL` | Finds patterns across sessions and writes the suggested fixes (Tier 3), when Unpack runs on your own computer. A team server uses `LLM_MODEL` instead. | the default model of the harness |
+
+- **The default** is the model that your harness uses when nobody chooses one. In Kiro that is `auto`, unless you set another default there.
+- **Which names work** depends on your Kiro account. `unpack model` lists them with their price: `1.3x` costs about three times as much as `0.4x`.
+- **A better model uses up the daily credits sooner.** The rest of the sessions then waits until the next day, so raise the limit too: `unpack ai 300`.
+- **A new model counts from then on.** Sessions that were already reviewed stay as they are.
+- `unpack model` on a computer wins over these two values. If your Kiro account doesn't have the model that the server names, choose another one that way.
+- With `LOCAL_AI=claude`, give `SUGGESTION_MODEL` a name that Claude Code knows, such as `opus`.
+- Our labelled sessions were reviewed with `claude-haiku-4.5`, which is also one of the cheaper models. Others may judge differently.
 
 ### AI that finds patterns and writes fixes
 
@@ -59,8 +74,7 @@ On your own computer, Unpack uses the Kiro or Claude Code that you are signed in
 
 | Name | What it does | Default |
 | --- | --- | --- |
-| `LOCAL_AI` | Which one: `auto` (Kiro, then Claude Code), `kiro`, `claude` or `off` | `auto` |
-| `LOCAL_AI_MODEL` | Another model, by the name that Kiro or Claude Code gives it. Set `LOCAL_AI` to one of them too, because their names differ. | a low-cost one |
+| `LOCAL_AI` | Which one: `auto` (Kiro, then Claude Code; the other way round if you use only Claude Code), `kiro`, `claude` or `off` | `auto` |
 | `LOCAL_AI_DAILY_USD` | The most that Claude Code may cost in a day, in US dollars | `5` |
 | `LOCAL_AI_TIMEOUT_S` | Seconds to wait for an answer | `180` |
 
@@ -124,8 +138,11 @@ They stand in `~/.config/unpack/config.json`. Use the commands where there is on
 | Name | What it does | How to change it |
 | --- | --- | --- |
 | `server` | The server that results go to | `unpack login --server ADDRESS` |
+| `harnesses` | The agentic harnesses that you use. Only Kiro's sessions can be read today. | `unpack harness NAME` |
 | `ai` | Whether AI reviews your sessions | `unpack ai on`, `unpack ai off` |
 | `daily_credits` | Credits a day on this computer | `unpack ai 200` |
+| `analysis_model` | The model that reviews sessions | `unpack model analysis NAME` |
+| `suggestion_model` | The model that writes fixes, for a server on this computer | `unpack model suggestions NAME` |
 | `import_days` | How many days to look back; `0` is all | `unpack days 365`, `unpack days all` |
 | `only_repos` | Look at these repositories and no other | `unpack only owner/name` |
 | `excluded_repos` | Never look at these | `unpack ignore owner/name` |

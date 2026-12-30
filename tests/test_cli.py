@@ -488,6 +488,63 @@ def test_daily_limit_of_this_machine_wins(home) -> None:
     assert daily_limit(store) == 200
 
 
+def test_the_chosen_model_reviews_and_this_machine_wins(home, repo, server, monkeypatch) -> None:
+    from cli.main import merged_settings
+
+    _kiro_that(home, monkeypatch, 'echo "$*" >> args; ' + ANSWER)
+    write(home, repo, session(), age=1000)
+    paths.save_config(ai=True)
+    store = Store()
+
+    def _used() -> set[str]:
+        Runner(store, server=server.url, settings=merged_settings(store, server.url)).tick()
+        used = set(re.findall(r"--model (\S+)", (home / "args").read_text()))
+        (home / "args").unlink()
+        with store.tx() as db:
+            db.execute("UPDATE sessions SET size = -1")
+        return used
+
+    monkeypatch.setattr("cli.main.auth.authed", lambda *a, **k: {"analysis_model": "from-the-server"})
+    assert _used() == {"from-the-server"}
+    paths.save_config(analysis_model="my-own")
+    assert _used() == {"my-own"}
+    paths.save_config(analysis_model=None)
+    monkeypatch.setattr("cli.main.auth.authed", lambda *a, **k: {"analysis_model": None})
+    assert _used() == set(), "Kiro uses its own default"
+
+
+def test_answers_from_the_time_of_the_fixed_model_still_count(home, monkeypatch) -> None:
+    _kiro_that(home, monkeypatch, ANSWER)
+    store = Store()
+    KiroAI(store, limit=50, model="claude-haiku-4.5")("q")
+    spent = store.spent_today()
+    assert KiroAI(store, limit=50)("q") == '{"ok": true}' and store.spent_today() == spent, "an update costs nothing"
+    KiroAI(store, limit=50, model="chosen")("q")
+    assert store.spent_today() > spent, "a chosen model answers itself"
+
+
+def test_only_sessions_of_the_chosen_harness_are_read(home, repo, server) -> None:
+    write(home, repo, session(), age=1000)
+    store = Store()
+    other = Runner(store, server=server.url, settings=OFF | {"harnesses": ["claude-code"]})
+    assert other.to_do() == (0, 0) and other.tick() == 0
+    both = Runner(store, server=server.url, settings=OFF | {"harnesses": ["claude-code", "kiro"]})
+    assert both.to_do() == (1, 0) and both.tick() == 1
+
+
+def test_a_model_that_kiro_does_not_offer_is_refused(home, monkeypatch, capsys) -> None:
+    from cli import main
+
+    _kiro_that(home, monkeypatch, """echo '{"models":[{"model_id":"small","rate_multiplier":0.4},{"model_id":"big","rate_multiplier":2.2}]}'""")
+    assert main.main(["model", "analysis", "bigg"]) == 2 and "It offers: small, big" in capsys.readouterr().err
+    assert paths.load_config() == {}
+    assert main.main(["model", "analysis", "big"]) == 0 and paths.load_config() == {"analysis_model": "big"}
+    assert main.main(["model"]) == 0
+    out = capsys.readouterr().out
+    assert "analysis     big" in out and "small (0.4x), big (2.2x)" in out
+    assert main.main(["model", "suggestions", "opus"]) == 0 and "only if Claude Code" in capsys.readouterr().out  # its names differ
+
+
 def test_new_converter_looks_at_finished_sessions_again(home, repo, server) -> None:
     store = Store()
     write(home, repo, session(), age=1000)

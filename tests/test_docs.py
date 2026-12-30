@@ -54,7 +54,7 @@ def test_every_setting_is_on_the_page_about_settings_and_no_other() -> None:
     code = "".join(p.read_text() for d in ("cli", "server/app") for p in (ROOT / d).rglob("*.py"))
     machine = set(re.findall(r"""environ(?:\.get\(|\[)"(UNPACK_[A-Z_]+)""", code))
     compose = set(re.findall(r"\$\{([A-Z_]+)", (ROOT / "docker-compose.yml").read_text() + (ROOT / "deploy/docker-compose.prod.yml").read_text())) | {"UNPACK_REGISTRY"}
-    own = set(re.findall(r"""(?:load_config\(\)|own|source)\.get\("([a-z_]+)""", "".join((ROOT / "cli" / f).read_text() for f in ("main.py", "auth.py", "paths.py", "kiro/ai.py"))))
+    own = set(re.findall(r"""(?:load_config\(\)|own|source)\.get\("([a-z_]+)""", "".join((ROOT / "cli" / f).read_text() for f in ("main.py", "auth.py", "paths.py", "kiro/ai.py", "harness.py"))))
     assert len(server) > 30 and len(machine) > 5 and len(own) > 6
     named = set(re.findall(r"^\| `([A-Za-z_]+)`", page, re.MULTILINE))
     assert named == server | machine | compose | own

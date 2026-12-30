@@ -3,7 +3,8 @@
 #   ./install.sh                          uses the Unpack cloud
 #   ./install.sh --server local           runs everything on this computer: database, server, website
 #   ./install.sh --server https://HOST    uses your own server
-# Also:  --only OWNER/NAME   look at this repository alone (can be repeated)
+# Also:  --harness NAME      kiro, claude-code or other; without it, you are asked (can be repeated)
+#        --only OWNER/NAME   look at this repository alone (can be repeated)
 #        --invite CODE       join a team
 #        --port N            with `--server local`: another port than 8000
 # Remove everything again with: unpack uninstall
@@ -22,7 +23,7 @@ main() {
             -h | --help) usage; exit 0 ;;
             --server=*) SERVER="${ARG#*=}" ;;
             --port=*) PORT="${ARG#*=}" ;;
-            --server | --port | --only | --invite)
+            --server | --port | --only | --invite | --harness)
                 [ "$COUNT" -gt 0 ] || fail "$ARG needs a value."
                 case "$ARG" in
                     --server) SERVER="$1" ;;
@@ -32,7 +33,7 @@ main() {
                 shift
                 COUNT=$((COUNT - 1))
                 ;;
-            --only=* | --invite=* | --no-browser) set -- "$@" "$ARG" ;;
+            --only=* | --invite=* | --harness=* | --no-browser) set -- "$@" "$ARG" ;;
             *) fail "$ARG is not known. See ./install.sh --help" ;;
         esac
     done

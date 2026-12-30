@@ -399,6 +399,13 @@ def test_a_rule_must_stay_checkable() -> None:
     assert not fixes.rule_stays(rule, "- Tests have their own way here.\n", path)
 
 
+async def test_the_server_can_name_the_model_that_reviews(ana, monkeypatch) -> None:
+    laptop = await ana.laptop(await make_team("Shop", ana))
+    assert (await laptop.get("/api/v1/cli/config")).json()["analysis_model"] is None
+    monkeypatch.setattr(settings, "ANALYSIS_MODEL", "claude-opus-4.5")
+    assert (await laptop.get("/api/v1/cli/config")).json()["analysis_model"] == "claude-opus-4.5"
+
+
 async def test_daily_credits_follow_the_server_until_chosen(ana, monkeypatch) -> None:
     laptop = await ana.laptop(await make_team("Shop", ana))
     monkeypatch.setattr(settings, "DAILY_CREDITS", 70.0)

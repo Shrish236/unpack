@@ -67,6 +67,15 @@ def calls(monkeypatch) -> Calls:
     (["ai", "12.5"], 0, "up to 12.5 Kiro credits", {"ai": True, "daily_credits": 12.5}),
     (["ai", "lots"], 2, "Give `on`, `off`", {}),
     (["ai", "1001"], 2, "Give `on`, `off`", {}),
+    (["harness"], 0, "You use Kiro.", {}),
+    (["harness", "claude-code", "kiro"], 0, "You use Kiro, Claude Code.", {"harnesses": ["kiro", "claude-code"]}),
+    (["harness", "claude-code"], 0, "Until then nothing is analysed", {"harnesses": ["claude-code"]}),
+    (["model"], 0, "analysis     the default model of Kiro", {}),
+    (["model", "analysis"], 2, "Give the name of a model", {}),
+    (["model", "analysis", "--", "-rf"], 2, "Give the name of a model", {}),
+    (["model", "analysis", "claude-opus-4.5"], 0, "reviewed with claude-opus-4.5", {"analysis_model": "claude-opus-4.5"}),
+    (["model", "analysis", "default"], 0, "reviewed with the default model of Kiro", {}),
+    (["model", "suggestions", "claude-opus-4.5"], 0, "come from claude-opus-4.5", {"suggestion_model": "claude-opus-4.5"}),
     (["days", "30"], 0, "last 30 days", {"import_days": 30}),
     (["days", "all"], 0, "however old", {"import_days": 0}),
     (["days"], 0, "last 90 days", {}),
@@ -316,6 +325,38 @@ def test_a_program_that_fails_is_not_taken_for_a_success() -> None:
     assert service._run("true") == (True, "")
     assert service._run("sh", "-c", "echo no bus >&2; exit 1") == (False, "no bus")
     assert service._run("/no/such/program")[0] is False
+
+
+@pytest.mark.parametrize(("typed", "want"), [
+    ("\n", ["kiro"]), ("1\n", ["kiro"]), ("2\n", ["claude-code"]), ("1, 2\n", ["kiro", "claude-code"]), ("9\ncursor\n3\n", ["other"]), ("Kiro, Claude Code\n", ["kiro", "claude-code"]), ("x\nx\nx\n", ["kiro"]), ("", ["kiro"]),
+])
+def test_setup_asks_once_for_the_harness(server, calls, capsys, monkeypatch, typed, want) -> None:
+    import builtins
+    import io
+
+    real, asked = builtins.open, []
+
+    def _open(name, *a, **k):
+        if name != "/dev/tty":
+            return real(name, *a, **k)
+        asked.append(1)
+        return io.StringIO(typed)
+
+    monkeypatch.setattr(builtins, "open", _open)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}
+    assert main.main(["setup", "--server", server.url]) == 0
+    out = capsys.readouterr().out
+    assert "Which agentic harness do you use?" in out and "2  Claude Code (in progress" in out
+    assert paths.load_config()["harnesses"] == want
+    assert main.main(["setup", "--server", server.url]) == 0 and asked == [1], "an update doesn't ask again"
+    assert main.main(["setup", "--server", server.url, "--harness", "kiro"]) == 0 and asked == [1] and paths.load_config()["harnesses"] == ["kiro"]
+
+
+def test_without_a_terminal_setup_takes_kiro(server, calls, capsys) -> None:
+    server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}
+    assert main.main(["setup", "--server", server.url]) == 0
+    assert "Which agentic harness" not in capsys.readouterr().out and paths.load_config()["harnesses"] == ["kiro"]
 
 
 def test_setup_start_and_stop(server, calls, capsys, monkeypatch) -> None:

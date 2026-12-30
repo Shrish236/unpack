@@ -79,8 +79,43 @@ async def test_only_on_localhost_and_only_if_wanted(agent, monkeypatch) -> None:
     assert local_ai.agents() == []
 
 
+async def test_the_harness_that_a_person_uses_comes_first(agent) -> None:
+    from cli import paths
+
+    agent("kiro-cli", KIRO)
+    agent("claude", CLAUDE)
+    assert [n for n, _ in local_ai.agents()] == ["kiro", "claude"]
+    paths.save_config(harnesses=["claude-code"])
+    assert [n for n, _ in local_ai.agents()] == ["claude", "kiro"]
+    paths.save_config(harnesses=["kiro", "claude-code"])
+    assert [n for n, _ in local_ai.agents()] == ["kiro", "claude"]
+
+
 async def test_what_went_wrong_is_named_for_each_agent(agent) -> None:
     agent("kiro-cli", "echo not signed in >&2; exit 1")
     agent("claude", "echo '{\"result\": \"\"}'")
     text, why = local_ai.ask("q")
     assert text == "" and "not signed in" in why and "empty answer" in why
+
+
+async def test_the_chosen_model_writes_and_this_machine_wins(agent, tmp_path, monkeypatch) -> None:
+    from cli import paths
+
+    def _used(name: str) -> str:
+        return (tmp_path / f"{name}.args").read_text().split("--model ")[-1].split()[0]
+    agent("kiro-cli", KIRO)
+    await llm.ask(1, "q")
+    assert "--model" not in (tmp_path / "kiro-cli.args").read_text()  # its own default
+    monkeypatch.setattr(settings, "SUGGESTION_MODEL", "from-the-server")
+    await llm.ask(1, "q")
+    assert _used("kiro-cli") == "from-the-server"
+    paths.save_config(suggestion_model="my-own")
+    await llm.ask(1, "q")
+    assert _used("kiro-cli") == "my-own"
+    agent("kiro-cli", "exit 1")
+    agent("claude", CLAUDE)
+    await llm.ask(1, "q")
+    assert "--model" not in (tmp_path / "claude.args").read_text()  # it doesn't know Kiro's names
+    monkeypatch.setattr(settings, "LOCAL_AI", "claude")
+    await llm.ask(1, "q")
+    assert _used("claude") == "my-own"

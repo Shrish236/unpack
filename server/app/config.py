@@ -32,7 +32,8 @@ class Settings(BaseSettings):
     # AI writes the suggested fixes. Everything else works without it.
     # With no key, a server on localhost asks the Kiro or Claude Code that is signed in on the same computer.
     LOCAL_AI: Literal["auto", "kiro", "claude", "off"] = "auto"  # auto: Kiro, then Claude Code
-    LOCAL_AI_MODEL: str = ""  # empty: a low-cost one
+    SUGGESTION_MODEL: str = ""  # writes the fixes. Empty: the default model of the harness
+    ANALYSIS_MODEL: str = ""  # reviews sessions, on each person's machine. Empty: the default model of their harness. A person can choose another
     # Kiro credits a day on each machine, for all AI work together. A person can choose their own limit.
     DAILY_CREDITS: float = Field(default=100.0, ge=0, le=1000)
     LOCAL_AI_DAILY_USD: float = 5.0  # the same for fixes written by Claude Code, as it counts its cost
