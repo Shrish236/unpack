@@ -8,7 +8,8 @@
 [![TypeScript](https://img.shields.io/badge/website-TypeScript-3178C6)](web/)
 
 Unpack reads the sessions of your coding agent and shows where it went wrong and why. When a problem keeps coming back, it suggests one small change to
-your rules or skills, and then checks whether the change helped.
+your rules or skills, and then checks whether the change helped. Install it once: it runs quietly in the background, and starts with the sessions you
+already have.
 
 Unpack is **open source** and free to run yourself. A **hosted version is coming soon**.
 
@@ -45,6 +46,23 @@ With many people, repositories and agents, one person sees only their own sessio
 - **Your data can stay with you.** Run the server in your own network, and choose the AI provider for the work across sessions.
 
 ## How it works
+
+### Once it is installed
+
+You install Unpack once and keep working as before. There is nothing to start, tag or upload.
+
+1. **It goes through your past sessions.** Unpack finds the sessions of the last 90 days that your harness kept on your computer, so you don't start
+   with an empty page. `unpack days all` goes back further.
+2. **It follows new sessions by itself.** A session counts as finished after 15 minutes without activity, and then gets its full review. The background
+   service starts again whenever you sign in to your computer.
+3. **Results arrive bit by bit.** The fixed checks are quick, and their results come first. The AI review takes its time: it reads every turn, up to four
+   sessions at once, and new sessions go before old ones.
+4. **It stays within your credit limit.** When the day's credits are used up, the remaining sessions wait and go on the next day. With many past
+   sessions, the first round can take days.
+5. **You look when you want to.** Open the website for the results, or run `unpack status` to see how far it is. The one thing left to you is to decide
+   which suggested changes to open as a pull request and merge.
+
+### What happens to each session
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
