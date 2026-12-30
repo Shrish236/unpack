@@ -35,8 +35,6 @@ any text.
 | --- | --- |
 | `unpack ai on`, `unpack ai off` | Turn the AI review on or off |
 | `unpack ai 200` | Set the daily limit in credits of your harness; 100 at first. This wins over the website. |
-| `unpack harness` | Show which agentic harness you use |
-| `unpack harness kiro` | Choose it: `kiro`, `claude-code` or `other`; several names are fine. Only Kiro's sessions can be read today. |
 | `unpack model` | Show the two AI models in use, and which ones your account offers at what price |
 | `unpack model analysis NAME` | Choose the model that reviews your sessions; `default` goes back |
 | `unpack model suggestions NAME` | Choose the model that finds patterns and writes fixes, for a server on this computer; `default` goes back |
@@ -61,7 +59,7 @@ These work after `./install.sh --server local`.
 | `unpack setup` | Sign in and start the background service; the installer does this for you |
 
 `login` and `setup` take `--server ADDRESS`, `--invite CODE` to join a team, and `--no-browser` to only print the link. `setup` also takes
-`--only owner/name`, and `--harness NAME` to skip the question about your harness.
+`--only owner/name`, and `--harness kiro` to skip the questions of the first setup.
 
 ## Install, update and remove
 
@@ -76,7 +74,7 @@ Run these in the folder that you cloned.
 | `unpack uninstall --yes` | Don't ask, even if some results were not sent |
 | `./uninstall.sh` | The same when the installation is broken; `--yes` doesn't ask |
 
-The installer also takes `--port N` (only with `--server local`), `--only owner/name`, `--harness NAME` and `--invite CODE`.
+The installer also takes `--port N` (only with `--server local`), `--only owner/name`, `--harness kiro` and `--invite CODE`.
 
 ## For finding faults
 

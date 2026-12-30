@@ -523,15 +523,6 @@ def test_answers_from_the_time_of_the_fixed_model_still_count(home, monkeypatch)
     assert store.spent_today() > spent, "a chosen model answers itself"
 
 
-def test_only_sessions_of_the_chosen_harness_are_read(home, repo, server) -> None:
-    write(home, repo, session(), age=1000)
-    store = Store()
-    other = Runner(store, server=server.url, settings=OFF | {"harnesses": ["claude-code"]})
-    assert other.to_do() == (0, 0) and other.tick() == 0
-    both = Runner(store, server=server.url, settings=OFF | {"harnesses": ["claude-code", "kiro"]})
-    assert both.to_do() == (1, 0) and both.tick() == 1
-
-
 def test_a_model_that_kiro_does_not_offer_is_refused(home, monkeypatch, capsys) -> None:
     from cli import main
 

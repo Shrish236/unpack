@@ -5,14 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
-import shutil
 import subprocess
 import threading
 from pathlib import Path
 
 from cli import paths
+from cli.kiro.program import kiro_binary
 from cli.store import Store
 from unpack_core.ai import AIUnavailable
 
@@ -47,24 +46,6 @@ def analysis_model(store: Store) -> str:
     """The model that reviews sessions, or DEFAULT. This machine's own choice wins over the server's."""
     known = json.loads(store.note("settings", "{}"))
     return str(paths.load_config().get("analysis_model") or known.get("analysis_model") or DEFAULT)
-
-
-def offered_models() -> dict[str, float | None]:
-    """The models of this Kiro account with their price, as a multiple of a credit. Empty if Kiro doesn't say."""
-    if (binary := kiro_binary()) is None:
-        return {}
-    try:
-        res = subprocess.run([binary, "chat", "--list-models", "--format", "json"], capture_output=True, text=True, timeout=30, check=False)
-        return {str(m["model_id"]): m.get("rate_multiplier") for m in json.loads(res.stdout)["models"]}
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        return {}
-
-
-def kiro_binary() -> str | None:
-    for cand in (os.environ.get("UNPACK_KIRO_BIN"), shutil.which("kiro-cli"), str(Path.home() / ".local" / "bin" / "kiro-cli")):
-        if cand and os.access(cand, os.X_OK):
-            return cand
-    return None
 
 
 def stage_dir() -> Path:

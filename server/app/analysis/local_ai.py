@@ -13,8 +13,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from cli import harness, paths
-from cli.kiro.ai import AGENT, daily_limit, kiro_binary, run_kiro
+from cli import paths
+from cli.kiro.ai import AGENT, daily_limit, run_kiro
+from cli.kiro.program import kiro_binary
 from cli.store import Store
 
 from ..config import settings
@@ -33,10 +34,7 @@ def claude_binary() -> str | None:
 
 
 def _wanted() -> tuple[str, ...]:
-    """With `auto`, the harness that the person uses comes first."""
-    if settings.LOCAL_AI != "auto":
-        return (settings.LOCAL_AI,)
-    return ("kiro", "claude") if "kiro" in harness.chosen() or "claude-code" not in harness.chosen() else ("claude", "kiro")
+    return ("kiro", "claude") if settings.LOCAL_AI == "auto" else (settings.LOCAL_AI,)
 
 
 def agents() -> list[tuple[str, str]]:

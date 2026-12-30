@@ -19,7 +19,8 @@ from typing import Any
 
 from . import __version__, api, auth, harness, local_server, paths, service, updater, uploader
 from .kiro import formats
-from .kiro.ai import AT_ONCE, analysis_model, daily_limit, kiro_binary, offered_models
+from .kiro.ai import AT_ONCE, analysis_model, daily_limit
+from .kiro.program import kiro_binary, offered_models
 from .kiro.sessions import resolve_repo_for_workspace
 from .runner import IMPORT_DAYS, Runner
 from .store import OF_REPO, Store
@@ -44,7 +45,6 @@ def merged_settings(store: Store, server: str) -> dict[str, Any]:
         "ai": known.get("ai", True) and own.get("ai", True),
         "daily_credits": daily_limit(store),
         "analysis_model": analysis_model(store),
-        "harnesses": own.get("harnesses"),
         "excluded_repos": [*known.get("excluded_repos", []), *own.get("excluded_repos", [])],
         "only_repos": own.get("only_repos", []),
         "import_days": own.get("import_days", IMPORT_DAYS),
@@ -191,9 +191,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     """Used by the install script: sign in, then start the background service."""
     if args.only:  # before anything is looked at
         _choose(args.only)
-    if args.harness or "harnesses" not in paths.load_config():  # an update doesn't ask again
-        harness.save(args.harness or harness.ask())
-    if "kiro" in harness.chosen() and kiro_binary() is None and not (Path.home() / ".kiro").is_dir():
+    if not harness.first_questions(args.harness, local=args.this_computer):
+        return harness.STOPPED
+    if kiro_binary() is None and not (Path.home() / ".kiro").is_dir():
         print("Note: Kiro was not found on this machine. Unpack will wait for its first session.")
     # An update keeps the sign-in.
     if (args.invite or not _signed_in(args.server or paths.server_url())) and (code := cmd_login(args)):
@@ -221,7 +221,6 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"  Server       {server}" + ("" if not on_this else ", on this computer" if local_server.running() else ", not running: run `unpack server start`"))
     print(f"  Signed in    {'yes' if signed_in else 'no: run `unpack login`'}")
     print(f"  Background   {'running' if service.running() or _locked() else 'not running: run `unpack start`'}")
-    print(f"  Harness      {harness.names(harness.chosen(own))}")
     print(f"  Sessions     {states.get('finished', 0)} finished, {states.get('open', 0)} in progress, {states.get('skipped', 0)} skipped, "
           f"{states.get('failed', 0)} failed")
     if only := own.get("only_repos"):
@@ -338,15 +337,6 @@ def cmd_ai(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_harness(args: argparse.Namespace) -> int:
-    if args.names:
-        harness.save(args.names)
-    print(f"You use {harness.names(harness.chosen())}.")
-    if not args.names:
-        print("Change it: unpack harness " + " ".join(f"[{h}]" for h in harness.HARNESSES))
-    return 0
-
-
 def cmd_model(args: argparse.Namespace) -> int:
     """Two models: one reviews sessions, one finds patterns and writes the suggested fixes."""
     if args.what is None:
@@ -424,12 +414,6 @@ def cmd_days(args: argparse.Namespace) -> int:
     return 0
 
 
-def _harness(value: str) -> str:
-    if value not in harness.HARNESSES:
-        raise argparse.ArgumentTypeError(f"give one of these: {', '.join(harness.HARNESSES)}")
-    return value
-
-
 def _days(value: str) -> int:
     if value == "all":
         return 0
@@ -500,14 +484,12 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--invite", help="invite code of a team")
         s.add_argument("--no-browser", action="store_true", help="only print the link")
     s.add_argument("--this-computer", action="store_true", help=argparse.SUPPRESS)  # the local installer has just set the server up
-    s.add_argument("--harness", action="append", type=_harness, metavar="NAME", help="your agentic harness, without being asked: " + ", ".join(harness.HARNESSES))
+    s.add_argument("--harness", choices=tuple(harness.HARNESSES), help="your agentic harness; then no question is asked")
     s.add_argument("--only", action="append", type=_repo_name, metavar="OWNER/NAME", help="watch only this repository; can be given several times")
     _add("logout", cmd_logout, "Sign out on this machine")
     _add("start", cmd_start, "Start the background service")
     _add("stop", cmd_stop, "Stop and remove the background service")
     _add("ai", cmd_ai, "Turn AI review on or off, or set its daily limit").add_argument("value", help="on, off, or credits per day")
-    _add("harness", cmd_harness, "Show or choose the agentic harnesses that you use").add_argument(
-        "names", nargs="*", metavar="NAME", type=_harness, help=", ".join(harness.HARNESSES))
     s = _add("model", cmd_model, "Show or choose the AI models that review sessions and write suggested fixes")
     s.add_argument("what", nargs="?", choices=("analysis", "suggestions"))
     s.add_argument("name", nargs="?", metavar="NAME|default")

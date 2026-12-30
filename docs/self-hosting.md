@@ -14,7 +14,7 @@ Docker has to be running, because the database lives in it. One command sets up 
 ./install.sh --server local
 ```
 
-It asks once which agentic harness you use. Then open http://localhost:8000. No sign-in and no API key are needed, and everything keeps running after a restart of the computer. If the port
+The first time, it asks which agentic harness you use and which AI models. `--harness kiro` skips the questions. Then open http://localhost:8000. No sign-in and no API key are needed, and everything keeps running after a restart of the computer. If the port
 is taken, add `--port 8010`.
 
 `unpack status` shows how far it is, and `unpack server` whether the server runs. [All commands](commands.md)

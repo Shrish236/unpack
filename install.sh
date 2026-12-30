@@ -3,7 +3,7 @@
 #   ./install.sh                          uses the Unpack cloud
 #   ./install.sh --server local           runs everything on this computer: database, server, website
 #   ./install.sh --server https://HOST    uses your own server
-# Also:  --harness NAME      kiro, claude-code or other; without it, you are asked (can be repeated)
+# Also:  --harness kiro      don't ask anything; without it, the first install asks for your harness and the AI models
 #        --only OWNER/NAME   look at this repository alone (can be repeated)
 #        --invite CODE       join a team
 #        --port N            with `--server local`: another port than 8000
@@ -41,7 +41,7 @@ main() {
     command -v git >/dev/null || fail "Unpack needs git."
 
     if [ "$SERVER" = local ]; then
-        local_server
+        local_server "$@"
         curl -fsSL --noproxy '*' "http://localhost:$PORT/install.sh" -o "$WORK/cli.sh" || fail "The server does not answer."
         sh "$WORK/cli.sh" --this-computer "$@"
         say ""
@@ -74,6 +74,8 @@ local_server() {
         fail "Another program uses port $PORT, perhaps an Unpack server you started by hand. Stop it, or add --port 8010."
     fi
     find_uv
+    # Asked before anything is built. 3 means that Unpack can't be used here yet; anything else is left to the setup at the end.
+    "$UV" run --quiet --no-project --python ">=3.12" python -m cli.harness --this-computer "$@" || [ $? -ne 3 ] || exit 1
 
     # Built first. If this fails, a running server stays as it is.
     say "1/4  Building the website"

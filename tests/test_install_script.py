@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -46,3 +47,27 @@ def test_an_old_node_goes_to_docker_at_once(install, tmp_path) -> None:
 def test_docker_is_not_needed_when_npm_works(install, tmp_path) -> None:
     _, out = install()
     assert "2/4" in out and "docker build" not in (tmp_path / "calls").read_text()
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "other", "cursor"])
+def test_nothing_is_built_for_a_harness_that_is_not_supported(tmp_path, harness) -> None:
+    for name, text in {"docker": "exit 0", "curl": "exit 7", "npm": f"touch {tmp_path}/built", "uv": f'while [ "$1" != python ]; do shift; done; shift; exec {sys.executable} "$@"'}.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{text}\n")
+        (tmp_path / name).chmod(0o755)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "HOME": str(tmp_path), "UNPACK_HOME": str(tmp_path / "unpack")}
+    res = subprocess.run(["sh", str(ROOT / "install.sh"), "--server", "local", "--harness", harness], capture_output=True, text=True, check=False, timeout=30, env=env)
+    assert res.returncode == 1 and "1/4" not in res.stdout and not (tmp_path / "built").exists()
+    assert {"claude-code": "still in progress", "other": "is planned", "cursor": "needs one of these"}[harness] in res.stdout + res.stderr
+
+
+def test_the_questions_run_on_their_own_with_python_alone(tmp_path) -> None:
+    """As the install scripts run them: with other options, with none, and without any library."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+    for args, code in (([], 0), (["--only", "acme/shop"], 0), (["--harness", "other"], 3), (["--harness=claude-code"], 3), (["--harness"], 3)):
+        res = subprocess.run([sys.executable, "-S", "-m", "cli.harness", *args], cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=30)
+        assert (res.returncode, "Traceback" in res.stderr) == (code, False), (args, res.stderr)
+
+
+def test_the_installer_of_a_server_asks_before_it_uses_the_new_version() -> None:
+    text = (ROOT / "packaging/install.sh").read_text()
+    assert text.index("-I -m cli.harness") < text.index('NEW=""\n') < text.index("ln -sfn")

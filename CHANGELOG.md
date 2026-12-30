@@ -13,7 +13,8 @@ What changed for people who use Unpack. For everything else, see the [commits](h
   that Unpack doesn't know is no longer accused of not having run any.
 - "Did the fix help?" leaves out sessions that AI has not read, if only AI can see the problem. Before, it took them for sessions without the problem.
 - "Download my results" also holds the problems that were found.
-- The installer asks which agentic harness you use. `unpack harness` changes it.
+- The first install asks which agentic harness you use and which AI models Unpack should use, from the list that Kiro offers you. With a harness that isn't
+  supported yet, it stops and says so.
 - AI reviews and fixes now use the default model of your harness; before, it was always Claude Haiku 4.5. In Kiro the default can cost more credits.
 - You can choose the AI models: `unpack model analysis NAME` for reviewing sessions, `unpack model suggestions NAME` for the suggested fixes.
 - [All settings](docs/configuration.md) are described on one page. `UNPACK_CLOUD` and `RECONCILE_INTERVAL_SECONDS`, which nobody needed, are gone.

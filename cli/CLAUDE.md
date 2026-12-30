@@ -18,7 +18,7 @@ database, and `uploader.py` sends it when the server can be reached.
 | `store.py` | `Store`: SQLite with sessions, uploads, AI answers and AI costs |
 | `uploader.py`, `api.py` | Sends results, with retries; HTTP client |
 | `auth.py` | Device sign-in and token storage (key store, or a private file) |
-| `harness.py` | Which agentic harnesses the person uses, and the question in the setup |
+| `harness.py` | The questions of the first install: harness and AI models. The install scripts run it on its own, so it needs Python alone |
 | `service.py` | Installs the background service |
 | `updater.py` | Signed updates, with a way back to the last version |
 | `local_server.py` | The server on this machine, for `./install.sh --server local` |
@@ -29,6 +29,7 @@ database, and `uploader.py` sends it when the server can be reached.
 | `sessions.py`, `formats.py` | Finds Kiro's logs, also those of older versions |
 | `where.py`, `worktrees.py` | Which repositories a session worked in |
 | `given.py`, `origins.py` | Which guidance the agent was given; who or what started the session |
+| `program.py` | Finds `kiro-cli` and the models it offers. Needs Python alone, like `harness.py` |
 | `ai.py` | Asks questions through the user's Kiro sign-in, within the daily credit limit |
 
 State is in `~/.local/state/unpack`, settings in `~/.config/unpack/config.json`. `UNPACK_STATE_DIR` and `UNPACK_CONFIG_PATH` move them.

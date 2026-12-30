@@ -79,18 +79,6 @@ async def test_only_on_localhost_and_only_if_wanted(agent, monkeypatch) -> None:
     assert local_ai.agents() == []
 
 
-async def test_the_harness_that_a_person_uses_comes_first(agent) -> None:
-    from cli import paths
-
-    agent("kiro-cli", KIRO)
-    agent("claude", CLAUDE)
-    assert [n for n, _ in local_ai.agents()] == ["kiro", "claude"]
-    paths.save_config(harnesses=["claude-code"])
-    assert [n for n, _ in local_ai.agents()] == ["claude", "kiro"]
-    paths.save_config(harnesses=["kiro", "claude-code"])
-    assert [n for n, _ in local_ai.agents()] == ["kiro", "claude"]
-
-
 async def test_what_went_wrong_is_named_for_each_agent(agent) -> None:
     agent("kiro-cli", "echo not signed in >&2; exit 1")
     agent("claude", "echo '{\"result\": \"\"}'")

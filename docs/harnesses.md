@@ -8,8 +8,7 @@ An agentic harness is the program that runs a coding agent, gives it tools and k
 | [Claude Code](https://code.claude.com) | 🚧 In progress | 🚧 In progress | ✅ Supported on a local server |
 | Others | Planned | Planned | With an API key on the server |
 
-The installer asks which harness you use, and `unpack harness` changes it later. You can choose one that isn't supported yet: Unpack keeps the choice, and
-analyses nothing until an update can read its sessions.
+The installer asks which harness you use. With one that isn't supported yet, it stops and installs nothing.
 
 ## How a harness is added
 

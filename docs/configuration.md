@@ -10,7 +10,6 @@ Most things people want to change have a command or a place on the website:
 | You want to | Do this |
 | --- | --- |
 | Change the credits a day | `unpack ai 200` for this computer, or the settings page of the website for all of your computers |
-| Say which agentic harness you use | `unpack harness kiro`. The installer asks for it the first time. |
 | Use a better or a cheaper AI model | `unpack model` shows both models and what you can choose; `unpack model analysis NAME`, `unpack model suggestions NAME` |
 | Turn the AI review off or on | `unpack ai off`, `unpack ai on` |
 | Look further back than 90 days | `unpack days 365` or `unpack days all` |
@@ -60,6 +59,7 @@ The installer fills these in. For a team server, start from [`.env.prod.example`
 | `ANALYSIS_MODEL` | Reviews each session (Tier 1 and Tier 2). It runs on each person's computer, through their own sign-in and credits. | the default model of the harness |
 | `SUGGESTION_MODEL` | Finds patterns across sessions and writes the suggested fixes (Tier 3), when Unpack runs on your own computer. A team server uses `LLM_MODEL` instead. | the default model of the harness |
 
+- **The first install asks** for both, with the models that your account offers. If you aren't signed in to Kiro then, it takes the default.
 - **The default** is the model that your harness uses when nobody chooses one. In Kiro that is `auto`, unless you set another default there.
 - **Which names work** depends on your Kiro account. `unpack model` lists them with their price: `1.3x` costs about three times as much as `0.4x`.
 - **A better model uses up the daily credits sooner.** The rest of the sessions then waits until the next day, so raise the limit too: `unpack ai 300`.
@@ -74,7 +74,7 @@ On your own computer, Unpack uses the Kiro or Claude Code that you are signed in
 
 | Name | What it does | Default |
 | --- | --- | --- |
-| `LOCAL_AI` | Which one: `auto` (Kiro, then Claude Code; the other way round if you use only Claude Code), `kiro`, `claude` or `off` | `auto` |
+| `LOCAL_AI` | Which one: `auto` (Kiro, then Claude Code), `kiro`, `claude` or `off` | `auto` |
 | `LOCAL_AI_DAILY_USD` | The most that Claude Code may cost in a day, in US dollars | `5` |
 | `LOCAL_AI_TIMEOUT_S` | Seconds to wait for an answer | `180` |
 
@@ -138,7 +138,7 @@ They stand in `~/.config/unpack/config.json`. Use the commands where there is on
 | Name | What it does | How to change it |
 | --- | --- | --- |
 | `server` | The server that results go to | `unpack login --server ADDRESS` |
-| `harnesses` | The agentic harnesses that you use. Only Kiro's sessions can be read today. | `unpack harness NAME` |
+| `harness` | The agentic harness that you use. Only `kiro` works today. | The installer asks for it |
 | `ai` | Whether AI reviews your sessions | `unpack ai on`, `unpack ai off` |
 | `daily_credits` | Credits a day on this computer | `unpack ai 200` |
 | `analysis_model` | The model that reviews sessions | `unpack model analysis NAME` |

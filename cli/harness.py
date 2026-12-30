@@ -1,61 +1,96 @@
-"""Which agentic harnesses a person uses. Setup asks once; the runner reads the sessions of those that Unpack supports."""
+"""The questions of the first install: which agentic harness, and which AI models. `python -m cli.harness` asks them before anything is installed."""
 
 from __future__ import annotations
 
 import sys
-from typing import Any
+from typing import TextIO
 
 from . import paths
+from .kiro.program import offered_models
 
-HARNESSES = {"kiro": "Kiro", "claude-code": "Claude Code", "other": "Another one"}
-SUPPORTED = ("kiro",)  # those whose sessions can be read
-NOT_YET = {"claude-code": "in progress: its sessions can't be read yet", "other": "planned"}
-
-
-def chosen(settings: dict[str, Any] | None = None) -> list[str]:
-    """Kiro where nothing was chosen, because it was the only one before there was a choice."""
-    own = paths.load_config() if settings is None else settings
-    named = own.get("harnesses")
-    return [h for h in named if h in HARNESSES] if isinstance(named, list) and named else ["kiro"]
+HARNESSES = {"kiro": "Kiro", "claude-code": "Claude Code  (in progress)", "other": "Another one  (planned)"}
+NOT_YET = {
+    "claude-code": "Support for Claude Code is still in progress, so you can't use Unpack with it yet.",
+    "other": "Unpack works only with Kiro for now. Support for more harnesses is planned.",
+}
+STOPPED = 3  # the exit code that tells the install scripts to stop
 
 
-def names(of: list[str]) -> str:
-    return ", ".join(HARNESSES[h] if h != "other" else "another harness" for h in of)
+def first_questions(named: str | None = None, *, local: bool = False) -> bool:
+    """Whether the install can go on. Asks only the first time, only in a terminal, and nothing if the harness was `named`."""
+    if named is None and paths.load_config().get("harness"):
+        return True
+    with_terminal = _terminal() if named is None else None
+    picked = named or "kiro"
+    if with_terminal:
+        with with_terminal as terminal:
+            keys = list(HARNESSES)
+            picked = keys[_choose(terminal, "Which agentic harness do you use?", [HARNESSES[k] for k in keys]) or 0]
+            if picked not in NOT_YET:
+                _ask_models(terminal, local)
+    if picked in NOT_YET:
+        print(f"\n{NOT_YET[picked]}\nUnpack was not installed. Please come back later: https://github.com/unpack-labs/unpack/blob/main/docs/harnesses.md")
+        return False
+    paths.save_config(harness=picked)
+    return True
 
 
-def save(picked: list[str]) -> None:
-    paths.save_config(harnesses=[h for h in HARNESSES if h in picked])
-    if waiting := [h for h in HARNESSES if h in picked and h not in SUPPORTED]:
-        print(f"Unpack can't read the sessions of {names(waiting)} yet. Your choice is kept for the update that supports it.")
-        if not set(picked) & set(SUPPORTED):
-            print("Until then nothing is analysed on this computer. To add another harness: unpack harness kiro")
-
-
-def pick(text: str) -> list[str]:
-    """The harnesses behind `1`, `1,2` or `kiro`. Empty if a part of it is not in the list."""
-    by = {str(n): key for n, key in enumerate(HARNESSES, 1)} | {key: key for key in HARNESSES}
-    parts = text.lower().replace("claude code", "claude-code").replace(",", " ").split()
-    return [by[p] for p in parts] if all(p in by for p in parts) else []
-
-
-def ask() -> list[str]:
-    """Asks in the terminal, also when the installer itself came through a pipe. Kiro where nobody can answer."""
+def _terminal() -> TextIO | None:
+    """The person's keyboard, also when the installer itself came through a pipe."""
     if not sys.stdout.isatty():
-        return ["kiro"]
+        return None
     try:
-        terminal = open("/dev/tty", encoding="utf-8")  # noqa: SIM115
+        return open("/dev/tty", encoding="utf-8")
     except OSError:
-        return ["kiro"]
-    with terminal:
-        print("\nWhich agentic harness do you use?")
-        for n, (key, name) in enumerate(HARNESSES.items(), 1):
-            print(f"  {n}  {name}" + (f" ({NOT_YET[key]})" if key in NOT_YET else ""))
-        for _ in range(3):
-            print("Type a number, or several such as 1,2. Enter takes Kiro: ", end="", flush=True)
-            line = terminal.readline()
-            if not line.strip():
-                break
-            if picked := pick(line):
-                return picked
-            print(f"Please type numbers from 1 to {len(HARNESSES)}.")
-    return ["kiro"]
+        return None
+
+
+def _ask_models(terminal: TextIO, local: bool) -> None:
+    offered = offered_models()
+    if not offered:
+        print("\nUnpack uses the default AI model of Kiro. Once you are signed in to Kiro, `unpack model` shows the others.")
+        return
+    names = list(offered)
+    lines = [f"{n:<22} {offered[n]:g}x credits" if offered[n] is not None else n for n in names]
+    print("\nUnpack asks an AI model through your Kiro sign-in. A higher price uses up your credits sooner.")
+    if (n := _choose(terminal, "Which model should review your sessions?", lines, "the default of Kiro")) is not None:
+        paths.save_config(analysis_model=names[n])
+    if local and (n := _choose(terminal, "Which model should write the suggested fixes?", lines, "the default of Kiro")) is not None:
+        paths.save_config(suggestion_model=names[n])
+    print("\nYou can change this at any time: unpack model")
+
+
+def _choose(terminal: TextIO, question: str, options: list[str], default: str = "") -> int | None:
+    """The place of the chosen option, or None for the default. After three answers that fit nothing it takes the default too."""
+    print(f"\n{question}")
+    for n, text in enumerate(options, 1):
+        print(f"  {n}  {text}")
+    for _ in range(3):
+        print(f"Type a number from 1 to {len(options)}. Enter takes {default or options[0]}: ", end="", flush=True)
+        typed = terminal.readline().strip().lower()
+        if not typed:
+            break
+        if typed.isdecimal() and 1 <= int(typed) <= len(options):
+            return int(typed) - 1
+        if typed in (names := [o.split("  ")[0].lower() for o in options]):
+            return names.index(typed)
+        print("That is not in the list.")
+    return None
+
+
+def named_in(args: list[str]) -> str | None:
+    """The value of `--harness`, among options that are meant for others."""
+    for n, arg in enumerate(args):
+        if arg == "--harness":
+            return "".join(args[n + 1:n + 2])
+        if arg.startswith("--harness="):
+            return arg.partition("=")[2]
+    return None
+
+
+if __name__ == "__main__":
+    name = named_in(sys.argv[1:])
+    if name is not None and name not in HARNESSES:
+        print(f"Unpack: --harness needs one of these: {', '.join(HARNESSES)}", file=sys.stderr)
+        sys.exit(STOPPED)
+    sys.exit(0 if first_questions(name, local="--this-computer" in sys.argv) else STOPPED)
