@@ -54,7 +54,7 @@ These work after `./install.sh --server local`.
 
 | Command | What it does |
 | --- | --- |
-| `unpack start`, `unpack stop` | Start the background service, or stop and remove it |
+| `unpack start`, `unpack stop` | Start the background service, or stop and remove it. After a pause it also looks at the sessions from in between. |
 | `unpack login`, `unpack logout` | Sign in or out on this computer |
 | `unpack setup` | Sign in and start the background service; the installer does this for you |
 

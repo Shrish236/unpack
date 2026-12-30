@@ -44,10 +44,7 @@ main() {
         local_server "$@"
         curl -fsSL --noproxy '*' "http://localhost:$PORT/install.sh" -o "$WORK/cli.sh" || fail "The server does not answer."
         sh "$WORK/cli.sh" --this-computer "$@"
-        say ""
-        say "Unpack is ready: http://localhost:$PORT"
-        say "Your sessions of the last 90 days appear there one by one. \`unpack status\` shows how far it is."
-        say "Update: git pull && ./install.sh --server local      Remove everything: unpack uninstall"
+        say "To update later: git pull && ./install.sh --server local"
         return
     fi
     [ -z "$PORT" ] || fail "--port is only for --server local."

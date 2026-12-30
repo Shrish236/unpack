@@ -51,15 +51,19 @@ main() {
     else
         ln -sfn "$HOME_DIR/current/bin/unpack" "$BIN_DIR/unpack"
     fi
-    case ":$PATH:" in
-        *":$BIN_DIR:"*) ;;
-        *) say "Note: add $BIN_DIR to your PATH to use the \`unpack\` command." ;;
-    esac
-
     "$HOME_DIR/current/bin/unpack" setup --server "$SERVER" "$@" || {
         say "Unpack is installed but not signed in yet. To finish, run: $HOME_DIR/current/bin/unpack setup --server $SERVER"
         exit 1
     }
+    case ":$PATH:" in *":$BIN_DIR:"*) return ;; esac
+    case "${SHELL:-}" in
+        */zsh) ADD="echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.zshrc" ;;
+        */bash) ADD="echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc" ;;
+        */fish) ADD="fish_add_path $BIN_DIR" ;;
+        *) say "Your terminal doesn't know the \`unpack\` command yet. Add $BIN_DIR to your PATH." && return ;;
+    esac
+    say "Your terminal doesn't know the \`unpack\` command yet. Run this once, then open a new terminal:"
+    say "  $ADD"
 }
 
 say() { printf '%s\n' "$*"; }

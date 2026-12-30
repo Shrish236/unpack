@@ -55,16 +55,17 @@ def _ask_models(terminal: TextIO, local: bool) -> None:
     print("\nUnpack asks an AI model through your Kiro sign-in. A higher price uses up your credits sooner.")
     if (n := _choose(terminal, "Which model should review your sessions?", lines, "the default of Kiro")) is not None:
         paths.save_config(analysis_model=names[n])
-    if local and (n := _choose(terminal, "Which model should write the suggested fixes?", lines, "the default of Kiro")) is not None:
+    if local and (n := _choose(terminal, "Which model should write the suggested fixes? The list is the same.", lines, "the default of Kiro", show=False)) is not None:
         paths.save_config(suggestion_model=names[n])
     print("\nYou can change this at any time: unpack model")
 
 
-def _choose(terminal: TextIO, question: str, options: list[str], default: str = "") -> int | None:
+def _choose(terminal: TextIO, question: str, options: list[str], default: str = "", show: bool = True) -> int | None:
     """The place of the chosen option, or None for the default. After three answers that fit nothing it takes the default too."""
     print(f"\n{question}")
-    for n, text in enumerate(options, 1):
-        print(f"  {n}  {text}")
+    if show:
+        for n, text in enumerate(options, 1):
+            print(f"  {n}  {text}")
     for _ in range(3):
         print(f"Type a number from 1 to {len(options)}. Enter takes {default or options[0]}: ", end="", flush=True)
         typed = terminal.readline().strip().lower()

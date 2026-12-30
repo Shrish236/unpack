@@ -15,7 +15,9 @@ Docker has to be running, because the database lives in it. One command sets up 
 ```
 
 The first time, it asks which agentic harness you use and which AI models. `--harness kiro` skips the questions. Then open http://localhost:8000. No sign-in and no API key are needed, and everything keeps running after a restart of the computer. If the port
-is taken, add `--port 8010`.
+is taken, add `--port 8010`. To begin with one repository, add `--only owner/name`.
+
+Where Linux has no systemd, as in some containers and WSL, run `unpack server start` and `unpack start` after a restart of the computer.
 
 `unpack status` shows how far it is, and `unpack server` whether the server runs. [All commands](commands.md)
 
@@ -39,7 +41,7 @@ in your database. After a merge, the page shows it within a minute.
 ```
 
 This signs them in through the browser and starts the CLI in the background. Their sessions of the last 90 days then appear on the website.
-To begin with one repository, add `--only owner/name`.
+Without a choice, the sessions of every repository on this computer go to that server. To send those of one repository only, add `--only owner/name`.
 
 The hosted Unpack is not open yet, so `./install.sh` without `--server` only says so.
 

@@ -45,7 +45,7 @@ def test_from_sessions_to_a_fix_that_helped(stack: Stack, computer) -> None:
 
     # One command connects the laptop.
     out = laptop.unpack("setup", "--this-computer")
-    assert "running in the background" in out and "enable --now unpack.service" in (laptop.bin / "calls.log").read_text()
+    assert "runs in the background" in out and "enable --now unpack.service" in (laptop.bin / "calls.log").read_text()
 
     # Three sessions in which the agent broke the same rule, and one in which it did something else wrong.
     for n in range(3):

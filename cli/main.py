@@ -198,9 +198,40 @@ def cmd_setup(args: argparse.Namespace) -> int:
     # An update keeps the sign-in.
     if (args.invite or not _signed_in(args.server or paths.server_url())) and (code := cmd_login(args)):
         return code
-    ok, note = service.install()
-    print("Unpack is running in the background. Nothing else to do." if ok else note)
+    ok, note = _start_background()
+    if not ok:
+        print(note)
+        return 0
+    own = paths.load_config()
+    where = ", ".join(own.get("only_repos") or []) or "every repository you use Kiro in"
+    past = f"your sessions of the last {days} days" if (days := int(own.get("import_days", IMPORT_DAYS))) else "all your past sessions"
+    print(f"""
+Unpack is ready: {paths.server_url()}
+It runs in the background and looks at {where}.
+It starts with {past}. The results appear one by one.{note and chr(10) + note}
+
+  How far it is            unpack status
+  Only some repositories   unpack only owner/name     (every one again: unpack only --all)
+  Pause                    unpack stop                (go on: unpack start)
+  Remove it                unpack uninstall
+""")
     return 0
+
+
+def _start_background() -> tuple[bool, str]:
+    """Returns (running, note). Where nothing manages services, it runs until the computer restarts."""
+    service.stop_without_manager()
+    ok, note = service.install()
+    if ok or platform.system() != "Linux":
+        return ok, note
+    service.remove()
+    service.start_without_manager()
+    for _ in range(50):
+        if _locked():
+            return True, "This system has no service manager (systemd). After a restart of the computer, run: unpack start"
+        time.sleep(0.1)
+    service.stop_without_manager()
+    return False, note
 
 
 def _ago(stamp: float) -> str:
@@ -264,13 +295,14 @@ def _locked() -> bool:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
-    ok, note = service.install()
-    print("Unpack is running in the background." if ok else note)
+    ok, note = _start_background()
+    print(f"Unpack is running in the background. {note}".strip() if ok else note)
     return 0 if ok else 1
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    print("Stopped." if service.remove() else "It was not running as a service.")
+    managed, by_hand = service.remove(), service.stop_without_manager()
+    print("Stopped." if managed or by_hand else "It was not running as a service.")
     return 0
 
 
@@ -298,6 +330,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             print("Nothing was removed.")
             return 1
     service.remove()
+    service.stop_without_manager()
     auth.logout(paths.server_url())
     if local:
         local_server.remove(keep_data=args.keep_data)

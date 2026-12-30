@@ -106,6 +106,12 @@ git clone https://github.com/unpack-labs/unpack.git && cd unpack
 The installer asks which agentic harness you use, and which AI models. Then open http://localhost:8000. You need no account and no API key: the AI review uses the sign-in and credits of your harness, at most 100 credits a day
 unless you change it. [Settings, team servers and removing it](docs/self-hosting.md)
 
+### What it looks at
+
+Unpack looks at **every repository you use Kiro in**. To begin with one, add `--only owner/name` to the install command, or choose at any time with
+`unpack only owner/name`. In the folder of a repository, `.` stands for its name. What is already on the website stays there. With a team server, the
+results of every repository go to that server, so narrow it down first if you also have private projects on this computer.
+
 ## Commands
 
 | Command | What it does |
@@ -113,7 +119,10 @@ unless you change it. [Settings, team servers and removing it](docs/self-hosting
 | `unpack status` | Show what Unpack is doing, and what waits to be sent |
 | `unpack sync` | Check and send new sessions now |
 | `unpack check` | Show how each rule and skill file loads, and which can't |
-| `unpack only owner/name` | Look at this repository and no other |
+| `unpack only owner/name` | Look at this repository and no other; several names are fine |
+| `unpack only --all` | Look at every repository again |
+| `unpack ignore owner/name` | Look at every repository but this one |
+| `unpack stop` | Pause; `unpack start` goes on, also with the sessions from in between |
 | `unpack ai off` | Turn the AI review off; `on` or a number of credits a day also work |
 | `unpack model` | Show or change the AI models that review sessions and write fixes |
 | `unpack server start` | Start the server on this computer; also `stop`, `restart` and `status` |
