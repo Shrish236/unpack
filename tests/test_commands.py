@@ -439,7 +439,9 @@ def test_without_a_service_manager_the_programs_run_by_themselves(local, monkeyp
                       str(local_server.home() / "logs/x.log"))
     monkeypatch.setattr(local_server, "jobs", lambda: (job,))
     local_server.start()
-    pid = local_server._alive(job)
+    end = time.monotonic() + 5
+    while not (pid := local_server._alive(job)) and time.monotonic() < end:
+        pass  # for some milliseconds after its start, Linux shows a program without its command line
     assert pid and local_server.running()
     monkeypatch.setattr(time, "sleep", lambda _, wait=threading.Event().wait: wait(0.05))
     local_server.stop()
