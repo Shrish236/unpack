@@ -1,4 +1,4 @@
-"""The laptop program: watching, queueing, sign-in, AI limits and updates."""
+"""The CLI: watching, queueing, sign-in, AI limits and updates."""
 
 from __future__ import annotations
 

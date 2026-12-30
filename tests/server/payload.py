@@ -1,4 +1,4 @@
-"""Makes uploads the way the laptop program does."""
+"""Makes uploads the way the CLI does."""
 
 from __future__ import annotations
 

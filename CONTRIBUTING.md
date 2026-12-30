@@ -1,6 +1,7 @@
 # Contributing
 
-Bug reports and pull requests are welcome. Please keep to the [code of conduct](CODE_OF_CONDUCT.md). For a larger change, open an issue first. Coding agents and people follow the same few rules: [AGENTS.md](AGENTS.md).
+Bug reports and pull requests are welcome. Please keep to the [code of conduct](CODE_OF_CONDUCT.md). For a larger change, open an issue first. [CLAUDE.md](CLAUDE.md) shows the layout and commands, and [AGENTS.md](AGENTS.md) has the rules, for coding agents
+and people alike. Each main folder has both files too.
 
 By sending a change you agree that it is published under the licence of the files it touches, see [LICENSING.md](LICENSING.md).
 
@@ -32,11 +33,11 @@ make dev-worker
 | Folder | What it is |
 | --- | --- |
 | `unpack_core/` | Session format, converters for harness logs (Kiro today), checks, AI questions, secret removal. No server code. |
-| `cli/` | The [laptop program](cli/README.md) |
+| `cli/` | The [CLI](cli/README.md) |
 | `server/` | API and worker (FastAPI, Postgres) |
 | `web/` | The website |
 | `install.sh`, `uninstall.sh` | Installing and removing Unpack |
-| `packaging/` | Laptop installer that each server hands out, and signed releases |
+| `packaging/` | CLI installer that each server hands out, and signed releases |
 | `deploy/` | [Running it on a server](deploy/README.md) |
 
 ## Tests and scores

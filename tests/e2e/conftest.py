@@ -1,4 +1,4 @@
-"""The whole product as real programs: server, worker, database and the laptop program. Only Kiro and GitHub are made up."""
+"""The whole product as real programs: server, worker, database and the CLI. Only Kiro and GitHub are made up."""
 
 from __future__ import annotations
 
@@ -150,7 +150,7 @@ def fake_kiro(folder: Path, log: Path) -> Path:
 
 
 class Computer:
-    """A person's laptop with Kiro, a repository and the laptop program."""
+    """A person's laptop with Kiro, a repository and the CLI."""
 
     def __init__(self, tmp: Path, name: str, server: str) -> None:
         self.home = tmp / name

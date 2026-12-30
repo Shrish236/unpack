@@ -146,7 +146,7 @@ class Invite(Base):
     created_at = _now()
 
 
-# laptops
+# CLI sign-ins
 
 
 class DeviceCode(Base):

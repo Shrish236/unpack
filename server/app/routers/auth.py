@@ -7,14 +7,14 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 import jwt
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..db import get_db, session_scope
+from ..db import DB, session_scope
 from ..deps import DEV_KEY, SESSION_COOKIE, client_ip, personal_team, rate_limit
 from ..errors import ApiError
 from ..models import OAuthState, ServerSetting, User, WebSession
@@ -91,7 +91,7 @@ def _login_failed() -> HTMLResponse:
 
 @router.get("/auth/callback")
 async def callback(request: Request, code: str | None = None, state: str | None = None,
-                   db: AsyncSession = Depends(get_db)) -> Response:
+                   db: AsyncSession = DB) -> Response:
     target = await finish(db, request, state, "login") if code and state else None
     if target is None:
         return _login_failed()
@@ -144,7 +144,7 @@ async def callback(request: Request, code: str | None = None, state: str | None 
 
 
 @router.post("/auth/logout", status_code=204)
-async def logout(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+async def logout(request: Request, db: AsyncSession = DB) -> Response:
     if request.headers.get("x-unpack") != "1":
         raise ApiError(403, "missing_header", "the X-Unpack header is required")
     if cookie := request.cookies.get(SESSION_COOKIE):

@@ -4,15 +4,15 @@ They need Postgres on `localhost:5432` (user `unpack`, password `unpackpass`), b
 
 | Command | What it runs | Takes about |
 | --- | --- | --- |
-| `make test` | Program, server and website, each alone | 2 minutes |
+| `make test` | CLI, server and website, each alone | 2 minutes |
 | `make test-all` | The same, and whole stories with the real programs and a real browser | 4 minutes |
 
 | Folder | What it tests |
 | --- | --- |
-| `tests/test_*.py` | The laptop program and the shared core |
+| `tests/test_*.py` | The CLI and the shared core |
 | `tests/two_repos.py` | Two made-up repositories, one with an agent and one where it works, for all `test_two_repositories.py` |
 | `tests/server` | The server's API, worker, AI calls and GitHub, with a real database |
-| `tests/e2e` | Real server, worker, database and laptop program. Only Kiro and GitHub are made up. `test_browser.py` clicks through the website |
+| `tests/e2e` | Real server, worker, database and CLI. Only Kiro and GitHub are made up. `test_browser.py` clicks through the website |
 | `web/tests` | Every page of the website, with stored server answers |
 | `tests/mocks` | The stored JSON files |
 

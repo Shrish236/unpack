@@ -1,4 +1,4 @@
-"""Stored sessions with stored AI answers go through the real laptop program. What it would send must be what is stored.
+"""Stored sessions with stored AI answers go through the real CLI. What it would send must be what is stored.
 
 A failure means that Unpack now says something else about the same session. See tests/README.md before you change an expected result."""
 
@@ -21,7 +21,7 @@ OFTEN = ("claims", "turns", "summary")  # asked about every session
 
 
 def result(home: Path, mock: dict[str, Any], **settings: Any) -> tuple[dict[str, Any], list[str]]:
-    """What the laptop program would send, in a form that is easy to compare, and the kinds of questions it asked."""
+    """What the CLI would send, in a form that is easy to compare, and the kinds of questions it asked."""
     body, asked, repo = replay.run(home, mock, **settings)
     tl = build_timeline(body["session"])
     out = {k: v for k, v in body.items() if k not in CHANGES}

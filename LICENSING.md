@@ -4,7 +4,7 @@ Copyright 2026 the Unpack contributors.
 
 The default license for this project is [AGPL-3.0-only](LICENSE).
 
-These folders and everything in them are licensed under Apache-2.0 instead. Together they are the program that runs on laptops:
+These folders and everything in them are licensed under Apache-2.0 instead. Together they are the CLI:
 
 - [`cli/`](cli/LICENSE)
 - [`unpack_core/`](unpack_core/LICENSE)

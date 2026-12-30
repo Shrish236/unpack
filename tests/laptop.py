@@ -1,4 +1,4 @@
-"""A made-up computer for the laptop program: its own home folder, a repository, Kiro sessions and an Unpack server that only listens."""
+"""A made-up computer for the CLI: its own home folder, a repository, Kiro sessions and an Unpack server that only listens."""
 
 from __future__ import annotations
 

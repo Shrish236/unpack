@@ -134,7 +134,7 @@ NOT_OPENED = ("In most of these sessions the agent worked here but was opened in
 
 
 def file_hash(raw: str) -> str:
-    """The same version id that laptops compute (see unpack_core/snapshot.py)."""
+    """The same version id that the CLI computes (see unpack_core/snapshot.py)."""
     return hashlib.sha256(raw.encode()[:32_000].decode("utf-8", errors="replace").encode()).hexdigest()[:16]
 
 

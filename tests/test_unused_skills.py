@@ -117,7 +117,7 @@ def test_tier_2_is_not_asked_without_a_skill_in_question() -> None:
 
 
 @pytest.mark.parametrize(("verdict", "kept"), [("real_problem", 1), ("justified", 0)])
-def test_the_laptop_shows_only_what_the_review_agrees_with(home, verdict: str, kept: int) -> None:
+def test_the_cli_shows_only_what_the_review_agrees_with(home, verdict: str, kept: int) -> None:
     """The whole way through the program."""
     from cli.runner import Runner
     from cli.store import Store

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..analysis.retention import delete_sessions, delete_team
 from ..config import settings
-from ..db import get_db
+from ..db import DB
 from ..deps import TeamAccess, audit, not_found, now, rate_limit, signed_in, team_admin, team_member
 from ..errors import ApiError
 from ..models import AuditLog, Invite, Member, Repo, Session, Team, User
@@ -30,7 +30,7 @@ class NewTeam(Body):
 
 
 @router.post("/api/teams")
-async def create(body: NewTeam, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+async def create(body: NewTeam, user: User = Depends(signed_in), db: AsyncSession = DB) -> dict[str, str]:
     await rate_limit(f"team:{user.id}", 10, 3600)
     team = Team(public_id=new_id(), name=body.name.strip())
     db.add(team)
@@ -41,7 +41,7 @@ async def create(body: NewTeam, user: User = Depends(signed_in), db: AsyncSessio
 
 
 @router.get("/api/teams/{team_id}")
-async def one(access: TeamAccess = Depends(team_member), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def one(access: TeamAccess = Depends(team_member), db: AsyncSession = DB) -> dict[str, Any]:
     t = access.team
     members = (await db.execute(select(User, Member.role).join(Member, Member.user_id == User.id).where(Member.team_id == t.id).order_by(User.login))).all()
     out: dict[str, Any] = {
@@ -65,7 +65,7 @@ class TeamSettings(Body):
 
 
 @router.patch("/api/teams/{team_id}")
-async def change(body: TeamSettings, access: TeamAccess = Depends(team_admin), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+async def change(body: TeamSettings, access: TeamAccess = Depends(team_admin), db: AsyncSession = DB) -> dict[str, bool]:
     for k, v in body.model_dump(exclude_none=True).items():
         setattr(access.team, k, sorted({o.strip()[:200] for o in v if o.strip()}) if k == "repo_owners" else v)
     if access.team.result_days < access.team.session_days:
@@ -75,7 +75,7 @@ async def change(body: TeamSettings, access: TeamAccess = Depends(team_admin), d
 
 
 @router.delete("/api/teams/{team_id}", status_code=204)
-async def remove(confirm: str = Query(), access: TeamAccess = Depends(team_admin), db: AsyncSession = Depends(get_db)) -> None:
+async def remove(confirm: str = Query(), access: TeamAccess = Depends(team_admin), db: AsyncSession = DB) -> None:
     if access.team.personal_user_id is not None:
         raise ApiError(400, "personal_space", "delete your account instead")
     if confirm != access.team.name:
@@ -89,7 +89,7 @@ class NewInvite(Body):
 
 
 @router.post("/api/teams/{team_id}/invites")
-async def invite(body: NewInvite, access: TeamAccess = Depends(team_admin), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def invite(body: NewInvite, access: TeamAccess = Depends(team_admin), db: AsyncSession = DB) -> dict[str, Any]:
     """The code is shown once; only its hash is kept."""
     if access.team.personal_user_id is not None:
         raise ApiError(400, "personal_space", "create a team to invite people")
@@ -103,7 +103,7 @@ async def invite(body: NewInvite, access: TeamAccess = Depends(team_admin), db: 
 
 
 @router.delete("/api/teams/{team_id}/invites/{invite_id}", status_code=204)
-async def cancel_invite(invite_id: str, access: TeamAccess = Depends(team_admin), db: AsyncSession = Depends(get_db)) -> None:
+async def cancel_invite(invite_id: str, access: TeamAccess = Depends(team_admin), db: AsyncSession = DB) -> None:
     row = (await db.execute(select(Invite).where(Invite.public_id == invite_id, Invite.team_id == access.team.id))).scalar_one_or_none()
     if row is None:
         raise not_found()
@@ -115,7 +115,7 @@ class Join(Body):
 
 
 @router.post("/api/join")
-async def join(body: Join, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+async def join(body: Join, user: User = Depends(signed_in), db: AsyncSession = DB) -> dict[str, str]:
     await rate_limit(f"join:{user.id}", 20, 600)
     row = (await db.execute(select(Invite).where(
         Invite.code_hash == hash_token(body.code.strip()), Invite.expires_at > now(), Invite.cancelled.is_(False)))).scalar_one_or_none()
@@ -149,7 +149,7 @@ class Role(Body):
 
 
 @router.patch("/api/teams/{team_id}/members/{login}")
-async def set_role(login: str, body: Role, access: TeamAccess = Depends(team_admin), db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+async def set_role(login: str, body: Role, access: TeamAccess = Depends(team_admin), db: AsyncSession = DB) -> dict[str, bool]:
     m = await _member(db, access.team, login)
     if body.role == "member":
         await _keep_an_admin(db, m)
@@ -159,7 +159,7 @@ async def set_role(login: str, body: Role, access: TeamAccess = Depends(team_adm
 
 
 @router.delete("/api/teams/{team_id}/members/{login}", status_code=204)
-async def remove_member(login: str, access: TeamAccess = Depends(team_member), db: AsyncSession = Depends(get_db)) -> None:
+async def remove_member(login: str, access: TeamAccess = Depends(team_member), db: AsyncSession = DB) -> None:
     """An admin removes someone, or a member leaves. Their sessions leave the team with them."""
     m = await _member(db, access.team, login)
     if m.user_id != access.user.id and access.role != "admin":
@@ -174,7 +174,7 @@ async def remove_member(login: str, access: TeamAccess = Depends(team_member), d
 
 
 @router.delete("/api/teams/{team_id}/repos/{repo_id}", status_code=204)
-async def remove_repo(repo_id: str, access: TeamAccess = Depends(team_admin), db: AsyncSession = Depends(get_db)) -> None:
+async def remove_repo(repo_id: str, access: TeamAccess = Depends(team_admin), db: AsyncSession = DB) -> None:
     """Delete everything stored about one repo in this team."""
     repo = (await db.execute(select(Repo).where(Repo.public_id == repo_id, Repo.team_id == access.team.id))).scalar_one_or_none()
     if repo is None:
@@ -185,7 +185,7 @@ async def remove_repo(repo_id: str, access: TeamAccess = Depends(team_admin), db
 
 
 @router.get("/api/teams/{team_id}/log")
-async def log(access: TeamAccess = Depends(team_admin), db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
+async def log(access: TeamAccess = Depends(team_admin), db: AsyncSession = DB) -> list[dict[str, Any]]:
     rows = (await db.execute(select(AuditLog, User.login).outerjoin(User, User.id == AuditLog.user_id).where(
         AuditLog.team_id == access.team.id, AuditLog.action != "session_viewed").order_by(AuditLog.id.desc()).limit(200))).all()
     return [{"at": a.at, "who": login, "action": a.action, "target": a.target} for a, login in rows]

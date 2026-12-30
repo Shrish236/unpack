@@ -1,4 +1,4 @@
-"""The laptop side must never need a server library."""
+"""The CLI must never need a server library."""
 
 from __future__ import annotations
 

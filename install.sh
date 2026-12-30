@@ -42,8 +42,8 @@ main() {
 
     if [ "$SERVER" = local ]; then
         local_server
-        curl -fsSL --noproxy '*' "http://localhost:$PORT/install.sh" -o "$WORK/laptop.sh" || fail "The server does not answer."
-        sh "$WORK/laptop.sh" --this-computer "$@"
+        curl -fsSL --noproxy '*' "http://localhost:$PORT/install.sh" -o "$WORK/cli.sh" || fail "The server does not answer."
+        sh "$WORK/cli.sh" --this-computer "$@"
         say ""
         say "Unpack is ready: http://localhost:$PORT"
         say "Your sessions of the last 90 days appear there one by one. \`unpack status\` shows how far it is."
@@ -53,8 +53,8 @@ main() {
     [ -z "$PORT" ] || fail "--port is only for --server local."
     SERVER="${SERVER:-$CLOUD}"
     [ -n "$SERVER" ] || fail "The Unpack cloud is not open yet. To run everything on this computer: ./install.sh --server local"
-    curl -fsSL "${SERVER%/}/install.sh" -o "$WORK/laptop.sh" || fail "$SERVER does not answer."
-    sh "$WORK/laptop.sh" "$@"
+    curl -fsSL "${SERVER%/}/install.sh" -o "$WORK/cli.sh" || fail "$SERVER does not answer."
+    sh "$WORK/cli.sh" "$@"
 }
 
 local_server() {
@@ -79,8 +79,8 @@ local_server() {
     # Built first. If this fails, a running server stays as it is.
     say "1/4  Building the website"
     website
-    say "2/4  Building the laptop program"
-    "$UV" build --quiet --wheel --out-dir "$WORK/cli" packaging/cli || fail "The laptop program could not be built."
+    say "2/4  Building the CLI"
+    "$UV" build --quiet --wheel --out-dir "$WORK/cli" packaging/cli || fail "The CLI could not be built."
 
     say "3/4  Installing the server"
     mkdir -p "$TARGET"

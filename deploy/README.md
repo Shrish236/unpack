@@ -48,6 +48,6 @@ gunzip -c backups/unpack-DATE.sql.gz | docker compose -f docker-compose.prod.yml
 
 Sessions that were deleted stay in older backups for up to 7 days.
 
-## Releases for laptops
+## CLI releases
 
-Laptops install only what was signed with your release key. Make the key once with `python packaging/release.py keygen KEYFILE`, keep it off the server, and put the public half into `cli/updater.py`. For each release push a tag such as `v0.3.0`: GitHub runs all checks and attaches the wheel to a release. Download that wheel, then run `python packaging/release.py sign KEYFILE dist/cli/<wheel> --percent 10 > release.json`, and point `CLI_RELEASE_FILE` at that file. Raise the percentage when it goes well; `release.py stop release.json` ends a rollout.
+The CLI installs only what was signed with your release key. Make the key once with `python packaging/release.py keygen KEYFILE`, keep it off the server, and put the public half into `cli/updater.py`. For each release push a tag such as `v0.3.0`: GitHub runs all checks and attaches the wheel to a release. Download that wheel, then run `python packaging/release.py sign KEYFILE dist/cli/<wheel> --percent 10 > release.json`, and point `CLI_RELEASE_FILE` at that file. Raise the percentage when it goes well; `release.py stop release.json` ends a rollout.

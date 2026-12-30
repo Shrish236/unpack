@@ -14,7 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import settings
-from .db import get_db, side_engine
+from .db import DB, side_engine
 from .errors import ApiError
 from .models import (
     AuditLog,
@@ -101,7 +101,7 @@ async def github_identity(db: AsyncSession, user: User) -> tuple[int, str] | Non
 # guards
 
 
-async def signed_in(request: Request, db: AsyncSession = Depends(get_db)) -> User:
+async def signed_in(request: Request, db: AsyncSession = DB) -> User:
     if request.method not in ("GET", "HEAD") and request.headers.get("x-unpack") != "1":
         # Other websites can't send this header, so they can't act with the visitor's cookie.
         raise ApiError(403, "missing_header", "the X-Unpack header is required")
@@ -117,7 +117,7 @@ async def signed_in(request: Request, db: AsyncSession = Depends(get_db)) -> Use
     raise ApiError(401, "not_signed_in", "sign in with GitHub")
 
 
-async def device_auth(request: Request, db: AsyncSession = Depends(get_db)) -> Device:
+async def device_auth(request: Request, db: AsyncSession = DB) -> Device:
     header = request.headers.get("authorization", "")
     token = header[7:].strip() if header.lower().startswith("bearer ") else ""
     hashed = hash_token(token)
@@ -144,7 +144,7 @@ class TeamAccess:
     role: str
 
 
-async def team_member(team_id: str, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> TeamAccess:
+async def team_member(team_id: str, user: User = Depends(signed_in), db: AsyncSession = DB) -> TeamAccess:
     row = (await db.execute(
         select(Team, Member.role).join(Member, Member.team_id == Team.id).where(Team.public_id == team_id, Member.user_id == user.id)
     )).first()
@@ -159,7 +159,7 @@ async def team_admin(access: TeamAccess = Depends(team_member)) -> TeamAccess:
     return access
 
 
-async def own_session(session_id: str, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> Session:
+async def own_session(session_id: str, user: User = Depends(signed_in), db: AsyncSession = DB) -> Session:
     row = (await db.execute(select(Session).where(Session.public_id == session_id, Session.user_id == user.id))).scalar_one_or_none()
     if row is None:
         raise not_found()
@@ -173,7 +173,7 @@ class RepoAccess:
     role: str
 
 
-async def repo_member(repo_id: str, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> RepoAccess:
+async def repo_member(repo_id: str, user: User = Depends(signed_in), db: AsyncSession = DB) -> RepoAccess:
     row = (await db.execute(
         select(Repo, Member.role).join(Member, Member.team_id == Repo.team_id).where(Repo.public_id == repo_id, Member.user_id == user.id)
     )).first()
@@ -187,7 +187,7 @@ class IssueAccess(RepoAccess):
     issue: Issue
 
 
-async def issue_member(issue_id: str, user: User = Depends(signed_in), db: AsyncSession = Depends(get_db)) -> IssueAccess:
+async def issue_member(issue_id: str, user: User = Depends(signed_in), db: AsyncSession = DB) -> IssueAccess:
     row = (await db.execute(
         select(Issue, Repo, Member.role).join(Repo, Repo.id == Issue.repo_id).join(Member, Member.team_id == Repo.team_id)
         .where(Issue.public_id == issue_id, Member.user_id == user.id)

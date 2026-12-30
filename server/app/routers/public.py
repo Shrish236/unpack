@@ -6,12 +6,12 @@ import json
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..db import get_db
+from ..db import DB
 from ..errors import ApiError
 from ..github import pulls
 from ..services import github_app
@@ -21,7 +21,7 @@ SCRIPT = Path(__file__).resolve().parents[3] / "packaging" / "install.sh"
 
 
 @router.post("/api/v1/github/webhook", status_code=204)
-async def webhook(request: Request, db: AsyncSession = Depends(get_db)) -> None:
+async def webhook(request: Request, db: AsyncSession = DB) -> None:
     body = await request.body()
     if len(body) > 5_000_000 or not pulls.signature_ok(body, request.headers.get("x-hub-signature-256"), (await github_app(db)).webhook_secret):
         raise ApiError(401, "bad_signature", "this message is not from GitHub")

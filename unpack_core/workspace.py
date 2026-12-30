@@ -1,6 +1,6 @@
 """Facts about a repository that the session log does not hold: guidance text, make targets, scripts.
 
-Read once per session on the laptop. File names stay on the laptop; only the guidance text that the
+Read once per session by the CLI. File names stay on that machine; only the guidance text that the
 checks quoted is uploaded.
 """
 

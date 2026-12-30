@@ -8,7 +8,7 @@ git clone https://github.com/Shrish236/unpack.git && cd unpack
 
 ## On your own computer
 
-Docker has to be running, because the database lives in it. One command sets up the database, the server, the website and the laptop program:
+Docker has to be running, because the database lives in it. One command sets up the database, the server, the website and the CLI:
 
 ```bash
 ./install.sh --server local
@@ -32,13 +32,13 @@ in your database. After a merge, the page shows it within a minute.
 
 ## With a server for your team
 
-[Set up the server](../deploy/README.md) first. Then each person installs the laptop program:
+[Set up the server](../deploy/README.md) first. Then each person installs the CLI:
 
 ```bash
 ./install.sh --server https://your-host
 ```
 
-This signs them in through the browser and starts the program in the background. Their sessions of the last 90 days then appear on the website.
+This signs them in through the browser and starts the CLI in the background. Their sessions of the last 90 days then appear on the website.
 To begin with one repository, add `--only owner/name`.
 
 The hosted Unpack is not open yet, so `./install.sh` without `--server` only says so.
@@ -53,6 +53,6 @@ The hosted Unpack is not open yet, so `./install.sh` without `--server` only say
 unpack uninstall
 ```
 
-It lists what goes, asks once, and removes the program, its settings, the sign-in and the results on this computer. With a local server, that goes
+It lists what goes, asks once, and removes the CLI, its settings, the sign-in and the results on this computer. With a local server, that goes
 too, with its database. Then delete the folder. If the installation is broken, or you started things by hand, use `./uninstall.sh` in this folder.
 The sessions of your harness and your repositories are never touched.

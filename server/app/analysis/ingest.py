@@ -248,7 +248,7 @@ def guidance_used(up: Upload) -> dict[str, Any] | None:
 
 
 def _scrub(up: Upload) -> Upload:
-    """Second safety net. The laptop already did this with the project's own secret values."""
+    """Second safety net. The CLI already did this with the project's own secret values."""
     scanner = SecretScanner(None, include_process_env=False)
     lines = [scanner.redact_json_line(x, {})[0] if x.strip() else x for x in up.session.split("\n")]
     if None in lines:
@@ -436,7 +436,7 @@ async def recheck(db: AsyncSession, row: Session) -> bool:
     if row.blob is None or row.capture_mode != "full":
         return False
     data = blobs.read(row.blob)
-    # File lists and make targets stay on the laptop, so checks that need them keep their old results.
+    # File lists and make targets stay with the CLI, so checks that need them keep their old results.
     tl = build_timeline(data["session"])
     ws = Workspace(guidance=data["guidance"] or [])
     fresh, _ = run_checks(tl, ws)

@@ -38,7 +38,7 @@ async def test_no_key_is_needed_and_the_session_is_alone(agent, tmp_path) -> Non
     assert (tmp_path / "claude.in").read_text() == "a question"
     args = (tmp_path / "claude.args").read_text()
     assert "--no-session-persistence" in args and "--strict-mcp-config" in args and "--tools  --" in args
-    assert (tmp_path / "claude.cwd").read_text().strip().startswith(str(tmp_path / "state"))  # the laptop program skips this folder
+    assert (tmp_path / "claude.cwd").read_text().strip().startswith(str(tmp_path / "state"))  # the CLI skips this folder
     agent("kiro-cli", KIRO)
     assert llm.who() == "Kiro on this computer" and await llm.ask(1, "q") == "from kiro"
     assert "--delete-session sess_abcdefgh" in (tmp_path / "kiro-cli.args").read_text()

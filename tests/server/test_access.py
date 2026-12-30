@@ -6,6 +6,7 @@ import pytest
 from fastapi.routing import APIRoute
 
 from server.app.config import Settings
+from server.app.db import get_db
 from server.app.deps import GUARDS, PUBLIC_ROUTES
 from server.app.main import app
 
@@ -39,6 +40,16 @@ def test_every_route_has_an_access_rule() -> None:
     assert len(routes) > 35
     open_routes = {r.path for r in routes if not _guards(r)}
     assert open_routes <= PUBLIC_ROUTES, open_routes - PUBLIC_ROUTES
+
+
+def test_every_route_stores_its_changes_before_it_answers() -> None:
+    late, todo = set(), [(r.path, r.dependant) for r in _routes()]
+    while todo:
+        path, d = todo.pop()
+        if d.call is get_db and d.scope != "function":
+            late.add(path)
+        todo += [(path, inner) for inner in d.dependencies]
+    assert not late, "use DB from server/app/db.py"
 
 
 async def _world(ana, ben, monkeypatch):

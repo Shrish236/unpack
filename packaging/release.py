@@ -1,10 +1,10 @@
-"""Makes a signed release of the laptop program.
+"""Makes a signed release of the CLI.
 
     python packaging/release.py keygen KEYFILE                 once; keep KEYFILE offline
     python packaging/release.py sign KEYFILE WHEEL [--percent 10] > release.json
     python packaging/release.py stop RELEASE.json              nobody else gets this version
 
-The public key goes into cli/updater.py. Only the holder of KEYFILE can make a laptop install anything.
+The public key goes into cli/updater.py. Only the holder of KEYFILE can make the CLI install anything.
 """
 
 from __future__ import annotations
