@@ -149,6 +149,7 @@ async def test_the_website_is_tested_with_real_answers(ana, ben, anon, ai, githu
     seen = await ben.web.get(f"/api/teams/{team}")
     got.keep("team-member", f"/api/teams/{team}", seen.json())
     got.keep("invite", f"/api/teams/{team}/invites", made, inv_CODE=made["code"])
+    assert (await laptop.post("/api/v1/credits", json={"days": {"2026-11-30": 4, "2026-12-01": 12.5}})).status_code == 204
     await _keep("devices", "/api/devices")
     await _keep("github", "/api/github")
     code = (await anon.post("/api/v1/device/code", json={"device_name": "work-laptop", "os": "Linux", "invite": made["code"]})).json()["user_code"]

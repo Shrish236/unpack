@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
-from typing import Any
+from datetime import date, timedelta
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -143,6 +143,17 @@ async def device_logout(device: Device = Depends(device_auth), db: AsyncSession 
     await _revoke(db, device, "signed out")
 
 
+class Credits(Body):
+    days: dict[date, Annotated[float, Field(ge=0, le=1e6, allow_inf_nan=False)]] = Field(max_length=31)
+
+
+@router.post("/api/v1/credits", status_code=204)
+async def credits_used(body: Credits, device: Device = Depends(device_auth)) -> None:
+    """What the AI of this machine has cost in the last 30 days. Each report replaces the one before."""
+    await rate_limit(f"credits:{device.id}", 60, 60)
+    device.credits = {day.isoformat(): used for day, used in body.days.items()}
+
+
 # the approval page
 
 
@@ -214,7 +225,7 @@ async def decide(code: str, body: Decision, user: User = Depends(signed_in), db:
 
 def _device(d: Device, team: Team | None) -> dict[str, Any]:
     return {
-        "id": d.public_id, "name": d.name, "os": d.os, "cli_version": d.cli_version or None, "last_seen": d.last_seen, "added": d.created_at,
+        "id": d.public_id, "name": d.name, "os": d.os, "cli_version": d.cli_version or None, "last_seen": d.last_seen, "credits": d.credits, "added": d.created_at,
         "removed": d.revoked_at, "removed_why": d.revoked_why or None,
         "team": {"id": team.public_id, "name": team.name, "personal": team.personal_user_id is not None} if team else None,
     }

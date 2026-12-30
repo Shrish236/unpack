@@ -181,6 +181,7 @@ class Device(Base):
     previous_access_hash = Column(String(64), nullable=True, index=True)  # still accepted until it would have expired
     previous_access_expires_at = Column(DateTime(timezone=True), nullable=True)
     last_seen = Column(DateTime(timezone=True), nullable=True)
+    credits = Column(JSONB, nullable=True)  # what its AI has cost, by day in its own time zone. NULL: it never said
     revoked_at = Column(DateTime(timezone=True), nullable=True)
     revoked_why = Column(Text, nullable=False, default="")
     created_at = _now()

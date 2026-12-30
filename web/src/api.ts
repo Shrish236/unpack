@@ -135,5 +135,6 @@ export interface Team {
 }
 export interface Device {
   id: string; name: string; os: string; cli_version: string | null; last_seen: string | null; added: string; removed: string | null;
+  credits: Record<string, number> | null;
   removed_why: string | null; team: (Ref & { personal: boolean }) | null;
 }

@@ -1,4 +1,4 @@
-"""Sends results to the server. A bad item never holds up the others."""
+"""Sends results to the server, and what the AI has cost. A bad item never holds up the others."""
 
 from __future__ import annotations
 
@@ -57,6 +57,18 @@ def send_waiting(store: Store, server: str, limit: int = 50) -> tuple[int, str]:
 def _mark(store: Store, sid: str, created: float, error: str, *, wait: float = 0, dead: bool = False) -> None:
     with store.tx() as db:
         db.execute(
-            "UPDATE uploads SET tries = tries + 1, next_try = ?, error = ?, dead = ? WHERE session_id = ? AND created = ?",
-            (time.time() + wait, error[:300], int(dead), sid, created),
+            "UPDATE uploads SET tries = tries + 1, next_try = ?, error = ?, dead = ?, body = iif(?, x'', body) WHERE session_id = ? AND created = ?",
+            (time.time() + wait, error[:300], int(dead), int(dead), sid, created),  # what is never sent again need not take up space
         )
+
+
+def send_credits(store: Store, server: str) -> None:
+    """Tells the server what the AI on this machine has cost on each day, if that has changed. Not worth a message when it fails."""
+    days = store.spent_by_day()
+    if store.note("credits_sent") == (now := json.dumps(days)):
+        return
+    try:
+        auth.authed(server, "POST", "/api/v1/credits", {"days": days})
+        store.set_note("credits_sent", now)
+    except (auth.SignedOut, api.ApiError, api.Unreachable) as exc:
+        log.info("the credits used could not be reported: %s", type(exc).__name__)

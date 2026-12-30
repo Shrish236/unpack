@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, type Device, type Me, type Team } from "../api";
-import { Copy, Danger, day, Gate, go, Head, Panel, plural, Problem, useAddress, useApi, useChange, when } from "../ui";
+import { Copy, Danger, day, Gate, go, Head, Link, num, Panel, plural, Problem, useAddress, useApi, useChange, when } from "../ui";
 import { GitHubPanel } from "./GitHub";
 import { installCommand } from "./Sessions";
 
@@ -17,7 +17,7 @@ export function Settings({ me }: { me: Me }) {
       <Problem error={save.error} />
       <Panel title="AI review">
         <label className="check"><input type="checkbox" checked={s.ai_enabled} onChange={(e) => save.mutate({ ai_enabled: e.target.checked })} /> Let AI review what the checks find</label>
-        <p className="quiet">It runs on your machine through your own Kiro sign-in and uses your Kiro credits. Without it, the fixed checks still run.</p>
+        <p className="quiet">It runs on your machine through your own Kiro sign-in and uses your Kiro credits. Without it, the fixed checks still run. <Link href="/machines">See the credits used</Link></p>
         <form className="row" onSubmit={(e) => { e.preventDefault(); save.mutate({ daily_credits: n }); }}>
           <label>At most <input type="number" min={0} max={1000} step="any" value={limit} onChange={(e) => setLimit(e.target.value)} /> credits a day on each machine, for reviews and fixes together. <code>unpack ai 200</code> on a machine wins over this.</label>
           {n !== s.daily_credits && <button className="btn sm" disabled={limit === "" || !(n >= 0) || save.isPending}>Save</button>}
@@ -42,6 +42,14 @@ export function Settings({ me }: { me: Me }) {
   );
 }
 
+/** Credits by day, as the machine counts its days. */
+function Used({ credits }: { credits: Record<string, number> | null }) {
+  if (!credits) return <p className="quiet">Credits used by Unpack: unknown. This machine has not reported them yet.</p>;
+  const ago = (n: number) => { const d = new Date(); d.setDate(d.getDate() - n); return d.toLocaleDateString("sv"); }; // as 2026-12-31
+  const month = Object.entries(credits).filter(([day]) => day >= ago(29)).reduce((sum, [, n]) => sum + n, 0);
+  return <p>Credits used by Unpack: <b>{num(credits[ago(0)] ?? 0)}</b> today, <b>{num(month)}</b> in the last 30 days</p>;
+}
+
 export function Devices({ me }: { me: Me }) {
   const q = useApi<Device[]>("/api/devices");
   const remove = useChange((id: string) => api(`/api/devices/${id}`, "DELETE"));
@@ -62,6 +70,7 @@ export function Devices({ me }: { me: Me }) {
                     {d.removed && <span className="chip">Signed out</span>}
                   </div>
                   <p className="quiet">Added {day(d.added)} · {d.removed ? `signed out ${when(d.removed)}${d.removed_why ? `: ${d.removed_why}` : ""}` : `last seen ${when(d.last_seen)}`}</p>
+                  {!d.removed && <Used credits={d.credits} />}
                   {!d.removed && <div className="row">
                     <label>New results go to <select value={d.team?.id} onChange={(e) => move.mutate({ id: d.id, team: e.target.value })}>
                       {me.teams.map((t) => <option key={t.id} value={t.id}>{t.personal ? "only me" : t.name}</option>)}</select></label>

@@ -23,11 +23,12 @@ from .kiro.ai import AT_ONCE, analysis_model, daily_limit
 from .kiro.program import kiro_binary, offered_models
 from .kiro.sessions import resolve_repo_for_workspace
 from .runner import IMPORT_DAYS, Runner
-from .store import OF_REPO, Store
+from .store import MAX_WAITING_BYTES, OF_REPO, Store
 
 log = logging.getLogger("unpack")
 POLL_SECONDS = 5.0
 SETTINGS_SECONDS = 1800.0
+CREDITS_SECONDS = 60.0
 
 
 def merged_settings(store: Store, server: str) -> dict[str, Any]:
@@ -89,7 +90,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     settings: dict[str, Any] = {}
     settings_at = -SETTINGS_SECONDS
     own_at = 0.0
-    quiet_until = 0.0
+    quiet_until = credits_at = 0.0
     runner: Runner | None = None  # the same one all the time: it remembers what it has read, and its reviews go on between the rounds
     log.info("Unpack %s started", __version__)
     while not stop:
@@ -115,6 +116,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             quiet_until = now + {"": 0, "unreachable": 30, "cli_too_old": 600}.get(problem, 60)
             if sent:
                 store.set_note("last_sent", str(time.time()))
+            if not problem and now >= credits_at:
+                uploader.send_credits(store, server)
+                credits_at = now + CREDITS_SECONDS
         updater.healthy(store)
         for _ in range(int(POLL_SECONDS)):
             if stop:
@@ -144,13 +148,19 @@ def cmd_sync(args: argparse.Namespace) -> int:
     if args.repo and (why := runner.left_out(args.repo)):
         print(f"{args.repo} is not watched: {why}. See `unpack only` and `unpack ignore`, or the settings on the website.", file=sys.stderr)
         return 1
-    while runner.tick(budget_s=3600) and not args.finish:
-        pass
+    sent, problem, more = 0, "", True
+    while more:
+        while runner.tick(budget_s=3600) and not args.finish:
+            pass
+        full = store.queue_full()
+        n, problem = uploader.send_waiting(store, server, limit=10_000)
+        sent += n
+        more = full and n > 0 and not problem  # there is room again for the sessions that were left
+    uploader.send_credits(store, server)
     total = len(runner.looked)
     if args.repo and not total and not store.rows(f"SELECT 1 FROM sessions WHERE {OF_REPO} LIMIT 1", args.repo, args.repo):
         print(f"No Kiro sessions of {args.repo} were found on this machine. Is the name right? Inside the repository, use `--repo .`", file=sys.stderr)
         return 1
-    sent, problem = uploader.send_waiting(store, server, limit=10_000)
     print(f"Looked at {total} sessions, sent {sent}." + (f" Problem: {problem.replace('_', ' ')}." if problem else ""))
     return 1 if problem else 0
 
@@ -167,6 +177,7 @@ def cmd_login(args: argparse.Namespace) -> int:
     store = Store()
     store.set_note("signed_in", "yes")
     store.set_note("upload_problem", "")
+    store.set_note("credits_sent", "")
     with store.tx() as db:
         db.execute("UPDATE uploads SET next_try = 0, server = ? WHERE dead = 0", (server,))
     print("Signed in." + (" The sign-in is kept in a private file, because this system has no key store." if where == "file" else ""))
@@ -257,6 +268,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     if only := own.get("only_repos"):
         print(f"  Only         {', '.join(only)}")
     print(f"  To send      {waiting}" + (f" (last sent {_ago(float(last))})" if last else ""))
+    if store.queue_full():
+        print(f"               The list is full ({MAX_WAITING_BYTES // 1_000_000} MB). New sessions are checked again when the server has taken some of it. Nothing is lost.")
     if own.get("ai", True):
         limit = daily_limit(store)
         print(f"  AI review    on, {store.spent_today():.2f} of {limit:g} Kiro credits used today, with {analysis_model(store) or 'the default model of Kiro'}")

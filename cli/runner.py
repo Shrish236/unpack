@@ -232,6 +232,9 @@ class Runner:
         end = time.monotonic() + budget_s
         self._no_ai = False
         self._reap()
+        if self.store.queue_full():
+            self.started = time.time()  # what ends meanwhile is looked at later, like the sessions from before the installation
+            return 0
         if not wait_for_ai:
             self._begin_reviews()
         now = time.time()
@@ -257,7 +260,7 @@ class Runner:
                 db.execute("UPDATE sessions SET ai = 'waiting' WHERE ai = 'off' AND state = 'finished'")
         for group in (live, old):
             for mtime, folder, size, imported in sorted(group, reverse=True, key=lambda x: x[0]):
-                if time.monotonic() > end:
+                if time.monotonic() > end or self.store.queue_full():
                     return done
                 self._safely(folder, size, mtime, imported, later=True)
                 done += 1
@@ -297,7 +300,7 @@ class Runner:
         """Gives AI finished sessions that wait for it, live ones and those with the most measured problems first. Whether any review is going on."""
         until, _, why = self.store.note("ai_rest").partition(" ")
         resting = self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == self._rest() and time.time() < float(until)
-        if self._no_ai or resting or self._stop.is_set() or len(self.reviews) >= AT_ONCE:
+        if self._no_ai or resting or self._stop.is_set() or len(self.reviews) >= AT_ONCE or self.store.queue_full():
             return bool(self.reviews)
         for r in self.store.rows("SELECT id, dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR " + OF_REPO + ") "
                                  "ORDER BY imported, priority DESC, mtime DESC LIMIT 200", self.focus, self.focus, self.focus):
