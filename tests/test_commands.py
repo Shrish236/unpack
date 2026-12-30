@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import platform
@@ -709,3 +710,11 @@ def test_a_release_is_signed_and_can_be_stopped(tmp_path, monkeypatch, capsys) -
     assert json.loads((tmp_path / "r.json").read_text())["stopped"]
     with pytest.raises(SystemExit):
         _release(monkeypatch, capsys, "sign", str(key), str(key))
+
+
+def test_the_cli_holds_a_whole_release_key_and_takes_no_other(tmp_path, monkeypatch, capsys) -> None:
+    assert len(base64.b64decode(updater.RELEASE_KEY, validate=True)) == 32, "a mistyped key would turn updates off without a word"
+    key, wheel = tmp_path / "key", tmp_path / "unpack_cli-1.2.3-py3-none-any.whl"
+    wheel.write_bytes(b"wheel")
+    _release(monkeypatch, capsys, "keygen", str(key))
+    assert not updater.signature_ok(json.loads(_release(monkeypatch, capsys, "sign", str(key), str(wheel))))
