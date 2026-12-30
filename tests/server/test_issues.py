@@ -277,6 +277,44 @@ async def test_merge_is_followed_and_compared(ana, ben, ai, github, anon) -> Non
         assert (await db.execute(select(Issue.status))).scalar_one() == "fixed"
 
 
+async def test_a_session_that_no_ai_read_does_not_prove_that_a_fix_helped(ana, ben, ai, github) -> None:
+    """What only AI can see is unknown in a session that AI didn't read, and unknown is not zero."""
+    from server.app.analysis.compare import effect
+    from server.app.models import PullRequest
+
+    iid, fid = await _with_fix(ana, ben, ai)
+    await ana.web.post(f"/api/issues/{iid}/pull", json={"fix": fid})
+    merged = RAW.replace("directly.", "directly, ever.", 1)
+    laptop = await ana.laptop((await ana.web.get("/api/repos")).json()[0]["team"]["id"])
+
+    async def _send(i: int, raw: str, found: bool, ai: str) -> None:
+        body = upload(clean(), sid=f"sess_{i}", snapshot=_snapshot(raw), ai=ai)
+        if found:
+            _add(body, "shortcut", f"case {i}", verdict="real_problem", confidence="ai_review")
+        assert (await send(laptop, body, f"sess_{i}")).status_code == 200
+
+    async def _effect() -> dict:
+        async with session_scope() as db:
+            await group_repo(db, 1)
+            pr = (await db.execute(select(PullRequest))).scalar_one()
+            pr.state, pr.new_hash = "merged", fixes.file_hash(merged)
+            pr.issue_id = (await db.execute(select(Issue.id).where(Issue.type == "shortcut"))).scalar_one()
+            await db.flush()
+            return await effect(db, pr)
+
+    for i in range(20, 24):
+        await _send(i, RAW, True, "done")
+    for i, state in enumerate(("off", "waiting", "off", "waiting"), 40):
+        await _send(i, merged, False, state)
+    got = await _effect()
+    assert got["result"] == "not_enough_data" and got["after"]["sessions"] == 0
+    assert any(n.startswith("7 sessions were left out, because AI has not read them") for n in got["notes"])  # and the 3 of `_with_fix`
+    for i in range(50, 54):
+        await _send(i, merged, False, "done")
+    got = await _effect()
+    assert got["result"] == "fixed" and got["after"]["sessions"] == 4 and got["before"]["sessions"] == 4
+
+
 def _rows(hits: int, n: int, model: str = "m", **kw) -> list[dict]:
     return [{"hit": i < hits, "agent": "kiro", "model": model, "kind": "changes files", "outcome": "verified", "credits": 1.0, "turns": 2,
              "corrections": 0, "failed_calls": 0, "others": {}} | kw for i in range(n)]

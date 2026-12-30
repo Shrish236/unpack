@@ -175,3 +175,4 @@ async def test_the_list_of_sessions_can_be_filtered(ana) -> None:
     assert await _days(outcome="verified") == [] and (await ana.web.get("/api/sessions", params={"outcome": "great"})).status_code == 400
     whole = (await ana.web.get("/api/me/export")).json()
     assert whole["login"] == "ana" and len(whole["sessions"]) == 3 and "timeline" not in whole["sessions"][0]
+    assert [[f["type"] for f in s["findings"]] for s in whole["sessions"]] == [[], ["rule_broken"], []] and whole["sessions"][1]["findings"][0]["marked_wrong"] is False

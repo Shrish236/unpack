@@ -63,6 +63,8 @@ def test_untested_edit() -> None:
     assert found(Log().user("go").sh("make test", "3 passed").edit("a.py", "a", "b").end(), "untested_edit")
     assert not found(Log().user("go").edit("a.py", "a", "b").sh("make test", "3 passed").end(), "untested_edit")
     assert not found(Log().user("go").edit("README.md", "a", "b").end(), "untested_edit")
+    assert not found(Log().user("go").edit("a.py", "a", "b").sh("./ci.sh test", "fine").end(), "untested_edit")  # nobody can say that no test ran
+    assert found(Log().user("go").edit("a.py", "a", "b").sh("ls tests", "test_a.py").end(), "untested_edit")
 
 
 @pytest.mark.parametrize(("before", "after", "want"), [

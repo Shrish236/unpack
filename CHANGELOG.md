@@ -7,4 +7,10 @@ What changed for people who use Unpack. For everything else, see the [commits](h
 - Finds skills that the agent should have used: by their description and commands, and with the AI review, no longer by their name alone.
 - The AI review always sees the start and the end of a tool's output, and is told what Unpack left out. It no longer blames the agent for that.
 - The server stores a change before it says so. A page that loaded again at once could still show the old state.
+- Removes a private key also when only a part of it was shown, and more kinds of secrets: tokens of PyPI, DigitalOcean and Slack apps, cookies, and logins for
+  MySQL, Docker and `.netrc`. After the update, your sessions are read and sent once more, so that what was sent before is cleaned too.
+- Knows many more ways to run tests, such as `docker compose exec api pytest`, `just test` and `node --test`. An agent that ran tests in a way
+  that Unpack doesn't know is no longer accused of not having run any.
+- "Did the fix help?" leaves out sessions that AI has not read, if only AI can see the problem. Before, it took them for sessions without the problem.
+- "Download my results" also holds the problems that were found.
 - Unpack is open source, under AGPL-3.0-only. For Apache-2.0 exceptions, see [LICENSING.md](LICENSING.md).

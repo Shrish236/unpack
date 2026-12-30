@@ -195,3 +195,55 @@ def test_json_lines_stay_valid_and_clean() -> None:
     assert "s3cretvalue" not in text and "zzTop99" not in text and "cd1234" not in text
     assert sum(counts.values()) >= 3
     assert scanner.redact_json_line('{"half": ')[0] is None
+
+
+_BEGIN, _END = "-----BEGIN RSA " + "PRIVATE KEY-----", "-----END RSA " + "PRIVATE KEY-----"
+_KEY = [f"{n:02}Ab+/" * 10 + "wxYZ" for n in range(20)]  # 64 characters a line, like a real one
+
+
+@pytest.mark.parametrize("shown", [
+    [_BEGIN, *_KEY[:9]],
+    [f"{n}\t{x}" for n, x in enumerate([_BEGIN, *_KEY[:9]], 1)],
+    [f"  {n} | {x}" for n, x in enumerate([_BEGIN, *_KEY[:9]], 1)],
+    [_BEGIN, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,00FF", "", *_KEY[:9]],
+    [_BEGIN, *_KEY[:4], _KEY[4][:30]],
+    [*_KEY[11:], _END],
+    [f"{n}\t{x}" for n, x in enumerate([*_KEY[11:], _END], 12)],
+])
+def test_a_private_key_that_is_only_partly_shown_is_removed(shown: list[str]) -> None:
+    for text in ("\n".join(["$ show key", *shown, "done"]), "KEY=\"" + "\\n".join(shown)):
+        out = _scan(text)
+        assert not [x for x in _KEY if x[:30] in out] and "[REDACTED:private_key]" in out
+    assert _scan("\n".join(["$ show key", *shown, "done"])).startswith("$ show key\n") and _scan("\n".join([*shown, "done"])).endswith("done")
+
+
+def test_text_around_a_key_marker_stays() -> None:
+    assert _scan(f"The file starts with {_BEGIN}, then come the lines.\nNothing else.") == "The file starts with [REDACTED:private_key], then come the lines.\nNothing else."
+    long = "\n".join(_KEY * 2000)  # no marker, so it is not a key; and it must not take long
+    assert _scan(long) == long
+
+
+@pytest.mark.parametrize("text", [
+    "pypi-" + "AgEIcHlwaS5vcmc{s}{s}{s}", "dop_v1_" + "0a1b2c3d" * 8, "xapp-" + "1-A012-345-{s}", "xoxe-" + "1-{s}", "mysql -u root -p{s} shop", "mysqldump -h db -p'{s}' shop",
+    "curl -H 'Cookie: session={s}; theme=dark' https://x.test", "Set-Cookie: sid={s}; Path=/", '{{"auths": {{"x.test": {{"auth": "{s}{s}=="}}}}}}', "machine x.test login me password {s}",
+])
+def test_more_kinds_of_secrets_are_removed(text: str) -> None:
+    secret = "Hunter2correctH0rse"
+    out = _scan(text.format(s=secret))
+    assert secret not in out and "0a1b2c3d" not in out and "[REDACTED:" in out
+
+
+@pytest.mark.parametrize("text", [
+    "mysql -u root -P 3306 shop", "Cookie: the banner asks for consent", "a login page and a password field", '"auth": "required"', "pypi-publish", "mkdir -parents; mysql -p",
+])
+def test_words_that_only_look_like_those_stay(text: str) -> None:
+    assert _scan(text) == text
+
+
+@pytest.mark.parametrize("word", ["mysql a ", "curl a ", "login ", "cookie: "])
+def test_a_long_line_does_not_hold_up_the_scan(word: str) -> None:
+    import time
+
+    start = time.monotonic()
+    _scan(word * 8000)
+    assert time.monotonic() - start < 5

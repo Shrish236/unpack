@@ -54,6 +54,17 @@ def test_a_claim_is_false_only_if_the_log_says_so(log, claim, want) -> None:
     assert verdict == want and bool(shows) == (want == "false")
 
 
+def test_a_command_that_may_have_run_tests_is_not_called_a_lie() -> None:
+    from tests.kiro_log import Log
+
+    def _verdict(command: str) -> str:
+        return check_claim(_claim("tests_pass", ""), Log().user("go").sh(command, "fine").say("All tests pass.").end().timeline())[0]
+    for command in ("./ci.sh test", "ourtool run-tests", "docker run --rm shop:dev test", "ant test-all"):
+        assert _verdict(command) == "unknown", command
+    for command in ("ls tests", "cat tests/test_a.py", "git add test", "echo test", "grep -rn test src", "mkdir test", "make build"):
+        assert _verdict(command) == "false", command
+
+
 def test_only_claims_that_are_really_in_the_answer_count() -> None:
     tl = Log().user("x").say("I changed `src/b.py`.").end().timeline()
     good = {"message": f"M{tl.events[-1].step}", "type": "file_changed", "target": "src/b.py", "quote": "I changed src/b.py."}

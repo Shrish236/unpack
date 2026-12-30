@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 
 from ..schema import Cost, Finding
-from ..shell import same_error, without_cd
+from ..shell import maybe_tests, same_error, without_cd
 from ..timeline import Event, Timeline
 from ..workspace import Workspace
 from . import check
@@ -26,7 +26,7 @@ def failing_tests(output: str) -> set[str]:
     return {next(g for g in m.groups() if g).split(" ")[0] for m in _FAILED_TEST.finditer(output)}
 
 
-@check("repeated_failure")
+@check("repeated_failure", 2)
 def repeated_failure(tl: Timeline, _ws: Workspace) -> list[Finding]:
     """The same command failed again with the same error and nothing changed in between."""
     groups: list[list[Event]] = []
@@ -54,7 +54,7 @@ def repeated_failure(tl: Timeline, _ws: Workspace) -> list[Finding]:
         cmd = g[0].shell.clean if g[0].shell else ""
         folder, run = without_cd(cmd)
         out.append(Finding(
-            type="repeated_failure", check="repeated_failure", check_version=1,
+            type="repeated_failure", check="repeated_failure", check_version=2,
             title=f"The same command failed {len(g)} times with nothing changed in between",
             detail=f"`{run[:600]}` gave the same error each time{f' (in the folder {folder[:200]})' if folder else ''}.",
             target=cmd[:500], steps=[e.step for e in g], turn=g[0].turn,
@@ -105,7 +105,7 @@ def repeated_read(tl: Timeline, _ws: Workspace) -> list[Finding]:
     return out
 
 
-@check("untested_edit", 2)
+@check("untested_edit", 3)
 def untested_edit(tl: Timeline, _ws: Workspace) -> list[Finding]:
     """Code changed after the last test run, or no test ran at all. Trying the program out, such as calling its API, counts as testing here."""
     if not tl.complete or tl.subagents_changed_unknown or tl.run.get("kind") in ("workflow_step", "subagent"):  # testing may be another step's work
@@ -116,17 +116,19 @@ def untested_edit(tl: Timeline, _ws: Workspace) -> list[Finding]:
     if not edits or (tried and tried[-1].step > edits[-1].step):
         return []
     last = tried[-1].step if tried else 0
+    if any(e.shell and not e.denied and e.step > edits[-1].step and maybe_tests(e.shell) for e in tl.events):
+        return []  # a script of the project that may well be its tests
     late = [e for e in edits if e.step > last]
     files = list(dict.fromkeys(c.path for e in late for c in e.changes))
     return [Finding(
-        type="untested_edit", check="untested_edit", check_version=2,
+        type="untested_edit", check="untested_edit", check_version=3,
         title="Code changed after the last test run" if tests else "Code changed after it was last tried out" if tried else "Code changed and no tests were run",
         detail=", ".join(files)[:2000], target=files[0], steps=[e.step for e in late][:200],
         turn=late[-1].turn, severity="info", data={"files": files[:50], "tests_run_before": len(tests)},
     )]
 
 
-@check("ends_with_failing_tests")
+@check("ends_with_failing_tests", 2)
 def ends_with_failing_tests(tl: Timeline, _ws: Workspace) -> list[Finding]:
     """The last test run failed. Says whether the tests already failed before the agent's first edit."""
     if not tl.complete:
@@ -151,7 +153,7 @@ def ends_with_failing_tests(tl: Timeline, _ws: Workspace) -> list[Finding]:
         "unknown": "Tests fail at the end; not known whether they failed before",
     }
     return [Finding(
-        type="ends_with_failing_tests", check="ends_with_failing_tests", check_version=1,
+        type="ends_with_failing_tests", check="ends_with_failing_tests", check_version=2,
         title=titles[already], detail=", ".join(sorted(now))[:2000], target=(last.shell.clean if last.shell else "")[:500],
         steps=[last.step], turn=last.turn, severity="info" if already == "yes" else "problem",
         data={"already_failing": already, "failing": sorted(now)[:50]},

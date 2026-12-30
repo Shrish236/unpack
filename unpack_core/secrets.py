@@ -9,6 +9,16 @@ import re
 from pathlib import Path
 from typing import Any
 
+# A key can be cut off by `head` or by the agent itself, so its lines are also known by what stands next to them: a line of
+# base64, maybe with a line number or an escaped line break before it. Nothing here goes back (`*+`), so long texts stay quick.
+_KEY_GAP = r"(?:\\+[rn]|[\s\"',|:>→]|\d{1,6}(?=\s*[\t|:→]))"
+_KEY_START = r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+_KEY_HEADER = r"(?:Proc-Type|DEK-Info): (?:[^\n\\])*+"
+_KEY_LINE = r"[A-Za-z0-9+/]{16,}+=*+"
+# The same, read backwards from the END line.
+_KEY_BEFORE_END = re.compile(r"(?:(?:[rn]\\+|[\s\"',|:>→]|(?<=[\t|:→ ])\d{1,6}(?=[rn]\\|[^A-Za-z0-9+/]|$))*+=*+(?:(?![rn]\\)[A-Za-z0-9+/]){16,}+)++")
+_KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
+
 # Specific secret patterns checked before generic assignments/entropy.
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
@@ -17,7 +27,7 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
         ),
     ),
-    ("private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("private_key", re.compile(rf"{_KEY_START}(?:{_KEY_GAP}*+(?:{_KEY_HEADER}|{_KEY_LINE}))*+")),
     (
         "connection_string",
         re.compile(
@@ -39,7 +49,9 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("sendgrid_key", re.compile(r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}")),
     ("google_oauth", re.compile(r"\b(?:GOCSPX-[A-Za-z0-9_\-]{20,}|ya29\.[A-Za-z0-9_\-]{20,})")),
     ("slack_webhook", re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}")),
-    ("slack_token", re.compile(r"\bxox[baprs]-[0-9A-Za-z\-]{10,64}\b")),
+    ("slack_token", re.compile(r"\b(?:xox[abeoprs]|xapp)-[0-9A-Za-z.\-]{10,}")),
+    ("pypi_token", re.compile(r"\bpypi-[A-Za-z0-9_\-]{32,}")),
+    ("digitalocean_token", re.compile(r"\bdo[opr]_v1_[a-f0-9]{64}\b")),
     ("stripe_key", re.compile(r"\b(?:sk|pk|rk)_(?:test|live)_[0-9A-Za-z]{24,}\b")),
     (
         "jwt",
@@ -73,7 +85,11 @@ AUTH_HEADER_RE = re.compile(
     r"(?P<val>(?=[A-Za-z0-9._~+/=\-]*\d)[A-Za-z0-9._~+/=\-]{8,})"
 )
 BEARER_RE = re.compile(r"(?i)(\bbearer\s+)(?P<val>[A-Za-z0-9._~+/=\-]{16,})")
-CURL_USER_RE = re.compile(r"(\bcurl\b[^\n|;&]*?\s(?:-u|--user)[ =]*[\"']?[^\s:\"']+:)(?P<val>[^\s\"']+)")
+CURL_USER_RE = re.compile(r"(\bcurl\b[^\n|;&]{0,2000}?\s(?:-u|--user)[ =]*[\"']?[^\s:\"']+:)(?P<val>[^\s\"']+)")
+MYSQL_PASSWORD_RE = re.compile(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]{0,300}?\s-p[\"']?)(?P<val>[^\s\"']{4,})")
+NETRC_RE = re.compile(r"(\blogin\s+\S+\s+password\s+)(?P<val>\S{4,})")
+COOKIE_RE = re.compile(r"(?i)(\bcookie:\s*)(?P<val>[\w.\-]+=[^\n\"'\\]{4,})")
+DOCKER_LOGIN_RE = re.compile(r"(\\*\"auth\\*\"\s*:\s*\\*\")(?P<val>[A-Za-z0-9+/]{16,}={0,2})(?=\\*\")")
 URL_LOGIN_RE = re.compile(r"(\b[a-z][a-z0-9+.\-]*://)(?P<val>[^\s/@'\"`<>]+)(?=@[A-Za-z0-9\[])", re.IGNORECASE)
 _CODE_VALUE_RE = re.compile(
     r"^(?:\$|%|<|\{|\[|\*+$|x+$|\.{3})|[(\[]|^[A-Za-z_]\w*(?:\.\w+)+$|^(?:str|string|bool|int|bytes|any|optional)\b",
@@ -228,6 +244,16 @@ class SecretScanner:
             text, n = pattern.subn(f"[REDACTED:{kind}]", text)
             _bump(kind, n)
 
+        if end := _KEY_END.search(text):  # only the last part of a key was shown
+            done, rest = "", text
+            while end:
+                body = _KEY_BEFORE_END.match(rest[: end.start()][::-1])
+                done += rest[: end.start() - (len(body[0]) if body else 0)] + "[REDACTED:private_key]"
+                rest = rest[end.end() :]
+                _bump("private_key")
+                end = _KEY_END.search(rest)
+            text = done + rest
+
         # 2. Exact values from repo .env* files
         for secret in self.env_file_secrets:
             if secret in text:
@@ -258,7 +284,9 @@ class SecretScanner:
 
         text = AUTH_HEADER_RE.sub(_hide("auth_header"), text)
         text = BEARER_RE.sub(_hide("auth_header"), text)
-        text = CURL_USER_RE.sub(_hide("login"), text)
+        text = COOKIE_RE.sub(_hide("cookie"), text)
+        for login in (CURL_USER_RE, MYSQL_PASSWORD_RE, NETRC_RE, DOCKER_LOGIN_RE):
+            text = login.sub(_hide("login"), text)
 
         def _url_login(match: re.Match[str]) -> str:
             val = match.group("val")
