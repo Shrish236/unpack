@@ -1,6 +1,6 @@
-# tests
+# tests: rules
 
-[README.md](README.md) says what each folder tests and how the stored files work. This file says how to write a test here.
+Layout and commands: [CLAUDE.md](CLAUDE.md). How the stored files work: [README.md](README.md).
 
 ## Which kind of test
 
@@ -11,7 +11,7 @@ Take the cheapest one that would have caught the bug.
 | A fixed check | `test_checks.py` | `Log` from `kiro_log.py`: `Log().user("go").sh("make test", "3 passed").end()` |
 | The converter | `test_kiro_atif.py` | Records as Kiro writes them |
 | A question to an AI, or the check of its answer | `test_turns.py`, `test_problems.py`, `test_reports.py` | A function in place of the AI |
-| What the laptop sends for a whole session | `mocks/sessions` | A stored session with stored answers, see `replay.py` |
+| What the CLI sends for a whole session | `mocks/sessions` | A stored session with stored answers, see `replay.py` |
 | A command | `test_commands.py`, `test_cli.py` | The fixtures `home` and `repo` from `laptop.py` |
 | A route, a job or a table | `server/` | `ana`, `ben`, `eve` and `anon` from `server/conftest.py`; `ai` and `github` from `server/stand_ins.py` |
 | Several parts at once | `e2e/test_product.py` | The real programs; only Kiro and GitHub are made up |

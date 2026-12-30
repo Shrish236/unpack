@@ -107,7 +107,7 @@ def write_session(kiro: Path, repo: Path, mock: dict[str, Any], age: float = 100
 
 
 def run(home: Path, mock: dict[str, Any], **settings: Any) -> tuple[dict[str, Any], list[str], Path]:
-    """The real laptop program reads the session, with the stored answers in place of an AI. Returns what it would send,
+    """The real CLI reads the session, with the stored answers in place of an AI. Returns what it would send,
     the kinds of questions it asked, and the repository."""
     mock = json.loads(json.dumps(mock).replace("{SECRET}", SECRET))
     repo = make_repo(home / "shop", mock["files"])

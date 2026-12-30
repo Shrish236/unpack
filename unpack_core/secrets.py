@@ -1,4 +1,4 @@
-"""Finds and removes secrets from text and JSON. Runs on the laptop, and again on the server."""
+"""Finds and removes secrets from text and JSON. Runs in the CLI, and again on the server."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-# The laptop program
+# CLI
 
 Watches the sessions of your [agentic harness](../docs/harnesses.md), checks them on this machine and sends the results to an Unpack server. Installed
 with the command shown on your server's website.

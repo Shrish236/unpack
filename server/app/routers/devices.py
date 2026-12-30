@@ -1,4 +1,4 @@
-"""Laptop sign-in: the OAuth 2.0 device grant (RFC 8628) with rotating refresh tokens."""
+"""CLI sign-in: the OAuth 2.0 device grant (RFC 8628) with rotating refresh tokens."""
 
 from __future__ import annotations
 

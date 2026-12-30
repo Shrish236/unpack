@@ -1,6 +1,6 @@
 # Commands
 
-The installer puts the program `unpack` on your computer. `unpack --help` lists the commands, `unpack COMMAND --help` explains one, and
+The installer puts the `unpack` CLI on your computer. `unpack --help` lists the commands, `unpack COMMAND --help` explains one, and
 `unpack --version` prints the version. Where a command takes `owner/name`, `.` stands for the repository of the current folder.
 
 ## Every day
@@ -65,7 +65,7 @@ Run these in the folder that you cloned.
 | Command | What it does |
 | --- | --- |
 | `./install.sh --server local` | Install everything on this computer. Run it again after `git pull` to update. |
-| `./install.sh --server https://HOST` | Install the laptop program for your own server |
+| `./install.sh --server https://HOST` | Install the CLI for your own server |
 | `unpack uninstall` | List what goes, ask once, and remove everything Unpack made here, with a local server and its database |
 | `unpack uninstall --keep-data` | Keep the results and settings on this computer |
 | `unpack uninstall --yes` | Don't ask, even if some results were not sent |

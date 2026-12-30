@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -46,16 +47,22 @@ def test_links_between_the_pages_work(page: Path) -> None:
             assert part in heads, f"{page.name}: {link}"
 
 
-RULES = [ROOT / "AGENTS.md", *sorted(p for p in ROOT.glob("*/AGENTS.md"))]
+RULES = [ROOT / "AGENTS.md", *sorted(ROOT.glob("*/AGENTS.md"))]
 
 
-@pytest.mark.parametrize("page", RULES, ids=lambda p: str(p.relative_to(ROOT)))
-def test_the_rules_for_coding_agents_are_found_and_name_real_files(page: Path) -> None:
-    assert (page.parent / "CLAUDE.md").read_text() == "@AGENTS.md\n", "CLAUDE.md only points to AGENTS.md"
-    text = page.read_text()
-    if page.parent == ROOT:
-        for other in RULES[1:]:
-            assert f"]({other.relative_to(ROOT)})" in text, f"AGENTS.md doesn't name {other.relative_to(ROOT)}"
-    named = set(re.findall(r"`([\w./-]*(?:/|\.(?:py|md|tsx?|css|mjs|toml)))`", text)) - {".unpack.yml"}
-    here = (page.parent, page.parent / "app", ROOT, ROOT / "unpack_core/ai", ROOT / "server/app/analysis", ROOT / "web/src/styles")
+@pytest.mark.parametrize("folder", [p.parent for p in RULES], ids=lambda p: p.name)
+def test_the_files_for_coding_agents_are_found_and_name_real_files(folder: Path) -> None:
+    about, rules = (folder / "CLAUDE.md").read_text(), (folder / "AGENTS.md").read_text()
+    assert about.endswith("\n@AGENTS.md\n"), "CLAUDE.md loads the rules at its end"
+    assert "## Layout" in about and "](CLAUDE.md)" in rules, "the layout is in CLAUDE.md, and AGENTS.md says so"
+    if folder == ROOT:
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            missing = [p.parent.name for p in RULES[1:] if f"]({p.parent.name}/{name})" not in (ROOT / name).read_text()]
+            assert not missing, f"{name} doesn't name the file in {missing}"
+        tracked = subprocess.run(["git", "ls-tree", "-d", "--name-only", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+        assert not [d for d in tracked if f"`{d}/`" not in about], "every folder is explained"
+    named = set(re.findall(r"`([\w./-]*(?:/|\.(?:py|md|tsx?|css|mjs|toml|sh)))`", about + rules)) - {".unpack.yml"}
+    inside = {"unpack_core": ("ai", "checks"), "cli": ("kiro",), "server": ("app", "app/analysis", "app/routers", "app/jobs"),
+              "web": ("src", "src/pages", "src/styles", "tests"), "docs": ("images",), "tests": ("server", "e2e")}
+    here = [folder, ROOT, *(folder / d for d in inside.get(folder.name, ()))]
     assert not {n for n in named if not any((h / n).exists() for h in here)}

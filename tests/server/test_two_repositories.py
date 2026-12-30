@@ -1,4 +1,4 @@
-"""Sessions of an agent that is kept in one repository and works in another. The laptop's part is in tests/test_two_repositories.py."""
+"""Sessions of an agent that is kept in one repository and works in another. The CLI's part is in tests/test_two_repositories.py."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def two(home):
 
 
 def made(home, opened: list, log: Log, sid: str, day: int = 3, **meta: Any) -> dict:
-    """What the real laptop program sends for a session."""
+    """What the real CLI sends for a session."""
     log.meta["createdAt"] = days_ago(day)
     body, _ = run(home, write(home, opened, log, sid, **meta))
     shutil.rmtree(home / "state")

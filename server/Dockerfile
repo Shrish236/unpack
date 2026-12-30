@@ -6,7 +6,7 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-# The program for laptops, which the server hands out
+# The CLI wheel, which the server hands out
 FROM python:3.12-slim AS cli-builder
 WORKDIR /src
 COPY cli/ ./cli/

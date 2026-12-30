@@ -40,7 +40,7 @@ main() {
     rm -rf "$TARGET"
     "$UV" venv --quiet --python ">=3.12" "$TARGET" || fail "Python 3.12 could not be set up."
     "$UV" pip install --quiet --python "$TARGET/bin/python" "$WHEEL" || fail "The install failed."
-    "$TARGET/bin/unpack" --version >/dev/null || fail "The installed program does not start."
+    "$TARGET/bin/unpack" --version >/dev/null || fail "The installed CLI does not start."
     NEW=""
 
     ln -sfn "$TARGET" "$HOME_DIR/current"

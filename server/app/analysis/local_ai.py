@@ -69,7 +69,7 @@ def ask(prompt: str) -> tuple[str, str]:
     """(answer, "") or ("", what went wrong). Blocks, so call it in a thread."""
     problems = []
     for name, binary in agents():
-        # Kiro credits are counted together with the reviews of the laptop program, so one limit holds for both.
+        # Kiro credits are counted together with the reviews of the CLI, so one limit holds for both.
         store = Store() if name == "kiro" else Store(Path(settings.DATA_DIR) / "local-ai-claude.db")
         held = store.reserve(daily_limit(store, settings.DAILY_CREDITS) if name == "kiro" else settings.LOCAL_AI_DAILY_USD, ESTIMATE[name])
         if held is None:

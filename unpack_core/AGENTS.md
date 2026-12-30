@@ -1,17 +1,8 @@
-# unpack_core
+# unpack_core: rules
 
-What the laptop and the server share. It must not import `cli/` or `server/`, nor any library that only the server has; `tests/test_boundaries.py`
-checks that. The license is Apache-2.0.
+Layout and commands: [CLAUDE.md](CLAUDE.md).
 
-## From a log to findings
-
-1. `kiro_transcript.py` and `kiro_atif.py` turn a Kiro log into the common format, ATIF 2.0. What ATIF has no place for lies under `dev.unpack`, see
-   `schema.py`.
-2. `timeline.py` makes one flat list of events from it. `shell.py` has already read what each command did.
-3. `checks/` finds facts with code alone and returns a `Finding` for each.
-4. `ai/` asks narrow questions: `turns.py`, `review.py`, `claims.py` and `problems.py` are Tier 1; `summary.py`, `needed.py` and `unused.py` are Tier 2.
-
-`guidance.py` knows how a rule or skill file loads, `rules.py` turns written rules into tests, and `secrets.py` removes passwords and keys.
+It must not import `cli/` or `server/`, nor any library that only the server has; `tests/test_boundaries.py` checks that.
 
 ## Fixed checks
 
@@ -39,7 +30,7 @@ A new type of finding also needs words elsewhere, or people see its bare name:
 - Every cut uses `cut_mark`, so that the AI doesn't blame the agent for what Unpack left out. Keep the start and the end.
 - A finding by an AI has the confidence `ai_review`, never `measured`. Proof in the log must back it; a problem that only the AI saw also needs a second
   reading that agrees (`confirm` in `review.py`).
-- Raise `PROMPT_VERSION` in `ai/__init__.py` when a changed prompt should be asked again about old sessions. Every laptop then reviews its sessions once
+- Raise `PROMPT_VERSION` in `ai/__init__.py` when a changed prompt should be asked again about old sessions. Every CLI then reviews its sessions once
   more, which costs credits, so collect such changes.
 - A new kind of question needs an entry in `KINDS` of `tests/replay.py` and stored answers.
 

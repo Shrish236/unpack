@@ -1,15 +1,6 @@
-# server: API and worker
+# server: rules
 
-FastAPI, async SQLAlchemy and Postgres. Two programs share the code: the API (`app/main.py`) and the worker (`app/jobs/worker.py`). The license is AGPL-3.0.
-
-| Folder | What it holds |
-| --- | --- |
-| `app/routers/` | The routes, by subject |
-| `app/analysis/` | What happens with results: `ingest.py` stores them, `group.py` counts repeats, `overview.py` and `underneath.py` are Tier 3, `fix.py` suggests, `compare.py` compares before and after |
-| `app/jobs/` | The job queue in Postgres and the worker |
-| `app/github/` | GitHub access and pull requests |
-| `app/deps.py` | Who may see what |
-| `migrations/` | Alembic |
+Layout and commands: [CLAUDE.md](CLAUDE.md).
 
 ## Access
 
@@ -24,7 +15,7 @@ FastAPI, async SQLAlchemy and Postgres. Two programs share the code: the API (`a
 
 - A column with text from a session has the type `Private`, which encrypts it. It can't be searched or sorted in SQL.
 - Never log the text of an error from a job or an AI call, only its type. It could hold private data.
-- Secrets are removed again on arrival, although the laptop has already done it.
+- Secrets are removed again on arrival, although the CLI has already done it.
 - A change to `app/models.py` needs a migration in the same commit, with `downgrade()`. Make it with
   `alembic -c server/alembic.ini revision --autogenerate -m "what changes"`, read it, and run `alembic -c server/alembic.ini upgrade head` and
   `alembic -c server/alembic.ini check`. Never change a migration that is on `main`.

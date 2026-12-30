@@ -1,5 +1,6 @@
-# Unpack Server
+# Server
 
-FastAPI backend, Postgres models/migrations, 3-tier session analysis worker (`analyze_turn` -> `collate_session` -> `synthesize_repo`), read-only stdio MCP server (`server/app/mcp_server.py`), and universal analysis usage ledger (`analysis_llm_runs`).
+FastAPI, async SQLAlchemy and Postgres. The API receives sessions from the CLI and serves the website; the worker groups problems, suggests fixes and
+follows pull requests.
 
-See the root [README.md](../README.md) for setup and architecture details.
+[Run it yourself](../docs/self-hosting.md) · [Run it on a server](../deploy/README.md) · [Layout and commands](CLAUDE.md)

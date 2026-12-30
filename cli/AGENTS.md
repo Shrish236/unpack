@@ -1,18 +1,10 @@
-# cli: the laptop program
+# cli: rules
 
-`unpack` runs in the background on people's own computers, on macOS and Linux. It is small on purpose: it may use `unpack_core/`, but never `server/` or
-a library of the server. The license is Apache-2.0.
+Layout and commands: [CLAUDE.md](CLAUDE.md).
 
-| File | What it does |
-| --- | --- |
-| `main.py` | The commands |
-| `runner.py` | Finds sessions, checks them, asks the AI and queues the results |
-| `store.py` | Local SQLite database: sessions, uploads, AI costs |
-| `uploader.py`, `api.py`, `auth.py` | Sending, HTTP and sign-in |
-| `service.py`, `updater.py`, `local_server.py` | Background service, signed updates, the server on this computer |
-| `kiro/` | Everything about Kiro on this computer: where its sessions are, which repository they belong to, and asking its AI |
+The CLI may use `unpack_core/`, but never `server/` or a library of the server.
 
-## Rules
+## Behaviour
 
 - **Never write to a harness's sessions or to a person's repository.** Both are only read.
 - **Respect the choices.** `unpack ignore`, `unpack only` and `.unpack.yml` count before anything is stored, asked or sent. If a session opened or changed a

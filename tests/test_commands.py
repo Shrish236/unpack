@@ -1,4 +1,4 @@
-"""The commands of the laptop program, its background service, the server on this computer, and older Kiro files."""
+"""The commands of the CLI, its background service, the server on this computer, and older Kiro files."""
 
 from __future__ import annotations
 

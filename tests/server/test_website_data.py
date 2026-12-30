@@ -68,7 +68,7 @@ async def test_the_website_is_tested_with_real_answers(ana, ben, anon, ai, githu
     n = 0
 
     async def _upload(name: str, day: int, body: dict | None = None) -> str:
-        """A stored session, checked by the real laptop program and sent. Returns its id on the server."""
+        """A stored session, checked by the real CLI and sent. Returns its id on the server."""
         nonlocal n
         n += 1
         mock = copy.deepcopy(replay.load(name))

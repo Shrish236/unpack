@@ -1,4 +1,4 @@
-"""What the laptop program calls: upload a session, and fetch its settings."""
+"""What the CLI calls: upload a session, and fetch its settings."""
 
 from __future__ import annotations
 

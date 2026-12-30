@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     MAX_PAYLOAD_UNCOMPRESSED_BYTES: int = 150 * 1024 * 1024
     JOB_STUCK_SECONDS: int = 600
 
-    # The command-line program
+    # The CLI
     MIN_CLI_VERSION: str = "0.2.0"
     CLI_RELEASE_FILE: str = ""  # JSON made by packaging/release.py: version, url, sha256, signature
     CLI_DIR: str = "dist/cli"  # wheels served to the install command

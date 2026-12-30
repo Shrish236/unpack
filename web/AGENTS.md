@@ -1,28 +1,8 @@
-# web: the website
+# web: rules
 
-React 19, Vite and TypeScript, with TanStack Query and hardly anything else. The server hands out the built files. The license is AGPL-3.0.
+Layout and commands: [CLAUDE.md](CLAUDE.md).
 
-| File | What it holds |
-| --- | --- |
-| `src/App.tsx` | Header, and which page belongs to which address |
-| `src/api.ts` | The one request function, and the types of the server's answers |
-| `src/ui.tsx` | Shared pieces and number formats. Look here before you write a new one. |
-| `src/pages/` | The pages |
-| `src/styles/` | `tokens.css` has the colours, sizes and spaces |
-
-```bash
-npm run dev     # needs a server on localhost:8000, or set UNPACK_API
-```
-
-```bash
-npm test        # types, tests and coverage
-```
-
-```bash
-npx vitest run tests/words.test.ts
-```
-
-## Rules
+## Pages
 
 - Load with `useApi` and show it inside `Gate`, which handles loading, errors and "not found". Change things with `useChange`; every page then loads anew.
 - Call the server only through `api()`. It sends the `X-Unpack` header that each change needs.
