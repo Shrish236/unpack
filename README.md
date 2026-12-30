@@ -7,7 +7,7 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB)](pyproject.toml)
 [![TypeScript](https://img.shields.io/badge/website-TypeScript-3178C6)](web/)
 
-Unpack reads the sessions of your coding agent and shows where it went wrong and why. When a problem keeps coming back, it suggests one small change to
+Unpack silently reads the sessions of your coding agent and shows where it went wrong and why. When a problem keeps coming back, it suggests one small change to
 your rules or skills, and then checks whether the change helped.
 
 Unpack is **open source** and free to run yourself. A **hosted version is coming soon**.
