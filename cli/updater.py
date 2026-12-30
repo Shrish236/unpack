@@ -25,7 +25,7 @@ from . import __version__, api
 from .store import Store
 
 log = logging.getLogger("unpack.update")
-RELEASE_KEY = ""  # base64 of the Ed25519 public key; updates are off while it is empty
+RELEASE_KEY = "8TvuAupwovc5o7jue1fg8T2OhgSgwaoIxXSEizbFrvU="  # base64 of the Ed25519 public key; updates are off while it is empty
 MAX_WHEEL = 50_000_000
 MAX_STARTS = 3
 

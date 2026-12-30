@@ -18,6 +18,7 @@ What changed for people who use Unpack. For everything else, see the [commits](h
 - The background program also runs where Linux has no systemd, as in some containers and WSL. Before, the installer said "ready" although nothing ran.
 - The website shows how many credits Unpack used on each of your machines, today and in the last 30 days.
 - When the server is away for long, results that wait to be sent take up at most about 500 MB. Then checking pauses until some of them are sent.
+- The CLI can update itself from the server it is connected to. It installs only what is signed with the release key of Unpack.
 - The installer ends with what Unpack looks at, and how to choose repositories, pause it and remove it.
 - AI reviews and fixes now use the default model of your harness; before, it was always Claude Haiku 4.5. In Kiro the default can cost more credits.
 - You can choose the AI models: `unpack model analysis NAME` for reviewing sessions, `unpack model suggestions NAME` for the suggested fixes.
