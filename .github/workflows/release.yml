@@ -21,6 +21,8 @@ jobs:
       - run: make cli-wheel
       - name: The tag must match the version of the CLI
         run: test -f "dist/cli/unpack_cli-${GITHUB_REF_NAME#v}-py3-none-any.whl"
-      - run: gh release create "$GITHUB_REF_NAME" dist/cli/*.whl dist/cli/SHA256SUMS --verify-tag --generate-notes
+      - name: The notes are the version's part of the changelog
+        run: python3 packaging/notes.py "${GITHUB_REF_NAME#v}" > notes.md
+      - run: gh release create "$GITHUB_REF_NAME" dist/cli/*.whl dist/cli/SHA256SUMS --verify-tag --title "Unpack ${GITHUB_REF_NAME#v}" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}

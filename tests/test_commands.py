@@ -718,3 +718,14 @@ def test_the_cli_holds_a_whole_release_key_and_takes_no_other(tmp_path, monkeypa
     wheel.write_bytes(b"wheel")
     _release(monkeypatch, capsys, "keygen", str(key))
     assert not updater.signature_ok(json.loads(_release(monkeypatch, capsys, "sign", str(key), str(wheel))))
+
+
+def test_release_notes_come_from_the_changelog() -> None:
+    notes = runpy.run_path(str(Path(__file__).parents[1] / "packaging/notes.py"))["notes"]
+    log = "# Changelog\n\n## 1.10.0\n\n- New\n\n## 1.1.0\n\n- One thing\n  on two lines\n- [Docs](docs/a.md), [site](https://x.dev)\n\n## 1.0.0\n\n- Old\n"
+    text = notes("1.1.0", log)
+    assert text.startswith("- One thing on two lines\n- [Docs](https://github.com/unpack-labs/unpack/blob/v1.1.0/docs/a.md), [site](https://x.dev)\n\n")
+    assert "New" not in text and "Old" not in text
+    with pytest.raises(SystemExit, match="says nothing about 1.1"):
+        notes("1.1", log)
+    assert notes(main.__version__, (Path(__file__).parents[1] / "CHANGELOG.md").read_text()), "the version of today can be released"
