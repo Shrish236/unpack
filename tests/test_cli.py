@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -248,6 +249,67 @@ def test_full_disk_keeps_the_queue(home, repo, server, monkeypatch) -> None:
     monkeypatch.setattr(store, "queue_upload", _full)
     Runner(store, server=server.url, settings=OFF).tick()
     assert store.session("sess_1")["state"] == "failed" and len(store.rows("SELECT * FROM uploads")) == 1
+
+
+def test_a_full_list_pauses_and_goes_on_when_there_is_room(home, repo, server, monkeypatch, capsys) -> None:
+    store = Store()
+    _queue(store, server.url, "waits")
+    size = store.rows("SELECT length(body) AS n FROM uploads")[0]["n"]
+    monkeypatch.setattr("cli.store.MAX_WAITING_BYTES", size)
+    write(home, repo, session(), age=1000)
+    run = Runner(store, server=server.url, settings=OFF)
+    assert run.tick() == 0 and store.session("sess_1") is None
+    main.main(["status"])
+    assert "The list is full" in capsys.readouterr().out
+    assert [r["session_id"] for r in store.rows("SELECT * FROM uploads")] == ["waits"], "nothing that waits is thrown away"
+    assert uploader.send_waiting(store, server.url) == (1, "")
+    assert run.tick() == 1 and store.session("sess_1")["state"] == "finished"
+    main.main(["status"])
+    assert "The list is full" in capsys.readouterr().out, "one big result may pass the limit, but no second one comes on top"
+
+
+def test_a_full_list_stops_in_the_middle_and_sync_sends_and_goes_on(home, repo, server, monkeypatch, capsys) -> None:
+    monkeypatch.setattr("cli.store.MAX_WAITING_BYTES", 1)
+    for n in range(3):
+        write(home, repo, session(), f"sess_{n}", age=1000 + n)
+    store = Store()
+    assert Runner(store, server=server.url, settings=OFF).tick() == 1
+    assert main.main(["sync"]) == 0 and "sent 3." in capsys.readouterr().out
+    assert len([p for p in server.puts() if "/sessions/" in p[1]]) == 3
+
+
+def test_a_full_list_asks_no_ai(home, repo, server, monkeypatch) -> None:
+    _fake_kiro(home, ANSWER)
+    store = Store()
+    write(home, repo, session(), age=1000)
+    Runner(store, server=server.url, settings={}).process(home / "kiro/sessions/k1/sess_1", 1, time.time() - 1000, later=True)
+    assert store.session("sess_1")["ai"] == "waiting"
+    monkeypatch.setattr("cli.store.MAX_WAITING_BYTES", 1)
+    Runner(store, server=server.url, settings={}).tick()
+    assert store.session("sess_1")["ai"] == "waiting" and not (home / "asked").exists()
+
+
+def test_a_refused_result_takes_no_space(home, server) -> None:
+    store = Store()
+    _queue(store, server.url, "refused")
+    server.answers = {"/api/v1/sessions": [(422, {"error": {"code": "invalid", "message": "no"}})]}
+    uploader.send_waiting(store, server.url)
+    [row] = store.rows("SELECT dead, length(body) AS n, error FROM uploads")
+    assert (row["dead"], row["n"]) == (1, 0) and "invalid" in row["error"]
+
+
+def test_credits_are_reported_when_they_change(home, server) -> None:
+    store, today = Store(), date.today().isoformat()
+    server.answers = {"/api/v1/credits": [(404, {}), (204, b"")]}
+    uploader.send_credits(store, server.url)  # an older server doesn't know this
+    for _ in range(2):
+        uploader.send_credits(store, server.url)
+    assert [x[3] for x in server.seen] == [{"days": {}}] * 2, "told once, also when nothing was used"
+    store.settle(store.reserve(10, 1), 0.25)
+    with store.tx() as db:
+        db.execute("INSERT INTO ai_spend (day, credits, open, at) VALUES ('2020-01-01', 9, 0, 0)")
+    uploader.send_credits(store, server.url)
+    assert server.seen[-1][3] == {"days": {today: 0.25}}
 
 
 # sign-in

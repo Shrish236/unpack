@@ -93,6 +93,22 @@ async def test_expired_access_and_removed_device(anon, ana) -> None:
     assert (await anon.post("/api/v1/token/refresh", json={"refresh_token": tokens["refresh_token"]})).status_code == 400
 
 
+async def test_credits_used_are_shown_to_the_owner(anon, ana) -> None:
+    tokens = await _signed_in(anon, ana)
+    head = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    async def _shown():
+        return (await ana.web.get("/api/devices")).json()[0]["credits"]
+
+    assert await _shown() is None, "a machine that never said is unknown, not zero"
+    for days in ({"2026-12-01": 1.5}, {"2026-12-01": 2, "2026-12-02": 0.25}):
+        assert (await anon.post("/api/v1/credits", json={"days": days}, headers=head)).status_code == 204
+        assert await _shown() == days
+    for bad in ({"soon": 1}, {"2026-12-01": -1}, {f"2026-01-{n:02}": 1 for n in range(1, 32)} | {"2026-02-01": 1}):
+        assert (await anon.post("/api/v1/credits", json={"days": bad}, headers=head)).status_code == 400
+    assert await _shown() == days
+
+
 async def test_invite_joins_the_team(anon, ana, ben, eve) -> None:
     team = await make_team("Shop", ana)
     made = (await ana.web.post(f"/api/teams/{team}/invites", json={"days": 1})).json()

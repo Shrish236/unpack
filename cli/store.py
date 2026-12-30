@@ -8,7 +8,7 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS ai_spend (id INTEGER PRIMARY KEY, day TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS ai_answers (key TEXT PRIMARY KEY, answer TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS notes (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+MAX_WAITING_BYTES = 500_000_000  # of results that wait to be sent. Then no more sessions are checked until the server has taken some
 OF_REPO = "(lower(repo) = lower(?) OR instr(also, ' ' || lower(?) || ' '))"  # the sessions that a repository has a part in
 
 
@@ -126,6 +127,11 @@ class Store:
     def spent_today(self) -> float:
         return float(self.rows("SELECT coalesce(sum(credits), 0) AS c FROM ai_spend WHERE day = ?", date.today().isoformat())[0]["c"])
 
+    def spent_by_day(self, days: int = 30) -> dict[str, float]:
+        since = (date.today() - timedelta(days=days - 1)).isoformat()
+        rows = self.rows("SELECT day, sum(credits) AS c FROM ai_spend WHERE day >= ? GROUP BY day ORDER BY day", since)
+        return {r["day"]: round(r["c"], 4) for r in rows}
+
     def answer(self, key: str) -> str | None:
         r = self.rows("SELECT answer FROM ai_answers WHERE key = ?", key)
         return r[0]["answer"] if r else None
@@ -149,6 +155,9 @@ class Store:
                 "SET server = excluded.server, body = excluded.body, tries = 0, next_try = 0, error = '', dead = 0, created = excluded.created",
                 (sid, server, body, int(payload["imported"]), time.time()),
             )
+
+    def queue_full(self) -> bool:
+        return bool(self.rows("SELECT coalesce(sum(length(body)), 0) >= ? AS full FROM uploads", MAX_WAITING_BYTES)[0]["full"])
 
     def prune(self, dead_days: int = 14) -> None:
         with self.tx() as db:

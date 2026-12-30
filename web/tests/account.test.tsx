@@ -119,6 +119,14 @@ test("machines can be moved to a team and signed out", async () => {
   expect(screen.getByText("old one").closest("li")).toHaveTextContent("removed on the website");
 });
 
+test("the credits that Unpack used on a machine", async () => {
+  const [d] = recorded<Device[]>("devices");
+  const ago = (n: number) => { const t = new Date(); t.setDate(t.getDate() - n); return t.toLocaleDateString("sv"); };
+  open("/machines", { "/api/devices": [{ ...d, credits: { [ago(0)]: 1.5, [ago(29)]: 4, [ago(30)]: 100 } }, { ...d, id: "old", name: "older", credits: null }] });
+  expect((await screen.findByText(d.name)).closest("li")).toHaveTextContent("1.50 today, 5.50 in the last 30 days");
+  expect(screen.getByText("older").closest("li")).toHaveTextContent("unknown");
+});
+
 // Teams
 
 test("making a team", async () => {

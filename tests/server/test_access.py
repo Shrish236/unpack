@@ -99,7 +99,7 @@ SELF = [  # act only on the signed-in person's own data
     ("POST", "/api/join", {"code": "nope"}), ("GET", "/api/device-requests/{code}", None),
     ("POST", "/api/device-requests/{code}", {"approve": True}), ("DELETE", "/api/teams/{team_id}/members/{login}", None),
 ]
-DEVICE = [("PUT", "/api/v1/sessions/{external_id}", {}), ("GET", "/api/v1/cli/config", None), ("POST", "/api/v1/device/logout", None)]
+DEVICE = [("PUT", "/api/v1/sessions/{external_id}", {}), ("GET", "/api/v1/cli/config", None), ("POST", "/api/v1/credits", {"days": {}}), ("POST", "/api/v1/device/logout", None)]
 
 
 def test_the_lists_above_cover_every_route() -> None:
