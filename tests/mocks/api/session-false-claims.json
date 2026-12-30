@@ -252,7 +252,7 @@
   "turns": 1,
   "versions": {
    "checks": {
-    "ends_with_failing_tests": 1,
+    "ends_with_failing_tests": 2,
     "guidance_load_failed": 1,
     "guidance_not_given": 1,
     "guidance_setup": 1,
@@ -261,16 +261,16 @@
     "mcp_failing": 1,
     "missing_tool": 1,
     "outside_limits": 1,
-    "repeated_failure": 1,
+    "repeated_failure": 2,
     "repeated_read": 1,
     "rewritten_later": 1,
     "rule_broken": 1,
     "skill_followed": 2,
     "skill_not_loaded": 3,
-    "untested_edit": 2
+    "untested_edit": 3
    },
    "cli": "0.0.0",
-   "converter": 11,
+   "converter": 12,
    "prompts": 11
   }
  },

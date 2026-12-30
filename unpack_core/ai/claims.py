@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from ..schema import Finding, TurnNote
-from ..shell import read_shell
+from ..shell import maybe_tests, read_shell
 from ..timeline import Event, Timeline
 from . import DATA_NOTE, Ask, BadAnswer, as_data, ask_checked, plain_words
 
@@ -70,7 +70,7 @@ def check_claim(c: dict[str, Any], tl: Timeline) -> tuple[str, str, list[int]]:
     if c["type"] == "tests_pass":
         tests = [e for e in before if e.is_test and e.finished and e.shell]
         if not tests:
-            return ("unknown", "", []) if helpers or any(e.tries_out for e in before) else ("false", NO_TEST, [])
+            return ("unknown", "", []) if helpers or any(e.tries_out or (e.shell and not e.denied and maybe_tests(e.shell)) for e in before) else ("false", NO_TEST, [])
         last = tests[-1]
         result = last.shell.test_result if last.shell else "unknown"
         if result == "failed" and not c.get("whole"):

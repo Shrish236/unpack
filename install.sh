@@ -3,13 +3,13 @@
 #   ./install.sh                          uses the Unpack cloud
 #   ./install.sh --server local           runs everything on this computer: database, server, website
 #   ./install.sh --server https://HOST    uses your own server
-# Also:  --only OWNER/NAME   look at this repository alone (can be repeated)
+# Also:  --harness kiro      don't ask anything; without it, the first install asks for your harness and the AI models
+#        --only OWNER/NAME   look at this repository alone (can be repeated)
 #        --invite CODE       join a team
 #        --port N            with `--server local`: another port than 8000
 # Remove everything again with: unpack uninstall
 set -eu
 
-CLOUD="${UNPACK_CLOUD:-}" # the address of the Unpack cloud, once it is open
 UV_VERSION="0.8.22"
 
 main() {
@@ -23,7 +23,7 @@ main() {
             -h | --help) usage; exit 0 ;;
             --server=*) SERVER="${ARG#*=}" ;;
             --port=*) PORT="${ARG#*=}" ;;
-            --server | --port | --only | --invite)
+            --server | --port | --only | --invite | --harness)
                 [ "$COUNT" -gt 0 ] || fail "$ARG needs a value."
                 case "$ARG" in
                     --server) SERVER="$1" ;;
@@ -33,7 +33,7 @@ main() {
                 shift
                 COUNT=$((COUNT - 1))
                 ;;
-            --only=* | --invite=* | --no-browser) set -- "$@" "$ARG" ;;
+            --only=* | --invite=* | --harness=* | --no-browser) set -- "$@" "$ARG" ;;
             *) fail "$ARG is not known. See ./install.sh --help" ;;
         esac
     done
@@ -41,17 +41,13 @@ main() {
     command -v git >/dev/null || fail "Unpack needs git."
 
     if [ "$SERVER" = local ]; then
-        local_server
+        local_server "$@"
         curl -fsSL --noproxy '*' "http://localhost:$PORT/install.sh" -o "$WORK/cli.sh" || fail "The server does not answer."
         sh "$WORK/cli.sh" --this-computer "$@"
-        say ""
-        say "Unpack is ready: http://localhost:$PORT"
-        say "Your sessions of the last 90 days appear there one by one. \`unpack status\` shows how far it is."
-        say "Update: git pull && ./install.sh --server local      Remove everything: unpack uninstall"
+        say "To update later: git pull && ./install.sh --server local"
         return
     fi
     [ -z "$PORT" ] || fail "--port is only for --server local."
-    SERVER="${SERVER:-$CLOUD}"
     [ -n "$SERVER" ] || fail "The Unpack cloud is not open yet. To run everything on this computer: ./install.sh --server local"
     curl -fsSL "${SERVER%/}/install.sh" -o "$WORK/cli.sh" || fail "$SERVER does not answer."
     sh "$WORK/cli.sh" "$@"
@@ -75,6 +71,8 @@ local_server() {
         fail "Another program uses port $PORT, perhaps an Unpack server you started by hand. Stop it, or add --port 8010."
     fi
     find_uv
+    # Asked before anything is built. 3 means that Unpack can't be used here yet; anything else is left to the setup at the end.
+    "$UV" run --quiet --no-project --python ">=3.12" python -m cli.harness --this-computer "$@" || [ $? -ne 3 ] || exit 1
 
     # Built first. If this fails, a running server stays as it is.
     say "1/4  Building the website"

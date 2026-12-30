@@ -310,4 +310,8 @@ async def export(user: User = Depends(signed_in), db: AsyncSession = DB) -> dict
     """Everything stored about this person's sessions, without the full texts."""
     rows = (await db.execute(select(Session, Repo, Team).join(Repo, Repo.id == Session.repo_id).join(Team, Team.id == Session.team_id)
                              .where(Session.user_id == user.id).order_by(Session.started_at))).all()
-    return json.loads(json.dumps({"login": user.login, "sessions": [_row(*r) | {"summary": r[0].summary} for r in rows]}, default=str))
+    found: dict[int, list[dict[str, Any]]] = {}
+    for f in (await db.execute(select(SessionFinding).join(Session, Session.id == SessionFinding.session_id).where(Session.user_id == user.id).order_by(SessionFinding.id))).scalars():
+        found.setdefault(f.session_id, []).append(f.body | {"marked_wrong": f.marked_wrong})
+    return json.loads(json.dumps({"login": user.login, "sessions": [
+        _row(*r) | {"summary": r[0].summary, "guidance": r[0].guidance, "tools": r[0].tools, "findings": found.get(r[0].id, [])} for r in rows]}, default=str))

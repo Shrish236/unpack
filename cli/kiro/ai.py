@@ -5,19 +5,19 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
-import shutil
 import subprocess
 import threading
 from pathlib import Path
 
 from cli import paths
+from cli.kiro.program import kiro_binary
 from cli.store import Store
 from unpack_core.ai import AIUnavailable
 
 log = logging.getLogger("unpack.ai")
-MODEL = "claude-haiku-4.5"  # the best score for its price on our labelled sessions
+DEFAULT = ""  # the default model of the person's Kiro
+FIRST_MODEL = "claude-haiku-4.5"  # the fixed model of versions before 0.6.0. Its stored answers still count, so an update costs nothing
 DAILY_CREDITS = 100.0
 ANSWERS = 9  # a stored answer is used again for the very same question. A higher number asks everything anew, and costs credits
 AT_ONCE = 4  # questions to Kiro at the same time; with more, Kiro refuses some of them
@@ -42,11 +42,10 @@ def daily_limit(store: Store, default: float = DAILY_CREDITS) -> float:
     return default
 
 
-def kiro_binary() -> str | None:
-    for cand in (os.environ.get("UNPACK_KIRO_BIN"), shutil.which("kiro-cli"), str(Path.home() / ".local" / "bin" / "kiro-cli")):
-        if cand and os.access(cand, os.X_OK):
-            return cand
-    return None
+def analysis_model(store: Store) -> str:
+    """The model that reviews sessions, or DEFAULT. This machine's own choice wins over the server's."""
+    known = json.loads(store.note("settings", "{}"))
+    return str(paths.load_config().get("analysis_model") or known.get("analysis_model") or DEFAULT)
 
 
 def stage_dir() -> Path:
@@ -89,7 +88,7 @@ def run_kiro(binary: str, prompt: str, model: str, timeout: float) -> tuple[str,
     """One question in a new session, which is deleted afterwards. Returns (answer, credits, error, whether it started)."""
     stage = stage_dir()
     cmd = [binary, "chat", "--v3", "--no-interactive", "--trust-workspace", "--output-format", "stream-json",
-           "--agent", AGENT["name"], "--trust-tools=", "--effort", "low", "--model", model]
+           "--agent", AGENT["name"], "--trust-tools=", "--effort", "low", *(["--model", model] if model else [])]
     try:
         res = subprocess.run(cmd, input=prompt.encode(errors="replace").decode(), cwd=stage, capture_output=True, text=True, timeout=timeout, check=False)
         out, err = res.stdout, res.stderr
@@ -111,15 +110,15 @@ def run_kiro(binary: str, prompt: str, model: str, timeout: float) -> tuple[str,
 class KiroAI:
     """`ask(prompt)` for unpack_core.ai. Raises AIUnavailable when no call may or can be made."""
 
-    def __init__(self, store: Store, *, limit: float = DAILY_CREDITS, model: str = MODEL, timeout: float = 150,
+    def __init__(self, store: Store, *, limit: float = DAILY_CREDITS, model: str = DEFAULT, timeout: float = 150,
                  at_limit: str = "today's credit limit is reached", stop: threading.Event | None = None) -> None:
         self.at_limit = at_limit
         self.stop = stop or threading.Event()
         self.store, self.limit, self.model, self.timeout = store, limit, model, timeout
 
     def __call__(self, prompt: str) -> str:
-        key = hashlib.sha256(f"{ANSWERS}|{self.model}|{prompt}".encode(errors="replace")).hexdigest()
-        if (known := self.store.answer(key)) is not None:
+        key, before = (hashlib.sha256(f"{ANSWERS}|{model}|{prompt}".encode(errors="replace")).hexdigest() for model in (self.model, FIRST_MODEL))
+        if (known := self.store.answer(key)) is not None or (self.model == DEFAULT and (known := self.store.answer(before)) is not None):
             return known
         binary = kiro_binary()
         if binary is None:

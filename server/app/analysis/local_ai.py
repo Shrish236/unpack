@@ -14,13 +14,13 @@ import subprocess
 from pathlib import Path
 
 from cli import paths
-from cli.kiro.ai import AGENT, daily_limit, kiro_binary, run_kiro
+from cli.kiro.ai import AGENT, daily_limit, run_kiro
+from cli.kiro.program import kiro_binary
 from cli.store import Store
 
 from ..config import settings
 
 log = logging.getLogger("unpack.ai")
-MODELS = {"kiro": "claude-haiku-4.5", "claude": "sonnet"}
 NAMES = {"kiro": "Kiro", "claude": "Claude Code"}
 ESTIMATE = {"kiro": 0.05, "claude": 0.05}
 
@@ -33,13 +33,22 @@ def claude_binary() -> str | None:
     return None
 
 
+def _wanted() -> tuple[str, ...]:
+    return ("kiro", "claude") if settings.LOCAL_AI == "auto" else (settings.LOCAL_AI,)
+
+
 def agents() -> list[tuple[str, str]]:
     """(name, program) for each agent that may be asked here, best first."""
     if not settings.is_local or settings.LOCAL_AI == "off":
         return []
-    wanted = ("kiro", "claude") if settings.LOCAL_AI == "auto" else (settings.LOCAL_AI,)
     found = {"kiro": kiro_binary, "claude": claude_binary}
-    return [(a, path) for a in wanted if (path := found[a]())]
+    return [(a, path) for a in _wanted() if (path := found[a]())]
+
+
+def model_of(name: str) -> str:
+    """The chosen model, or "" for the agent's own default. A choice is for the first agent only, because each has names of its own."""
+    chosen = paths.load_config().get("suggestion_model") or settings.SUGGESTION_MODEL
+    return str(chosen) if chosen and name == _wanted()[0] else ""
 
 
 def _claude(binary: str, prompt: str, model: str) -> tuple[str, float, str]:
@@ -47,7 +56,7 @@ def _claude(binary: str, prompt: str, model: str) -> tuple[str, float, str]:
     folder = paths.state_dir() / "claude-stage"
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     cmd = [binary, "-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
-           "--disable-slash-commands", "--model", model, "--system-prompt", AGENT["prompt"]]
+           "--disable-slash-commands", *(["--model", model] if model else []), "--system-prompt", AGENT["prompt"]]
     # Started from inside Claude Code, the new session must not take itself for a part of that one.
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID")}
     try:
@@ -75,7 +84,7 @@ def ask(prompt: str) -> tuple[str, str]:
         if held is None:
             problems.append(f"{NAMES[name]}: today's limit is reached")
             continue
-        model = settings.LOCAL_AI_MODEL or MODELS[name]
+        model = model_of(name)
         if name == "kiro":
             text, cost, error, started = run_kiro(binary, prompt, model, settings.LOCAL_AI_TIMEOUT_S)
             cost = cost or (ESTIMATE[name] if started else 0)

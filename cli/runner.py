@@ -50,7 +50,7 @@ from unpack_core.workspace import Workspace, read_repo_facts
 
 from . import __version__, paths
 from .git_info import commit_at, current_branch
-from .kiro.ai import AT_ONCE, DAILY_CREDITS, KiroAI
+from .kiro.ai import AT_ONCE, DAILY_CREDITS, DEFAULT, KiroAI
 from .kiro.given import KINDS, combine
 from .kiro.origins import Origins
 from .kiro.sessions import (
@@ -172,10 +172,11 @@ class Runner:
         if self.settings.get("ai", True) is False:
             return None
         limit = float(self.settings.get("daily_credits", DAILY_CREDITS))
+        model = self.settings.get("analysis_model") or DEFAULT
         # Old sessions may use half of the day's credits, so that today's work is always reviewed.
         if self.ask or not imported:
-            return self.ask or KiroAI(self.store, limit=limit, stop=self._stop)
-        return KiroAI(self.store, limit=limit / 2, at_limit="old sessions may use half of today's credits, and have", stop=self._stop)
+            return self.ask or KiroAI(self.store, limit=limit, model=model, stop=self._stop)
+        return KiroAI(self.store, limit=limit / 2, model=model, at_limit="old sessions may use half of today's credits, and have", stop=self._stop)
 
     def left_out(self, repo: str) -> str:
         """Why a repository is not looked at; empty if it is."""
@@ -290,7 +291,7 @@ class Runner:
                                     imported=int(imported))
 
     def _rest(self) -> str:
-        return f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)}"  # a new day or a new limit ends the rest
+        return f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)} {self.settings.get('analysis_model')}"  # a new day, limit or model ends the rest
 
     def _begin_reviews(self) -> bool:
         """Gives AI finished sessions that wait for it, live ones and those with the most measured problems first. Whether any review is going on."""

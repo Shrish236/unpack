@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import os
 import platform
+import shlex
+import signal
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
+
+from . import paths
 
 OLD = {"Darwin": Path("Library/LaunchAgents/dev.unpack.kiro-watch.plist"), "Linux": Path(".config/systemd/user/unpack-kiro-watch.service")}
 
@@ -152,6 +156,44 @@ def remove(job: Job = AGENT) -> bool:
         _run("systemctl", "--user", "disable", "--now", job.unit)
         path.unlink(missing_ok=True)
         _run("systemctl", "--user", "daemon-reload")
+    return True
+
+
+# Without a service manager, as in a container or in WSL without systemd
+
+
+def _group_file() -> Path:
+    return paths.state_dir() / "background.pid"
+
+
+def start_without_manager() -> None:
+    """Run in the background until the computer restarts. The loop starts `unpack run` again after an update, as a service manager would."""
+    loop = f"while :; do {shlex.join(command())}; sleep 30; done"
+    paths.state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+    proc = subprocess.Popen(["sh", "-c", loop], env={**os.environ, **_environment()}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    _group_file().write_text(str(proc.pid))
+
+
+def stop_without_manager() -> bool:
+    """Stop what start_without_manager started. False if there is nothing."""
+    try:
+        group = int(_group_file().read_text())
+        cmd = Path(f"/proc/{group}/cmdline")
+        ours = not cmd.exists() or shlex.join(command()).encode() in cmd.read_bytes()  # the number may belong to another program by now
+        _group_file().unlink()
+        if not ours:
+            return False
+        os.killpg(group, signal.SIGTERM)
+    except (OSError, ValueError):
+        return False
+    try:
+        for _ in range(100):  # a round that is under way ends first
+            time.sleep(0.1)
+            os.killpg(group, 0)
+        os.killpg(group, signal.SIGKILL)
+    except OSError:
+        pass  # all of it has ended
     return True
 
 

@@ -20,7 +20,7 @@ with open(os.environ["FAKE_KIRO_LOG"], "a", encoding="utf-8") as log:
         log.write("delete\n")
         sys.exit()
     prompt = sys.stdin.read()
-    say("runStarted", model=sys.argv[sys.argv.index("--model") + 1])
+    say("runStarted", model=sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else "auto")
     try:
         text = replay.answer(prompt, [replay.load(n) for n in replay.names()] + [json.loads((replay.MOCKS / "repository.json").read_text())])
         log.write(replay.kind_of(prompt) + "\n")

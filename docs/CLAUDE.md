@@ -8,6 +8,7 @@ Documentation for people who use or run Unpack. The main [README](../README.md) 
 | --- | --- |
 | `how-it-works.md` | The analysis: fixed checks and the three tiers |
 | `commands.md` | Every command and option of the CLI |
+| `configuration.md` | Every setting: what it does and how to change it |
 | `harnesses.md` | Which harnesses work, and what is special to each |
 | `self-hosting.md` | Installing, updating and removing |
 | `privacy.md` | What is stored, and who can see it |

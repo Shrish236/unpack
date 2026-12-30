@@ -95,6 +95,7 @@ def configure(port: int) -> None:
     path = home() / ".env"
     path.touch(mode=0o600)
     path.write_text(f"""# Settings of the Unpack server on this computer. After a change: unpack server restart
+# What each value does, and what else can be set: https://github.com/unpack-labs/unpack/blob/main/docs/configuration.md
 UNPACK_BASE_URL=http://localhost:{port}
 DATABASE_URL=postgresql://unpack:{secrets.token_hex(16)}@localhost:{_free_port(54320)}/unpack
 DATA_DIR={home() / "data"}
@@ -104,6 +105,10 @@ DEV_VIEWER_LOGIN=local
 
 # Kiro credits a day for all AI work together. `unpack ai 200` changes it too.
 DAILY_CREDITS=100
+# AI models: one reviews sessions, one finds patterns and writes the fixes. Empty: the default model of your harness.
+# `unpack model` shows the names, and changes both for one machine.
+ANALYSIS_MODEL=
+SUGGESTION_MODEL=
 # Sessions needed for a problem to count as repeated, and to judge whether a fix worked.
 ISSUE_MIN_SESSIONS=3
 # Who writes the fixes: auto (Kiro, then Claude Code), kiro, claude or off

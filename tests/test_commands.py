@@ -67,6 +67,12 @@ def calls(monkeypatch) -> Calls:
     (["ai", "12.5"], 0, "up to 12.5 Kiro credits", {"ai": True, "daily_credits": 12.5}),
     (["ai", "lots"], 2, "Give `on`, `off`", {}),
     (["ai", "1001"], 2, "Give `on`, `off`", {}),
+    (["model"], 0, "analysis     the default model of Kiro", {}),
+    (["model", "analysis"], 2, "Give the name of a model", {}),
+    (["model", "analysis", "--", "-rf"], 2, "Give the name of a model", {}),
+    (["model", "analysis", "claude-opus-4.5"], 0, "reviewed with claude-opus-4.5", {"analysis_model": "claude-opus-4.5"}),
+    (["model", "analysis", "default"], 0, "reviewed with the default model of Kiro", {}),
+    (["model", "suggestions", "claude-opus-4.5"], 0, "come from claude-opus-4.5", {"suggestion_model": "claude-opus-4.5"}),
     (["days", "30"], 0, "last 30 days", {"import_days": 30}),
     (["days", "all"], 0, "however old", {"import_days": 0}),
     (["days"], 0, "last 90 days", {}),
@@ -318,16 +324,143 @@ def test_a_program_that_fails_is_not_taken_for_a_success() -> None:
     assert service._run("/no/such/program")[0] is False
 
 
+KIRO_OFFERS = {"auto": 1.0, "big": 2.2, "small": 0.4}
+
+
+@pytest.fixture
+def keyboard(monkeypatch):
+    """What a person types in the terminal."""
+    import builtins
+    import io
+
+    real = builtins.open
+
+    def _type(text: str) -> list[int]:
+        opened: list[int] = []
+
+        def _open(name, *a, **k):
+            if name != "/dev/tty":
+                return real(name, *a, **k)
+            opened.append(1)
+            return io.StringIO(text)
+
+        monkeypatch.setattr(builtins, "open", _open)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+        return opened
+    monkeypatch.setattr("cli.harness.offered_models", lambda: KIRO_OFFERS)
+    return _type
+
+
+@pytest.mark.parametrize(("typed", "want"), [
+    ("1\n2\n3\n", {"analysis_model": "big", "suggestion_model": "small"}), ("\n\n\n", {}), ("", {}),
+    ("Kiro\nsmall\n\n", {"analysis_model": "small"}), ("9\n1\n0\nopus\n2\n1\n", {"analysis_model": "big", "suggestion_model": "auto"}),
+])
+def test_setup_asks_once_for_the_harness_and_the_models(server, calls, capsys, keyboard, typed, want) -> None:
+    before = paths.load_config()
+    asked = keyboard(typed)
+    server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}
+    assert main.main(["setup", "--server", server.url, "--this-computer"]) == 0
+    out = capsys.readouterr().out
+    assert out.index("Which agentic harness") < out.index("Which model should review") < out.index("Which model should write")
+    assert "2  Claude Code  (in progress)" in out and out.count("0.4x credits") == 1
+    assert paths.load_config() == before | {"harness": "kiro"} | want
+    assert main.main(["setup", "--server", server.url]) == 0 and asked == [1], "an update doesn't ask again"
+
+
+@pytest.mark.parametrize(("typed", "says"), [("2\n", "still in progress"), ("claude code\n", "still in progress"), ("3\n", "is planned")])
+def test_setup_stops_where_the_harness_is_not_supported(server, calls, capsys, keyboard, typed, says) -> None:
+    before = paths.load_config()
+    keyboard(typed)
+    assert main.main(["setup", "--server", server.url]) == 3
+    out = capsys.readouterr().out
+    assert says in out and "was not installed" in out and "Which model" not in out and "is ready" not in out
+    assert paths.load_config() == before
+    assert main.main(["setup", "--server", server.url, "--harness", "claude-code"]) == 3
+
+
+def test_a_server_elsewhere_chooses_the_model_for_fixes(server, calls, capsys, keyboard) -> None:
+    keyboard("1\n2\n")
+    server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}
+    assert main.main(["setup", "--server", server.url]) == 0
+    out = capsys.readouterr().out
+    assert "should review" in out and "should write" not in out
+
+
+def test_without_a_list_of_models_the_default_is_used(server, calls, capsys, keyboard, monkeypatch) -> None:
+    monkeypatch.setattr("cli.harness.offered_models", dict)
+    keyboard("1\n")
+    server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}
+    assert main.main(["setup", "--server", server.url]) == 0
+    assert "uses the default AI model of Kiro" in capsys.readouterr().out and "analysis_model" not in paths.load_config()
+
+
+@pytest.mark.parametrize("more", [[], ["--harness", "kiro"]])
+def test_without_a_terminal_or_with_the_option_nothing_is_asked(server, calls, capsys, keyboard, more) -> None:
+    if more:
+        assert keyboard("2\n") == []
+    server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}
+    assert main.main(["setup", "--server", server.url, *more]) == 0
+    assert "Which" not in capsys.readouterr().out and paths.load_config()["harness"] == "kiro"
+
+
 def test_setup_start_and_stop(server, calls, capsys, monkeypatch) -> None:
     monkeypatch.setattr(main, "kiro_binary", lambda: None)
     server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}
     assert main.main(["setup", "--server", server.url]) == 0, "an update keeps the sign-in"
     out = capsys.readouterr().out
-    assert "Kiro was not found" in out and "running in the background" in out
+    assert "Kiro was not found" in out and "runs in the background" in out
     assert main.main(["stop"]) == 0 and "Stopped." in capsys.readouterr().out
     assert main.main(["stop"]) == 0 and "not running" in capsys.readouterr().out
+
+
+def test_a_failed_start_is_not_called_ready(server, calls, capsys, monkeypatch) -> None:
+    server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}
     calls.fail = ["enable", "bootstrap"]
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(service.time, "sleep", lambda _: None)
     assert main.main(["start"]) == 1 and "no bus" in capsys.readouterr().out
+    assert main.main(["setup", "--server", server.url]) == 0
+    out = capsys.readouterr().out
+    assert "no bus" in out and "is ready" not in out
+
+
+def test_without_a_service_manager_it_runs_until_it_is_stopped(server, calls, capsys, monkeypatch, tmp_path) -> None:
+    """The stand-in for `unpack run` takes the lock as the real one does."""
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    calls.fail = ["enable"]
+    monkeypatch.setattr(time, "sleep", lambda s: threading.Event().wait(s))  # this one waits for a real program
+    lock = paths.state_dir() / "watch.lock"
+    stand_in = f"import fcntl, time; f = open({str(lock)!r}, 'a'); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(60)"
+    monkeypatch.setattr(service, "command", lambda: [sys.executable, "-c", stand_in])
+    server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}
+    try:
+        assert main.main(["setup", "--server", server.url]) == 0
+        out = capsys.readouterr().out
+        assert "is ready" in out and "After a restart of the computer, run: unpack start" in out and main._locked()
+        assert main.main(["start"]) == 0 and main._locked(), "a second start replaces the first"
+    finally:
+        assert main.main(["stop"]) == 0
+    assert "Stopped." in capsys.readouterr().out and not main._locked()
+    assert main.main(["stop"]) == 0 and "not running" in capsys.readouterr().out
+
+
+def test_a_number_that_now_belongs_to_another_program_is_left_alone(home) -> None:
+    other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        paths.state_dir().mkdir(exist_ok=True)
+        (paths.state_dir() / "background.pid").write_text(str(other.pid))
+        assert not service.stop_without_manager() or platform.system() != "Linux"
+        assert other.poll() is None or platform.system() != "Linux"
+    finally:
+        other.kill()
+
+
+@pytest.mark.parametrize(("more", "says"), [([], "every repository you use Kiro in"), (["--only", "acme/shop"], "looks at acme/shop.")])
+def test_setup_ends_with_what_it_looks_at_and_how_to_change_it(server, calls, capsys, more, says) -> None:
+    server.answers = {"/api/v1/cli/config": [(200, {"ai": True})]}
+    assert main.main(["setup", "--server", server.url, *more]) == 0
+    out = capsys.readouterr().out
+    assert says in out and server.url in out and all(f"unpack {c}" in out for c in ("status", "only --all", "stop", "start", "uninstall"))
 
 
 def test_uninstall_asks_first(home, server, calls, monkeypatch, capsys) -> None:

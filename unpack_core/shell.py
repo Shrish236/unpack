@@ -35,10 +35,13 @@ _INSTALLS = re.compile(
 )
 _TEST_PROGRAMS = re.compile(
     r"^(?:"
-    r"make (?:\S+ )*(?:test|tests|check|test-\S+|unit|unittest)\b"
+    r"(?:make|just|task) (?:\S+ )*(?:test|tests|check|test-\S+|unit|unittest)(?![\w./])"
     r"|(?:python3?(?:\.\d+)? -m )?(?:pytest|py\.test)\b|python3?(?:\.\d+)? -m unittest\b"
     r"|python3? manage\.py test\b|tox\b|nox\b"
-    r"|(?:npm|yarn|pnpm|bun) (?:run )?(?:test|t|e2e|integration|smoke)(?:[:-]\S+)?(?=\s|$)|deno test\b"
+    r"|(?:npm|yarn|pnpm|bun) (?:run )?(?:test|t|e2e|integration|smoke)(?:[:-]\S+)?(?=\s|$)|(?:deno|hatch|flutter|dart|hardhat|forge|terraform|lein|sbt|bazel|bazelisk|composer|php artisan|rails|zig build) (?:run )?test(?:s|:\S+)?(?=\s|$)"
+    r"|(?:npm|yarn|pnpm|bun) (?:workspaces? \S+ |-{1,2}\S+ (?:\S+ )?)+(?:run )?(?:test|e2e|integration|smoke)(?:[:-]\S+)?(?=\s|$)"
+    r"|(?:turbo|nx|lerna)\b.* (?:test|e2e)(?:[:-]\S+)?(?=\s|$)|node\b(?: -\S+)* --test\b|gotestsum\b|ginkgo\b|behave\b|robot\b|rake (?:test|spec)\b"
+    r"|xcodebuild\b.* test\b"
     r"|newman run\b|bru run\b|k6 run\b|hurl\b.* --test\b|(?:schemathesis|st) run\b|dredd\b|tavern-ci\b"
     r"|(?:jest|vitest|mocha|ava|playwright test|cypress run)\b"
     r"|go test\b|cargo (?:test|nextest)\b"
@@ -51,12 +54,13 @@ _NOT_A_RUN = re.compile(r"\s(?:--version|--help|-h|--collect-only|--co|--listTes
 _FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|failing|errors?|failures?)\b|\b(?:Failures|Errors): [1-9]|FAILED \(|"
     r"^FAIL(?:ED)?\b|^--- FAIL|test result: FAILED|BUILD FAIL(?:URE|ED)|make: \*\*\* |"
-    r"Tests:\s+[1-9]\d* failed|npm ERR!|ERROR collecting|INTERNALERROR|There (?:was|were) failing tests",
+    r"Tests:\s+[1-9]\d* failed|^(?:#|ℹ) fail [1-9]|\*\* TEST FAILED|Some tests failed|npm ERR!|ERROR collecting|INTERNALERROR|There (?:was|were) failing tests",
     re.MULTILINE,
 )
 _PASSED = re.compile(
     r"\b[1-9]\d* (?:passed|passing)\b|^OK(?: \(|$)|^ok\s+\S+|test result: ok|BUILD SUCCESS|"
-    r"Tests:\s+[1-9]\d* passed|Tests run: [1-9]\d*, Failures: 0, Errors: 0|^PASS\b",
+    r"Tests:\s+[1-9]\d* passed|^(?:#|ℹ) pass [1-9]|\*\* TEST SUCCEEDED|All (?:\d+ )?tests passed|Successfully ran target \S*test|"
+    r"\b[1-9]\d* (?:runs|examples|tests)\b.*\b0 failures|^DONE [1-9]\d* tests|\bPASSED in [\d.]+s|Tests run: [1-9]\d*, Failures: 0, Errors: 0|^PASS\b",
     re.MULTILINE,
 )
 _NONE_RAN = re.compile(r"no tests ran|collected 0 items|No tests found|no test files|Ran 0 tests")
@@ -205,6 +209,33 @@ def _own_result(output: str) -> str:
     return "passed" if _TALLY.search(output) or _MARKS.search(output) else "unknown"
 
 
+_IN_CONTAINER = re.compile(r"^(?:docker|podman|docker-compose|podman-compose|nerdctl)\b")
+_CONTAINER_VALUE = re.compile(  # flags that take the next word as their value
+    r"^(?:-[a-zA-Z]*[efuwvplh]|--(?:file|env|env-file|user|workdir|volume|publish|name|project-name|profile|network|entrypoint|label|index|mount|platform|context|host))$")
+
+
+def _inside(words: list[str]) -> list[str]:
+    """What `docker compose exec api pytest` runs in the container: pytest. Empty if it runs nothing there that the text names."""
+    rest, seen = list(words[1:]), False
+    while rest:
+        w = rest.pop(0)
+        if _CONTAINER_VALUE.match(w):
+            rest = rest[1:]
+        elif w.startswith("-") or (w == "compose" and not seen) or (w == "container" and not seen):
+            continue
+        elif not seen:
+            if w not in ("exec", "run"):
+                return []
+            seen = True
+        else:  # the service, container or image
+            break
+    while len(rest) > 2 and rest[0].rsplit("/", 1)[-1] in ("sh", "bash") and re.fullmatch(r"-\w*c", rest[1]):
+        inner = _split(rest[2])
+        parts = _segments(inner[0]) if inner else []
+        rest = parts[-1][1] if parts else []
+    return _strip_wrappers(rest)
+
+
 def _is_own_test(words: list[str]) -> bool:
     name = words[0]
     if name in _RUNS_CODE:
@@ -213,6 +244,12 @@ def _is_own_test(words: list[str]) -> bool:
         return False
     stem = re.sub(r"\.\w+$", "", posixpath.basename(name))
     return bool(name and _TEST_NAME.search(stem) and not _NOT_TEST_NAME.search(stem))
+
+
+def maybe_tests(facts: ShellFacts) -> bool:
+    """A command that names tests as something to run, though no known program does it. Nobody can say then that no test ran."""
+    return any(re.search(r"(?<![\w./-])(?:[\w-]+[:-])?(?:tests?|specs?|e2e)(?:[:-][\w-]+)*(?![\w./-])", s.partition(" ")[2])
+               and s.split()[0] not in _READERS | _SCANNERS | _NO_FILES | {"git", "rm", "cp", "mv", "touch", "sed", "cd"} for s in facts.segments)
 
 
 def _is_request(words: list[str], text: str) -> bool:
@@ -266,8 +303,9 @@ def read_shell(
         if not piped_filter:
             kept = [w for w in words if w not in _QUIET_FLAGS]
             cleaned.append(f"{op} {' '.join(kept)}")
-        if _TEST_PROGRAMS.match(text) and not (
-            _NOT_A_RUN.search(text) and not re.search(r"pytest.* -n ", text)
+        run = " ".join(_inside(words)) if _IN_CONTAINER.match(name) else text
+        if _TEST_PROGRAMS.match(run) and not (
+            _NOT_A_RUN.search(run) and not re.search(r"pytest.* -n ", run)
         ):
             facts.ran_tests = True
             tests_at.append(i)

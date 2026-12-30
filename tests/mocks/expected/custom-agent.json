@@ -9,7 +9,7 @@
   {
    "cause": "guidance_not_followed",
    "check": "repeated_failure",
-   "check_version": 1,
+   "check_version": 2,
    "confidence": "measured",
    "cost": {
     "basis": "after_first_failure",

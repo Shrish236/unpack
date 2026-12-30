@@ -126,15 +126,18 @@ async def effect(db: AsyncSession, pr: PullRequest) -> dict[str, Any]:
     repo = await db.get(Repo, issue.repo_id) if issue is not None else None
     assert issue is not None and repo is not None
     sessions = whole((await db.execute(select(Session).where(touching(issue.repo_id), Session.finished.is_(True)))).scalars())
-    hits = {f.id for f in (await db.execute(
-        select(root.label("id"), SessionFinding.type, SessionFinding.severity, SessionFinding.verdict).join(Session, Session.id == SessionFinding.session_id)
+    cases = [f for f in (await db.execute(
+        select(root.label("id"), SessionFinding.type, SessionFinding.severity, SessionFinding.verdict, SessionFinding.confidence).join(Session, Session.id == SessionFinding.session_id)
         .where(SessionFinding.repo_id == issue.repo_id, SessionFinding.group_key == issue.group_key, SessionFinding.marked_wrong.is_(False))
-    )) if belongs(issue.level, f.type, f.severity, f.verdict)}
+    )) if belongs(issue.level, f.type, f.severity, f.verdict)]
+    hits = {f.id for f in cases}
+    # Where AI had a part in finding the problem, a session that it didn't read says nothing about it.
+    needs_ai = any(f.confidence == "ai_review" or (f.severity != "problem" and f.verdict == "real_problem") for f in cases)
     versions = {h: at for h, at in (await db.execute(select(GuidanceFile.content_hash, GuidanceFile.seen_at).where(
         GuidanceFile.repo_id == issue.repo_id, GuidanceFile.path == pr.path)))}
     new_seen = versions.get(pr.new_hash)
     before, after = [], []
-    unknown = later = 0
+    unknown = later = unread = 0
     for s in sessions:
         if s.guidance is None:
             unknown += 1
@@ -142,6 +145,9 @@ async def effect(db: AsyncSession, pr: PullRequest) -> dict[str, Any]:
         its = guidance_of(s.guidance, s.repo_id, repo).get(pr.path) or {}
         if its.get("not_opened") or (not its and s.repo_id != repo.id):
             unknown += 1  # the agent didn't get this file, so a change of it says nothing about this session
+            continue
+        if needs_ai and s.ai != "done":
+            unread += 1
             continue
         has = its.get("hash")
         row = {
@@ -159,5 +165,7 @@ async def effect(db: AsyncSession, pr: PullRequest) -> dict[str, Any]:
     if out["result"] in ("fixed", "improved") and issue.type == "rule_broken" and not await _rule_still_checked(db, issue, pr):
         out["result"] = "not_enough_data"
         out["notes"].append("The rule now says it in words that code can't check, so a session without the problem proves nothing.")
+    if unread:
+        out["notes"].append(f"{unread} session{'' if unread == 1 else 's'} {'was' if unread == 1 else 'were'} left out, because AI has not read {'it' if unread == 1 else 'them'}, and this problem can't be seen without it.")
     out["left_out"] = {"version_unknown": unknown, "newer_version": later}
     return out
