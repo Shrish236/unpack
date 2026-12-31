@@ -37,5 +37,6 @@ A new type of finding also needs words elsewhere, or people see its bare name:
 ## Converters
 
 - A log that is still growing must give each earlier step the same id again.
-- Raise `CONVERTER_VERSION` in `kiro_atif.py` when more or something else is read from a log. All sessions are then converted once more.
-- A new harness gets a converter of its own that fills the same format. The checks should not need a change.
+- Raise `CONVERTER_VERSION` in `kiro_atif.py` when more or something else is read from a log. All Kiro sessions are then converted once more.
+- A new harness gets a converter of its own that fills the same format, with a version of its own. The checks should not need a change.
+- To add one: the converter here, then a `Harness` in the CLI that calls it. The steps are in [cli/CLAUDE.md](../cli/CLAUDE.md#adding-a-harness).

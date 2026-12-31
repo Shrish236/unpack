@@ -51,3 +51,13 @@ def save_config(**changes: Any) -> dict[str, Any]:
 
 def server_url() -> str:
     return str(os.environ.get("UNPACK_SERVER") or load_config().get("server") or DEFAULT_SERVER).rstrip("/")
+
+
+def is_internal_eval_path(workspace_path: str | Path) -> bool:
+    """Anti-recursion guard: True when a session belongs to Unpack's own headless evaluator."""
+    root = Path(os.path.realpath(str(state_dir())))
+    try:
+        candidate = Path(os.path.realpath(str(Path(workspace_path).expanduser())))
+    except OSError:
+        return False
+    return candidate == root or root in candidate.parents

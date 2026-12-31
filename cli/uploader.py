@@ -9,7 +9,7 @@ import random
 import time
 
 from . import api, auth
-from .store import Store
+from .store import Store, session_id
 
 log = logging.getLogger("unpack.upload")
 MAX_WAIT = 3600.0
@@ -18,7 +18,7 @@ MAX_WAIT = 3600.0
 def send_waiting(store: Store, server: str, limit: int = 50) -> tuple[int, str]:
     """Send what is due, newest live sessions first. Returns (sent, problem)."""
     due = store.rows(
-        "SELECT session_id, tries, created FROM uploads WHERE dead = 0 AND next_try <= ? AND server = ? ORDER BY imported, created DESC LIMIT ?",
+        "SELECT session_id, harness, tries, created FROM uploads WHERE dead = 0 AND next_try <= ? AND server = ? ORDER BY imported, created DESC LIMIT ?",
         time.time(), server, limit,
     )
     sent = 0
@@ -33,7 +33,7 @@ def send_waiting(store: Store, server: str, limit: int = 50) -> tuple[int, str]:
             _mark(store, sid, row["created"], "the stored result is damaged", dead=True)
             continue
         try:
-            auth.authed(server, "PUT", f"/api/v1/sessions/{sid}", payload, zip_body=True, timeout=60)
+            auth.authed(server, "PUT", f"/api/v1/sessions/{session_id(item['harness'], sid)}", payload, zip_body=True, timeout=60)
         except auth.SignedOut:
             return sent, "signed_out"
         except api.Unreachable as exc:

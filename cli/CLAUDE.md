@@ -14,7 +14,9 @@ database, and `uploader.py` sends it when the server can be reached.
 | File | What it does |
 | --- | --- |
 | `main.py` | Commands and options: `build_parser()` and one `cmd_*` function each |
-| `runner.py` | `Runner`: which sessions to look at, the analysis, the queue |
+| `runner.py` | `Runner`: which sessions to look at, the analysis, the queue. It knows harnesses only through `adapter.py` |
+| `adapter.py`, `registry.py` | `Harness`: what each harness fills in; the harnesses that are known and switched on |
+| `where.py` | Which repositories a session worked in, as every harness says it; `.unpack.yml` |
 | `store.py` | `Store`: SQLite with sessions, uploads, AI answers and AI costs |
 | `uploader.py`, `api.py` | Sends results, with retries; HTTP client |
 | `auth.py` | Device sign-in and token storage (key store, or a private file) |
@@ -26,11 +28,23 @@ database, and `uploader.py` sends it when the server can be reached.
 
 | `kiro/` | What it does |
 | --- | --- |
+| `harness.py` | `KiroHarness`: Kiro behind `adapter.py` |
 | `sessions.py`, `formats.py` | Finds Kiro's logs, also those of older versions |
 | `where.py`, `worktrees.py` | Which repositories a session worked in |
 | `given.py`, `origins.py` | Which guidance the agent was given; who or what started the session |
 | `program.py` | Finds `kiro-cli` and the models it offers. Needs Python alone, like `harness.py` |
 | `ai.py` | Asks questions through the user's Kiro sign-in, within the daily credit limit |
+
+## Adding a harness
+
+1. Write its converter in `unpack_core/`, see [unpack_core/AGENTS.md](../unpack_core/AGENTS.md).
+2. Make a folder `cli/<name>/` with a subclass of `Harness` from `adapter.py`. The methods there say what each one gives. `kiro/harness.py` is the example.
+3. Add it to `KNOWN` in `registry.py`. `runner.py` needs no change; `tests/test_harnesses.py` proves that with an invented harness.
+
+A harness is looked at when it is switched on: `harnesses` in the settings file, or else the one chosen at the install. Its id is also the `agent` that the
+server gets. The local database keeps the harness of each session, so two of them may use the same session id. Each has its own converter version.
+
+Not behind the interface yet: the questions of the install (`harness.py`), and the commands in `main.py` that speak of Kiro, its credits and its models.
 
 State is in `~/.local/state/unpack`, settings in `~/.config/unpack/config.json`. `UNPACK_STATE_DIR` and `UNPACK_CONFIG_PATH` move them.
 

@@ -7,16 +7,15 @@ import os
 import re
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from cli.git_info import GitError, get_repo_ref, get_repo_root
 from cli.kiro.origins import in_crew_home
 from cli.kiro.worktrees import Worktrees, looks_like_worktree, main_repo, remote_in
-from cli.paths import state_dir
+from cli.where import Project, read_unpack_yml_mode
 
-_UNPACK_YML_CAPTURE_RE = re.compile(r"^\s*[\"']?capture[\"']?\s*:\s*(.*?)\s*(?:\s#.*)?$", re.IGNORECASE)
+__all__ = ["Project", "read_unpack_yml_mode"]  # moved to cli/where.py, and still found here
 
 
 def get_kiro_home(override: Path | None = None) -> Path:
@@ -27,16 +26,6 @@ def get_kiro_home(override: Path | None = None) -> Path:
     if env:
         return Path(env).expanduser()
     return Path.home() / ".kiro"
-
-
-def is_internal_eval_path(workspace_path: str | Path) -> bool:
-    """Anti-recursion guard: True when a Kiro session belongs to Unpack's own headless evaluator."""
-    root = Path(os.path.realpath(str(state_dir())))
-    try:
-        candidate = Path(os.path.realpath(str(Path(workspace_path).expanduser())))
-    except OSError:
-        return False
-    return candidate == root or root in candidate.parents
 
 
 def session_logs(kiro_dir: Path | None = None) -> list[tuple[Path, int, float]]:
@@ -117,33 +106,6 @@ def resolve_repo_for_workspace(
             continue
         return repo_root, get_repo_ref(repo_root)
     return None, None
-
-
-def read_unpack_yml_mode(repo_root: Path) -> str | None:
-    """Read optional `.unpack.yml` capture mode (`off` | `metadata` | `full`). Any other word counts as `off`: whoever wrote it wanted a limit."""
-    cfg = repo_root / ".unpack.yml"
-    if not cfg.is_file():
-        return None
-    try:
-        for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
-            m = _UNPACK_YML_CAPTURE_RE.match(line)
-            if m:
-                mode = m.group(1).strip("\"' ").lower()
-                return mode if mode in ("metadata", "full") else "off"
-    except OSError:
-        return "off"
-    return None
-
-
-@dataclass(frozen=True)
-class Project:
-    """What a session belongs to."""
-
-    ref: dict[str, Any]  # owner, name, default_branch, remote_url; the owner is "local" without a known remote
-    root: Path | None  # none when the folder is gone, or is no project folder at all
-    kind: str  # "repo": opened in it. "inside": a repository below the folder that was opened. "folder": no git here. "gone". "none".
-    # "worktree": the repository of a worktree that was deleted, so what the agent had there is not known.
-    worktree: str = ""  # the name of the worktree the session was opened in
 
 
 def _git_root(place: Path) -> Path | None:
