@@ -9,13 +9,13 @@ import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from cli.git_info import get_repo_ref
-from cli.kiro.sessions import Project, find_project, get_kiro_home
+from cli.kiro.sessions import find_project, get_kiro_home
 from cli.kiro.worktrees import Worktrees, main_repo
+from cli.where import Other, Project, Where
 from unpack_core.guidance import DEFAULT_AGENTS, Agents
 from unpack_core.kiro_atif import convert_kiro_session
 from unpack_core.shell import with_home
@@ -25,51 +25,6 @@ from unpack_core.timeline import build_timeline
 _PATH = re.compile(r"(?<![\w.:/~-])(?:~|\$HOME|\$\{HOME\})?/[\w.@+-][^\s\"'\\:*?<>|,;()`$\]}]*|(?<![\w./])\.\.(?:/[^\s\"'\\:*?<>|,;()`]+)+")
 _GUIDANCE = re.compile(r"(?:^|/)\.(?:kiro|agents)/|(?:^|/)(?:AGENTS|CLAUDE|README)\.md$")
 MOST_PATHS = 5000
-
-
-@dataclass(frozen=True)
-class Other:
-    """A repository beside the one where the work happened."""
-
-    ref: dict[str, Any]
-    root: Path
-    roots: tuple[str, ...] = ()  # all the folders it was seen in
-    opened: bool = False  # so its steering and skills load
-    changed: int = 0  # files
-    agent: bool = False  # the custom agent comes from here
-    listed: Agents = field(default_factory=dict)  # its files that a custom agent kept elsewhere names, as patterns
-
-    @property
-    def name(self) -> str:
-        return f"{self.ref['owner']}/{self.ref['name']}"
-
-
-@dataclass(frozen=True)
-class Where:
-    project: Project  # where the work happened
-    opened: bool = True  # that is also where the agent was opened, so its steering and skills load
-    others: tuple[Other, ...] = ()
-    agent_repo: str = ""  # the custom agent's home, if it is known
-    agent_unsure: bool = False  # it was found through the session that started this one, so what of it reached the agent isn't known
-    same: tuple[str, ...] = ()  # further folders of the project's repository, such as worktrees
-    root: Path | None = None  # set if paths are to be told from here, and not from the folder that was opened
-
-    @property
-    def name(self) -> str:
-        return f"{self.project.ref['owner']}/{self.project.ref['name']}"
-
-    def without(self, names: set[str]) -> Where:
-        """As if nothing was known of these repositories."""
-        return replace(self, others=tuple(o for o in self.others if o.name not in names), agent_repo="" if self.agent_repo in names else self.agent_repo)
-
-    def places(self) -> dict[str, Any] | None:
-        """For the session's own text, see timeline.py. None if the folder that was opened says it all."""
-        if not self.others and not self.same and self.root is None:
-            return None
-        repos = [{"root": r, "name": o.name} for o in self.others for r in o.roots or (str(o.root),)]
-        repos += [{"root": r, "name": ""} for r in self.same]
-        agent = self.agent_repo if self.agent_repo != self.name else ""
-        return {k: v for k, v in (("root", str(self.root) if self.root else ""), ("home", str(Path.home())), ("agent_repo", agent), ("repos", repos)) if v}
 
 
 class _Repos:

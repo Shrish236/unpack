@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import gzip
-import io
 import json
 import logging
 import subprocess
 import tarfile
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +32,7 @@ from unpack_core.ai.review import (
 from unpack_core.ai.summary import ai_summary, code_summary
 from unpack_core.ai.turns import read_turns
 from unpack_core.checks import check_versions, run_checks
-from unpack_core.guidance import Agents, covers
-from unpack_core.kiro_atif import CONVERTER_VERSION, convert_kiro_session, rfc3339
+from unpack_core.guidance import Agents
 from unpack_core.schema import (
     FINDING_FORMAT,
     Finding,
@@ -43,32 +41,22 @@ from unpack_core.schema import (
     validation_errors,
 )
 from unpack_core.secrets import SecretScanner
-from unpack_core.snapshot import capture_workspace_snapshot
 from unpack_core.strip import without_text
 from unpack_core.timeline import build_timeline
 from unpack_core.workspace import Workspace, read_repo_facts
 
-from . import __version__, paths
+from . import __version__, paths, registry
+from .adapter import KINDS, Harness, Session, outdated
 from .git_info import commit_at, current_branch
-from .kiro.ai import AT_ONCE, DAILY_CREDITS, DEFAULT, KiroAI
-from .kiro.given import KINDS, combine
-from .kiro.origins import Origins
-from .kiro.sessions import (
-    is_internal_eval_path,
-    read_session,
-    read_unpack_yml_mode,
-    session_logs,
-    starter_places,
-)
-from .kiro.where import Other, Where, locate
-from .kiro.worktrees import Worktrees
-from .store import OF_REPO, Store
+from .store import FIRST_HARNESS, OF_REPO, Store, session_key
+from .where import Other, Where, read_unpack_yml_mode
 
 log = logging.getLogger("unpack.runner")
 IDLE_SECONDS = 15 * 60
 OPTED_OUT = "repository opted out"
 IMPORT_DAYS = 90  # `unpack days` changes it
 AI_REST_SECONDS = 10 * 60
+AT_ONCE = 4  # sessions that AI reads at the same time, and questions about one of them
 
 
 def strip_text(findings: list[Finding], summary: SessionSummary) -> None:
@@ -82,34 +70,6 @@ def strip_text(findings: list[Finding], summary: SessionSummary) -> None:
     summary.files_changed, summary.check_ideas, summary.turn_notes = [], [], []
 
 
-def snapshot_at(root: Path, when: float, listed: Agents | None = None) -> dict[str, Any] | None:
-    """Guidance as it was committed at a past time. None when git can't tell."""
-    def _git(*args: str) -> bytes | None:
-        res = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=20, check=False)
-        return res.stdout if res.returncode == 0 else None
-
-    rev = (_git("rev-list", "-1", f"--before={int(when)}", "HEAD") or b"").decode().strip()
-    if not rev:
-        return None
-    names = (_git("ls-tree", "-r", "--name-only", "-z", rev) or b"").decode(errors="replace").split("\0")
-    wanted = [n for n in names if n.startswith((".kiro/agents/", ".kiro/steering/", ".kiro/skills/", ".agents/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")
-              or any(covers(patterns, n) for agent in (listed or {}).values() for patterns in agent.values())]
-    with tempfile.TemporaryDirectory() as tmp:
-        if wanted:
-            data = _git("archive", "--format=tar", rev, "--", *wanted[:300])
-            if data is None:
-                return None
-            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-                tar.extractall(tmp, filter="data")
-        # Personal guidance files have no history, so they are left out rather than guessed. Personal agents may list a skill of the repository.
-        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none/.kiro", agents_dir=Path.home() / ".kiro", listed=listed)
-
-
-def _outdated(item: dict[str, Any]) -> bool:
-    """Noted by a version that didn't say how a file loads (before 0.2.2), or that didn't know every way to a nested skill (before 0.3.11)."""
-    return "loads" not in item or item.get("problem") == "wrong_place"
-
-
 def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
     """The guidance seen first, plus files that appeared later. Edits made during a session don't count against it."""
     out = {**now, "git": first.get("git") or now.get("git"), "agents": {**now.get("agents", {}), **first.get("agents", {})},
@@ -117,7 +77,7 @@ def merge_snapshots(first: dict[str, Any], now: dict[str, Any]) -> dict[str, Any
     for kind in KINDS:
         old = {i["path"]: i for i in first.get(kind, [])}
         fresh = {i["path"]: i for i in now.get(kind, [])}
-        kept = [fresh[p] if _outdated(i) and fresh.get(p, {}).get("content_hash") == i["content_hash"] else i for p, i in old.items()]
+        kept = [fresh[p] if outdated(i) and fresh.get(p, {}).get("content_hash") == i["content_hash"] else i for p, i in old.items()]
         out[kind] = [*kept, *({**i, "came_later": True} for p, i in fresh.items() if p not in old)]
     return out
 
@@ -140,7 +100,7 @@ class NotSendable(ValueError):
 class Runner:
     def __init__(self, store: Store, *, server: str, settings: dict[str, Any] | None = None, kiro_dir: Path | None = None,
                  idle_seconds: float = IDLE_SECONDS, ask: Any = None, focus: str | None = None) -> None:
-        self.store, self.server, self.kiro_dir, self.idle_seconds = store, server, kiro_dir, idle_seconds
+        self.store, self.server, self.idle_seconds = store, server, idle_seconds
         self.settings = settings or {}
         self.ask = ask
         self.focus = focus.lower() if focus else None  # look at this repository alone
@@ -148,10 +108,9 @@ class Runner:
         self.reviews: dict[str, Future[bool]] = {}  # sessions that AI reads now
         self._pool = ThreadPoolExecutor(AT_ONCE, thread_name_prefix="review")
         self._stop = threading.Event()
-        self._no_ai = False  # it could not be used in this round
+        self._no_ai: set[str] = set()  # harnesses whose AI could not be used in this round
         self._repos_of: dict[tuple[str, int], set[str]] = {}
-        self.worktrees = Worktrees(kiro_dir)
-        self.origins = Origins(kiro_dir)
+        self.harnesses = registry.known({FIRST_HARNESS: kiro_dir})
         self.started = float(store.note("first_run") or 0)
         if not self.started:
             self.started = time.time()
@@ -160,23 +119,23 @@ class Runner:
             with store.tx() as db:
                 db.execute("UPDATE sessions SET size = -1 WHERE state = 'failed' OR why = 'not in a git repository' OR id IN (SELECT session_id FROM uploads WHERE dead = 1)")
             store.set_note("version", __version__)
-        reads = f"{CONVERTER_VERSION}.{PROMPT_VERSION}"
-        if store.note("converter") != reads:  # more is read from a session than before, so all are looked at once more
-            with store.tx() as db:
-                db.execute("UPDATE sessions SET size = -1 WHERE state IN ('open', 'finished')")
-            store.set_note("converter", reads)
+        for harness in self.harnesses:
+            reads, note = f"{harness.converter_version}.{PROMPT_VERSION}", _note_of("converter", harness)
+            if store.note(note) != reads:  # more is read from a session than before, so all of this harness are looked at once more
+                with store.tx() as db:
+                    db.execute("UPDATE sessions SET size = -1 WHERE harness = ? AND state IN ('open', 'finished')", (harness.id,))
+                store.set_note(note, reads)
 
     # settings: the user's own file wins over the server's
 
-    def _ai(self, imported: bool) -> Any | None:
+    def _on(self) -> list[Harness]:
+        chosen = registry.switched_on(paths.load_config())
+        return [h for h in self.harnesses if h.id in chosen]
+
+    def _ai(self, harness: Harness, imported: bool) -> Any | None:
         if self.settings.get("ai", True) is False:
             return None
-        limit = float(self.settings.get("daily_credits", DAILY_CREDITS))
-        model = self.settings.get("analysis_model") or DEFAULT
-        # Old sessions may use half of the day's credits, so that today's work is always reviewed.
-        if self.ask or not imported:
-            return self.ask or KiroAI(self.store, limit=limit, model=model, stop=self._stop)
-        return KiroAI(self.store, limit=limit / 2, model=model, at_limit="old sessions may use half of today's credits, and have", stop=self._stop)
+        return self.ask or harness.asker(self.store, self.settings, imported=imported, stop=self._stop)
 
     def left_out(self, repo: str) -> str:
         """Why a repository is not looked at; empty if it is."""
@@ -192,24 +151,22 @@ class Runner:
 
     def to_do(self) -> tuple[int, int]:
         """Sessions not looked at yet, and those that are too old to be."""
-        known = {r["dir"] for r in self.store.rows("SELECT dir FROM sessions")}
-        new = [self.too_old(mtime) for folder, _, mtime in session_logs(self.kiro_dir) if str(folder) not in known]
+        known = {(r["harness"], r["dir"]) for r in self.store.rows("SELECT harness, dir FROM sessions")}
+        new = [self.too_old(mtime) for h in self._on() for folder, _, mtime in h.sessions() if (h.id, str(folder)) not in known]
         return new.count(False), new.count(True)
 
-    def _in_focus(self, folder: Path, size: int) -> bool:
+    def _in_focus(self, folder: Path, size: int, harness: Harness | None = None) -> bool:
         if self.focus is None:
             return True
-        if (folder.name, size) not in self._repos_of:
-            read = read_session(folder)
-            if read is None:
+        harness = harness or self.harnesses[0]
+        key = session_key(harness.id, harness.session_id(folder))
+        if (key, size) not in self._repos_of:
+            session = harness.read(folder)
+            if session is None:
                 return False
-            where = self._locate(folder, *read)
-            self._repos_of[folder.name, size] = {n.lower() for n in (where.name, where.agent_repo, *(o.name for o in where.others)) if n}
-        return self.focus in self._repos_of[folder.name, size]
-
-    def _locate(self, folder: Path, meta: dict[str, Any], lines: list[str], subs: dict[str, list[str]], seen: list[str] | None = None) -> Where:
-        places = [str(p) for p in meta.get("workspacePaths") or [] if p]
-        return locate(places, meta, lines, subs, self.worktrees, lambda: starter_places(folder, meta), seen, self.kiro_dir)
+            where = harness.locate(folder, session, None)
+            self._repos_of[key, size] = {n.lower() for n in (where.name, where.agent_repo, *(o.name for o in where.others)) if n}
+        return self.focus in self._repos_of[key, size]
 
     def _allowed(self, where: Where) -> tuple[Where, str, str]:
         """(what may be looked at, how much of it may be kept, why not). A session holds text of every repository that was opened or
@@ -230,7 +187,7 @@ class Runner:
         """Look once. The fixed checks, which are quick, go through all sessions, the newest first. AI then reads several sessions at the same time.
         Without `wait_for_ai` it goes on reading after this returns."""
         end = time.monotonic() + budget_s
-        self._no_ai = False
+        self._no_ai = set()
         self._reap()
         if self.store.queue_full():
             self.started = time.time()  # what ends meanwhile is looked at later, like the sessions from before the installation
@@ -238,31 +195,32 @@ class Runner:
         if not wait_for_ai:
             self._begin_reviews()
         now = time.time()
-        known = {r["dir"]: r for r in self.store.rows("SELECT id, dir, size, mtime, state, imported, ai FROM sessions")}
+        known = {(r["harness"], r["dir"]): r for r in self.store.rows("SELECT id, harness, dir, size, mtime, state, imported, ai FROM sessions")}
         live, old = [], []
-        for folder, size, mtime in session_logs(self.kiro_dir):
-            if folder.name in self.reviews:
-                continue  # looked at again when that is done
-            row = known.get(str(folder))
-            changed = row is None or row["size"] != size
-            finishing = row is not None and row["state"] == "open" and now - mtime >= self.idle_seconds
-            if not (changed or finishing):
-                continue
-            if row is None and self.too_old(mtime):
-                continue
-            if not self._in_focus(folder, size):
-                continue
-            imported = bool(row["imported"]) if row else mtime < self.started - self.idle_seconds
-            (old if imported else live).append((mtime, folder, size, imported))
+        for harness in self._on():
+            for folder, size, mtime in harness.sessions():
+                if session_key(harness.id, harness.session_id(folder)) in self.reviews:
+                    continue  # looked at again when that is done
+                row = known.get((harness.id, str(folder)))
+                changed = row is None or row["size"] != size
+                finishing = row is not None and row["state"] == "open" and now - mtime >= self.idle_seconds
+                if not (changed or finishing):
+                    continue
+                if row is None and self.too_old(mtime):
+                    continue
+                if not self._in_focus(folder, size, harness):
+                    continue
+                imported = bool(row["imported"]) if row else mtime < self.started - self.idle_seconds
+                (old if imported else live).append((mtime, folder, size, imported, harness))
         done = 0
         if self.settings.get("ai", True) is not False and self.store.rows("SELECT 1 FROM sessions WHERE ai = 'off' AND state = 'finished' LIMIT 1"):
             with self.store.tx() as db:  # AI was turned on again: what was checked without it gets its review
                 db.execute("UPDATE sessions SET ai = 'waiting' WHERE ai = 'off' AND state = 'finished'")
         for group in (live, old):
-            for mtime, folder, size, imported in sorted(group, reverse=True, key=lambda x: x[0]):
+            for mtime, folder, size, imported, harness in sorted(group, reverse=True, key=lambda x: x[0]):
                 if time.monotonic() > end or self.store.queue_full():
                     return done
-                self._safely(folder, size, mtime, imported, later=True)
+                self._safely(folder, size, mtime, imported, True, harness)
                 done += 1
                 if not wait_for_ai:
                     self._begin_reviews()
@@ -284,70 +242,77 @@ class Runner:
         ended = [self.reviews.pop(sid) for sid, job in list(self.reviews.items()) if job.done()]
         return sum(not j.cancelled() and j.result() for j in ended)
 
-    def _safely(self, folder: Path, size: int, mtime: float, imported: bool, later: bool = False) -> None:
+    def _safely(self, folder: Path, size: int, mtime: float, imported: bool, later: bool, harness: Harness) -> None:
         try:
-            self.process(folder, size, mtime, imported, later)
+            self.process(folder, size, mtime, imported, later, harness)
         except Exception as exc:  # one broken session must not stop the others
             why = f"not valid: {exc}" if isinstance(exc, NotSendable) else type(exc).__name__
-            log.warning("session %s could not be analysed: %s", folder.name, why)
-            self.store.save_session(folder.name, dir=str(folder), size=size, mtime=mtime, state="failed", why=why,
+            key = session_key(harness.id, harness.session_id(folder))
+            log.warning("session %s could not be analysed: %s", key, why)
+            self.store.save_session(key, harness=harness.id, dir=str(folder), size=size, mtime=mtime, state="failed", why=why,
                                     imported=int(imported))
 
-    def _rest(self) -> str:
-        return f"{date.today()} {self.settings.get('daily_credits', DAILY_CREDITS)} {self.settings.get('analysis_model')}"  # a new day, limit or model ends the rest
+    def _rest(self, harness: Harness) -> str:
+        return f"{date.today()} {harness.limits(self.settings)}"  # a new day, limit or model ends the rest
+
+    def _resting(self, harness: Harness) -> bool:
+        until, _, why = self.store.note(_note_of("ai_rest", harness)).partition(" ")
+        return self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == self._rest(harness) and time.time() < float(until)
 
     def _begin_reviews(self) -> bool:
         """Gives AI finished sessions that wait for it, live ones and those with the most measured problems first. Whether any review is going on."""
-        until, _, why = self.store.note("ai_rest").partition(" ")
-        resting = self.settings.get("ai", True) is not False and self.ask is None and self.focus is None and why == self._rest() and time.time() < float(until)
-        if self._no_ai or resting or self._stop.is_set() or len(self.reviews) >= AT_ONCE or self.store.queue_full():
+        ready = {h.id: h for h in self._on() if h.id not in self._no_ai and not self._resting(h)}
+        if not ready or self._stop.is_set() or len(self.reviews) >= AT_ONCE or self.store.queue_full():
             return bool(self.reviews)
-        for r in self.store.rows("SELECT id, dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND (? IS NULL OR " + OF_REPO + ") "
-                                 "ORDER BY imported, priority DESC, mtime DESC LIMIT 200", self.focus, self.focus, self.focus):
+        for r in self.store.rows(f"SELECT id, harness, dir FROM sessions WHERE ai = 'waiting' AND state = 'finished' AND harness IN ({', '.join('?' * len(ready))}) "
+                                 "AND (? IS NULL OR " + OF_REPO + ") ORDER BY imported, priority DESC, mtime DESC LIMIT 200",
+                                 *ready, self.focus, self.focus, self.focus):
             if len(self.reviews) >= AT_ONCE:
                 break
             if r["id"] not in self.reviews:
-                self.reviews[r["id"]] = self._pool.submit(self._review_one, Path(r["dir"]))
+                self.reviews[r["id"]] = self._pool.submit(self._review_one, Path(r["dir"]), ready[r["harness"]])
         return bool(self.reviews)
 
-    def _review_one(self, folder: Path) -> bool:
-        row = self.store.session(folder.name)
-        if row is None or self._no_ai or self._stop.is_set():
+    def _review_one(self, folder: Path, harness: Harness) -> bool:
+        key = session_key(harness.id, harness.session_id(folder))
+        row = self.store.session(key)
+        if row is None or harness.id in self._no_ai or self._stop.is_set():
             return False
-        self._safely(folder, row["size"], row["mtime"], bool(row["imported"]))
-        after = self.store.session(folder.name)
+        self._safely(folder, row["size"], row["mtime"], bool(row["imported"]), False, harness)
+        after = self.store.session(key)
         if after is None or after["ai"] != "waiting":
             return True
-        if not self._stop.is_set():  # no credits or no Kiro now; the rest would fare no better
-            self._no_ai = True
-            self.store.set_note("ai_rest", f"{time.time() + AI_REST_SECONDS} {self._rest()}")
+        if not self._stop.is_set():  # no AI now, as without credits; the rest of this harness would fare no better
+            self._no_ai.add(harness.id)
+            self.store.set_note(_note_of("ai_rest", harness), f"{time.time() + AI_REST_SECONDS} {self._rest(harness)}")
         return False
 
-    def process(self, folder: Path, size: int, mtime: float, imported: bool = False, later: bool = False) -> str:
+    def process(self, folder: Path, size: int, mtime: float, imported: bool = False, later: bool = False, harness: Harness | None = None) -> str:
         """Analyse one session as far as it has got, `later` without AI for now. Returns its new state."""
-        self.looked.add(folder.name)
-        sid = folder.name
-        row = self.store.session(sid)
-        base = {"dir": str(folder), "size": size, "mtime": mtime, "imported": int(imported)}
+        harness = harness or self.harnesses[0]
+        sid = harness.session_id(folder)
+        key = session_key(harness.id, sid)
+        self.looked.add(key)
+        row = self.store.session(key)
+        base = {"harness": harness.id, "dir": str(folder), "size": size, "mtime": mtime, "imported": int(imported)}
 
         def _skip(why: str) -> str:
-            self.store.save_session(sid, **base, state="skipped", why=why, ai="")
+            self.store.save_session(key, **base, state="skipped", why=why, ai="")
             with self.store.tx() as db:
-                db.execute("DELETE FROM uploads WHERE session_id = ?", (sid,))
+                db.execute("DELETE FROM uploads WHERE session_id = ?", (key,))
             return "skipped"
 
-        read = read_session(folder)
-        if read is None:
+        session = harness.read(folder)
+        if session is None:
             if time.time() - mtime > 3600:
                 return _skip("unreadable")
             return "new"  # still being created
-        meta, lines, subs = read
-        places = [str(p) for p in meta.get("workspacePaths") or [] if p]
-        if any(is_internal_eval_path(p) for p in places):
+        places = session.places
+        if any(paths.is_internal_eval_path(p) for p in places):
             return _skip("Unpack's own review")
         kept = _kept(row)
-        seen = list(dict.fromkeys([*kept.get("agents_seen", []), *filter(None, [str(meta.get("agentMode") or "")])]))
-        where, mode, why = self._allowed(self._locate(folder, meta, lines, subs, seen))
+        seen = list(dict.fromkeys([*kept.get("agents_seen", []), *filter(None, [session.agent])]))
+        where, mode, why = self._allowed(harness.locate(folder, session, seen))
         project = where.project
         root, ref, repo = project.root, project.ref, where.name
         if why:
@@ -355,37 +320,37 @@ class Runner:
         base["also"] = "".join(f" {n} " for n in sorted({n.lower() for n in (*(o.name for o in where.others), where.agent_repo) if n and n != repo}))
 
         idle = time.time() - mtime >= self.idle_seconds
-        turns = sum('"turn_end"' in x for x in lines)
+        turns = session.turns
         if turns == 0:
             if idle:
                 return _skip("no finished turn")
             # Kept from the very start, before the agent can change its own rules or commit anything.
-            first = self._guidance(kept, where, imported, meta)
-            self.store.save_session(sid, **base, state="open", repo=repo, snapshot=_pack(first, repo, seen))
+            first = self._guidance(harness, kept, where, imported, session)
+            self.store.save_session(key, **base, state="open", repo=repo, snapshot=_pack(first, repo, seen))
             return "open"
         if row is not None and row["state"] == "open" and turns == row["turns"] and not idle:
-            self.store.save_session(sid, **base)
+            self.store.save_session(key, **base)
             return "open"
 
-        parts = self._guidance(kept, where, imported, meta)
-        guidance = combine(where, parts, seen, places[0] if places else "")
-        if guidance is not None:  # Kiro keeps only the agent chosen last, so each one is noted when it is seen
+        parts = self._guidance(harness, kept, where, imported, session)
+        guidance = harness.combine(where, parts, seen, places[0] if places else "")
+        if guidance is not None:  # a log may keep only the agent chosen last, so each one is noted when it is seen
             guidance["agents_seen"] = seen
         scanner = SecretScanner(root)
         for p in dict.fromkeys([*map(Path, places), *(o.root for o in where.others)]):  # each of these folders may hold keys of its own
             if p != root and p.is_dir():
                 scanner.env_file_secrets += SecretScanner(p, include_process_env=False).env_file_secrets
         redactions: dict[str, int] = {}
-        lines, redactions = scanner.redact_value(lines, redactions)
-        subs, redactions = scanner.redact_value(subs, redactions)
+        lines, redactions = scanner.redact_value(session.lines, redactions)
+        subs, redactions = scanner.redact_value(session.subs, redactions)
         clean_guidance = scanner.redact_value(guidance, {})[0] if guidance else None
-        meta = scanner.redact_value(meta, {})[0]
+        clean = replace(session, meta=scanner.redact_value(session.meta, {})[0], lines=lines, subs=subs)
         git = (guidance or {}).get("git") or {}
         repo_info = {"remote_url": _public_url(ref.get("remote_url")), "commit": git.get("commit"),
                      "branch": scanner.redact_value(git.get("branch"), {})[0] if git.get("branch") else None,
-                     "worktree": project.worktree, "origin": self.origins.of(sid, meta), "places": where.places()}
+                     "worktree": project.worktree, "origin": harness.started_by(clean), "places": where.places()}
 
-        text = convert_kiro_session(session_meta=meta, lines=lines, sub_executions=subs, guidance=clean_guidance, repo=repo_info)
+        text = harness.convert(clean, clean_guidance, repo_info)
         tl = build_timeline(text)
         facts = read_repo_facts(root) if root and not imported and project.kind != "worktree" else {}  # an old session saw other files
         there = {o.name: read_repo_facts(o.root) for o in where.others} if facts else {}
@@ -396,7 +361,7 @@ class Runner:
         state, ai = ("finished" if idle else "open"), ""
         if idle:
             answers = self.store.answers()
-            findings, summary, ai = self._review(tl, ws, findings, summary, imported, later)
+            findings, summary, ai = self._review(harness, tl, ws, findings, summary, imported, later)
             if ai == "waiting" and row is not None and (row["state"], row["ai"], row["size"]) == (state, ai, size) and self.store.answers() == answers:
                 return state  # still no AI, so there is nothing new to send
         priority = sum(f.severity == "problem" for f in findings) + (summary.credits or 0) / 100
@@ -411,8 +376,8 @@ class Runner:
         if errors_found := validation_errors(text):
             raise NotSendable(problem_place(errors_found[0]))
         revision = max(int(time.time() * 1000), (row["revision"] if row else 0) + 1)
-        self.store.queue_upload(sid, self.server, {
-            "format": FINDING_FORMAT, "agent": "kiro", "revision": revision, "repo": {
+        self.store.queue_upload(key, self.server, {
+            "format": FINDING_FORMAT, "agent": harness.id, "revision": revision, "repo": {
                 "owner": ref["owner"], "name": ref["name"], "default_branch": ref["default_branch"], "remote_url": repo_info["remote_url"],
             },
             **({"others": [_other(o, there.get(o.name), mode) for o in where.others]} if where.others else {}),
@@ -421,42 +386,38 @@ class Runner:
             "guidance": _guidance_upload(clean_guidance),
             "commands": _commands(facts) if mode == "full" else None,
             "findings": [f.model_dump() for f in findings], "summary": summary.model_dump(),
-            "versions": {"cli": __version__, "converter": CONVERTER_VERSION, "prompts": PROMPT_VERSION, "checks": check_versions()},
+            "versions": {"cli": __version__, "converter": harness.converter_version, "prompts": PROMPT_VERSION, "checks": check_versions()},
             "check_errors": errors, "redactions": redactions,
         })
         self.store.save_session(
-            sid, **base, state=state, why="", repo=repo, turns=turns, ai=ai, priority=priority, revision=revision,
+            key, **base, state=state, why="", repo=repo, turns=turns, ai=ai, priority=priority, revision=revision,
             snapshot=_pack(parts, repo, seen),
         )
         if why := self._allowed(where)[2]:  # chosen while AI was reading
             return _skip(why)
         return state
 
-    def _guidance(self, kept: dict[str, Any], where: Where, imported: bool, meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    def _guidance(self, harness: Harness, kept: dict[str, Any], where: Where, imported: bool, session: Session) -> dict[str, dict[str, Any]]:
         """The rules and skills of each repository that has a part in the session, by its name. Empty when they can't be known."""
         project, parts = where.project, kept.get("parts", {})
         if "" in parts:  # noted by a version before 0.4.0, which knew only the folder that was opened
             opened = where.name if where.opened else next((o.name for o in where.others if o.opened), None)
             parts = {opened: parts[""]} if opened else {}
-        began = None
-        try:
-            began = datetime.fromisoformat(rfc3339(meta.get("createdAt"))).timestamp()
-        except ValueError:
-            pass
-        cwd = next((Path(p).expanduser() for p in meta.get("workspacePaths") or [] if p), None)
+        began = session.created
+        cwd = next((Path(p).expanduser() for p in session.places), None)
         out = {}
         # A folder that is gone may have been another state of the repository, so its rules are not known.
         if project.root and (project.kind in ("repo", "folder") or (project.kind in ("inside", "elsewhere") and cwd and cwd.is_dir())) and not (
                 imported and project.kind == "folder"):
-            out[where.name] = self._had(project.root, parts.get(where.name), imported, began, project.kind != "folder")
+            out[where.name] = self._had(harness, project.root, parts.get(where.name), imported, began, project.kind != "folder")
         for o in where.others:
-            out[o.name] = self._had(o.root, parts.get(o.name), imported, began, False, o.listed if not o.opened and not o.changed else None)
+            out[o.name] = self._had(harness, o.root, parts.get(o.name), imported, began, False, o.listed if not o.opened and not o.changed else None)
         return {k: v for k, v in out.items() if v is not None}
 
-    def _had(self, root: Path, kept: dict[str, Any] | None, imported: bool, began: float | None, note_git: bool,
+    def _had(self, harness: Harness, root: Path, kept: dict[str, Any] | None, imported: bool, began: float | None, note_git: bool,
              listed: Agents | None = None) -> dict[str, Any] | None:
         """One repository's rules and skills as they were."""
-        if imported and kept is not None and "agents" in kept and "own_agents" in kept and all(not _outdated(i) for kind in KINDS for i in kept.get(kind, [])):
+        if imported and kept is not None and harness.complete(kept):
             return kept
         git: dict[str, str | None] = {}
         try:
@@ -466,17 +427,17 @@ class Runner:
             pass
         if imported:
             try:
-                then = snapshot_at(root, began, listed) if began is not None else None
+                then = harness.guidance_at(root, began, listed) if began is not None else None
             except (OSError, subprocess.SubprocessError, tarfile.TarError):
                 then = None
             return then | {"git": git or (kept or {}).get("git") or {}} if then is not None else kept
-        now = capture_workspace_snapshot(root, listed=listed) | {"git": git}
+        now = harness.guidance(root, listed) | {"git": git}
         return merge_snapshots(kept, now) if kept else now
 
-    def _review(self, tl: Any, ws: Workspace, findings: list[Finding], summary: SessionSummary,
+    def _review(self, harness: Harness, tl: Any, ws: Workspace, findings: list[Finding], summary: SessionSummary,
                 imported: bool, later: bool) -> tuple[list[Finding], SessionSummary, str]:
         """Tier 1 and 2 AI. Whatever was answered is kept if the credits run out half-way."""
-        ask = self._ai(imported)
+        ask = self._ai(harness, imported)
         if ask is None:
             return findings, summary, "off"
         if later:
@@ -521,6 +482,11 @@ class Runner:
             return findings, summary, "waiting"
         self.store.set_note("ai_problem", "")
         return findings, summary, "done"
+
+
+def _note_of(name: str, harness: Harness) -> str:
+    """The first harness keeps the name from the time when it was the only one."""
+    return name if harness.id == FIRST_HARNESS else f"{name}:{harness.id}"
 
 
 def _pack(parts: dict[str, dict[str, Any]], repo: str, seen: list[str]) -> bytes | None:

@@ -2,16 +2,43 @@
 
 from __future__ import annotations
 
+import io
 import os
+import subprocess
+import tarfile
+import tempfile
 from pathlib import Path
 from typing import Any
 
-from cli.kiro.where import Where
-from unpack_core.guidance import for_agents
+from cli.adapter import KINDS
+from cli.where import Where
+from unpack_core.guidance import Agents, covers, for_agents
 from unpack_core.shell import with_home
+from unpack_core.snapshot import capture_workspace_snapshot
 from unpack_core.timeline import name_path
 
-KINDS = ("steering", "skills", "repo_docs", "agent_docs")
+
+def snapshot_at(root: Path, when: float, listed: Agents | None = None) -> dict[str, Any] | None:
+    """Guidance as it was committed at a past time. None when git can't tell."""
+    def _git(*args: str) -> bytes | None:
+        res = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=20, check=False)
+        return res.stdout if res.returncode == 0 else None
+
+    rev = (_git("rev-list", "-1", f"--before={int(when)}", "HEAD") or b"").decode().strip()
+    if not rev:
+        return None
+    names = (_git("ls-tree", "-r", "--name-only", "-z", rev) or b"").decode(errors="replace").split("\0")
+    wanted = [n for n in names if n.startswith((".kiro/agents/", ".kiro/steering/", ".kiro/skills/", ".agents/skills/")) or n in ("AGENTS.md", "CLAUDE.md", "README.md")
+              or any(covers(patterns, n) for agent in (listed or {}).values() for patterns in agent.values())]
+    with tempfile.TemporaryDirectory() as tmp:
+        if wanted:
+            data = _git("archive", "--format=tar", rev, "--", *wanted[:300])
+            if data is None:
+                return None
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                tar.extractall(tmp, filter="data")
+        # Personal guidance files have no history, so they are left out rather than guessed. Personal agents may list a skill of the repository.
+        return capture_workspace_snapshot(Path(tmp), kiro_dir=Path(tmp) / "none/.kiro", agents_dir=Path.home() / ".kiro", listed=listed)
 
 
 def combine(where: Where, parts: dict[str, dict[str, Any]], names: list[str], cwd: str) -> dict[str, Any] | None:

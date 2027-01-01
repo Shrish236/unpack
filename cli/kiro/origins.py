@@ -64,7 +64,8 @@ class Origins:
     def _read(self) -> None:
         if self._read_at and time.monotonic() - self._read_at < KEEP_SECONDS:
             return
-        from cli.kiro.sessions import is_internal_eval_path, is_subagent, session_logs
+        from cli.kiro.sessions import is_subagent, session_logs
+        from cli.paths import is_internal_eval_path
 
         self._read_at, old, self._sessions = time.monotonic(), self._sessions, {}
         for folder, _, _ in session_logs(self.kiro_dir):

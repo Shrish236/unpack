@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   priority REAL NOT NULL DEFAULT 0,
   revision INTEGER NOT NULL DEFAULT 0,
   snapshot BLOB,
-  updated REAL NOT NULL DEFAULT 0
+  updated REAL NOT NULL DEFAULT 0,
+  harness TEXT NOT NULL DEFAULT 'kiro'    -- which wrote it; `id` is made from both, see session_key
 );
 CREATE TABLE IF NOT EXISTS uploads (
   session_id TEXT PRIMARY KEY,   -- only the newest result of a session is worth sending
@@ -41,7 +42,8 @@ CREATE TABLE IF NOT EXISTS uploads (
   next_try REAL NOT NULL DEFAULT 0,
   error TEXT NOT NULL DEFAULT '',
   dead INTEGER NOT NULL DEFAULT 0,
-  created REAL NOT NULL
+  created REAL NOT NULL,
+  harness TEXT NOT NULL DEFAULT 'kiro'
 );
 CREATE TABLE IF NOT EXISTS ai_spend (id INTEGER PRIMARY KEY, day TEXT NOT NULL, credits REAL NOT NULL, open INTEGER NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS ai_answers (key TEXT PRIMARY KEY, answer TEXT NOT NULL, at REAL NOT NULL);
@@ -49,6 +51,18 @@ CREATE TABLE IF NOT EXISTS notes (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 MAX_WAITING_BYTES = 500_000_000  # of results that wait to be sent. Then no more sessions are checked until the server has taken some
 OF_REPO = "(lower(repo) = lower(?) OR instr(also, ' ' || lower(?) || ' '))"  # the sessions that a repository has a part in
+FIRST_HARNESS = "kiro"  # everything noted before there were several is from this one
+
+
+def session_key(harness: str, sid: str) -> str:
+    """What a session is stored under. Two harnesses may use the same id. Those of the first one stay as they are, so that
+    an older version of Unpack, which an update can go back to, still finds them."""
+    return sid if harness == FIRST_HARNESS else f"{harness}:{sid}"
+
+
+def session_id(harness: str, key: str) -> str:
+    """The harness's own id, which the server knows the session by."""
+    return key if harness == FIRST_HARNESS else key.removeprefix(f"{harness}:")
 
 
 class Store:
@@ -59,6 +73,9 @@ class Store:
             db.executescript(SCHEMA)
             if "also" not in {r["name"] for r in db.execute("PRAGMA table_info(sessions)")}:  # made by a version before 0.4.0
                 db.execute("ALTER TABLE sessions ADD COLUMN also TEXT NOT NULL DEFAULT ''")
+            for table in ("sessions", "uploads"):
+                if "harness" not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN harness TEXT NOT NULL DEFAULT 'kiro'")
         self.path.chmod(0o600)
 
     @contextmanager
@@ -151,9 +168,9 @@ class Store:
         body = gzip.compress(json.dumps(payload).encode(), 6)
         with self.tx() as db:
             db.execute(
-                "INSERT INTO uploads (session_id, server, body, imported, created) VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE "
+                "INSERT INTO uploads (session_id, server, body, imported, created, harness) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE "
                 "SET server = excluded.server, body = excluded.body, tries = 0, next_try = 0, error = '', dead = 0, created = excluded.created",
-                (sid, server, body, int(payload["imported"]), time.time()),
+                (sid, server, body, int(payload["imported"]), time.time(), payload.get("agent", FIRST_HARNESS)),
             )
 
     def queue_full(self) -> bool:
