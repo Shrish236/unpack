@@ -21,7 +21,7 @@ They need Postgres on `localhost:5432` (user `unpack`, password `unpackpass`), b
 - **`mocks/sessions`**: one session each. It holds what Kiro wrote, the files of the repository, and what the AI answered. Most AI answers were
   recorded from real models, with their slips. The sessions themselves are made up; never store a real one, this repository is public.
 - **`mocks/expected`**: everything that Unpack must make of that session: events, problems, reasons, summary.
-- **`mocks/claude_code`**: real Claude Code logs recorded on a cloud machine, cleaned and checked by `test_claude_code_mocks.py`. See its README for which case each file shows.
+- **`mocks/recordings/claude_code`**: real Claude Code logs recorded on a cloud machine, cleaned and checked by `test_claude_code_mocks.py`. See its README for which case each file shows.
 - **`mocks/api`**: what the server answers to the website. `server/test_website_data.py` checks that the server still says this, and `web/tests` checks that the
   website understands it. So neither side can change alone.
 
