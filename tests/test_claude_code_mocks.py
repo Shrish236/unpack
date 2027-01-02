@@ -15,8 +15,8 @@ PRIVATE = re.compile(
     r"[\w.+-]+@(?!example\.invalid)[\w-]+\.[\w.]+"  # an email address that is not made up
     r"|https?://(?!example\.invalid)"  # a web address that is not made up
     r"|claude\.ai/code|session_[0-9a-z]{8,}"  # links to sessions
-    r"|/(?:Users|home|root)/\w+|/tmp/"  # paths of the machine the sessions were recorded on
-    r"|sk-[a-z0-9_-]{8,}|ghp_\w{8,}|eyj[a-z0-9_.-]{10,}|akia[0-9a-z]{12,}"  # keys and tokens
+    r"|(?<!\w)/(?:Users|home|root)/\w+|(?<!\w)/tmp/"  # paths of the machine the sessions were recorded on
+    r"|(?<![a-z0-9_-])sk-[a-z0-9_-]{8,}|ghp_\w{8,}|eyj[a-z0-9_.-]{10,}|akia[0-9a-z]{12,}"  # keys and tokens
     r"|bearer [a-z0-9]|api[_-]?key\s*[=:]\s*\S|password\s*[=:]"  # keys in text
     r"|You are Claude Code, Anthropic|You are powered by the model"  # the start of the system prompt and of its model text
 )
@@ -49,3 +49,11 @@ def test_every_recorded_line_is_json_and_every_side_file_belongs_to_a_session() 
         parts = path.relative_to(RECORDED).parts
         if len(parts) > 2:  # case/<session id>/... belongs to case/<session id>.jsonl
             assert (RECORDED / parts[0] / f"{parts[1]}.jsonl").exists(), path
+
+
+def test_a_made_up_key_is_caught_but_a_word_ending_in_sk_is_not() -> None:
+    """The key pattern must not match inside words such as task-notification, or it damages good text."""
+    made_up_key = "sk-" + "x" * 12
+    assert PRIVATE.search(f"key {made_up_key} here")
+    assert not PRIVATE.search("<task-notification>")
+    assert not PRIVATE.search("the task-notification tag closes")
