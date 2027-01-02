@@ -1,0 +1,273 @@
+{
+  "v": 1,
+  "by": "00000000-0000-4000-8000-000000000204",
+  "state": {
+    "systemHash": 3015932125,
+    "toolsHash": 1809734725,
+    "cacheControlHash": 2140600544,
+    "toolNames": [
+      "Bash",
+      "Edit",
+      "Glob",
+      "Grep",
+      "Read",
+      "Skill",
+      "ToolSearch",
+      "Write"
+    ],
+    "systemCharCount": 3209,
+    "model": "example-model",
+    "fastMode": false,
+    "globalCacheStrategy": "system_prompt",
+    "betas": [
+      "advanced-tool-use-2025-11-20",
+      "advisor-tool-2026-03-01",
+      "claude-code-20250219",
+      "context-management-2025-06-27",
+      "inline-tools-2026-09-15",
+      "interleaved-thinking-2025-05-14",
+      "mid-conversation-system-clear-at-2026-08-21",
+      "mid-conversation-tool-changes-2026-07-01",
+      "oauth-2025-04-20",
+      "per-turn-control-2026-07-01",
+      "prompt-caching-scope-2026-01-05",
+      "thinking-token-count-2026-05-13"
+    ],
+    "autoModeActive": false,
+    "isUsingOverage": false,
+    "anyDeferLoading": true,
+    "is1hCacheTTL": false,
+    "queryDepth": 4,
+    "cacheDiagnosis": true,
+    "effortValue": "medium",
+    "thinkingMode": "on",
+    "thinkingDisplay": "omitted",
+    "extraBodyHash": 3453367563,
+    "callCount": 3,
+    "prevCacheReadTokens": 14668,
+    "cacheDeletionsPending": false,
+    "buildVersion": "2.1.358",
+    "messageHashes": [
+      1175061840,
+      2679932328,
+      140244581,
+      2249669784,
+      2604092099,
+      489876685,
+      2655214447,
+      25954010
+    ],
+    "sysFoldShape": {
+      "index": 1,
+      "len": 20231,
+      "partCount": 5,
+      "parts": [
+        {
+          "type": "2dc2e985bfd0",
+          "len": 386,
+          "hash": 3160829508
+        },
+        {
+          "type": "ba5285161ba6",
+          "len": 1459,
+          "hash": 734157332
+        },
+        {
+          "type": "9372c470eead",
+          "len": 126,
+          "hash": 2816558044
+        },
+        {
+          "type": "9682657d60ab",
+          "len": 18048,
+          "hash": 3979152527
+        },
+        {
+          "type": "0e87632cd46b",
+          "len": 204,
+          "hash": 3562378528
+        }
+      ]
+    },
+    "perToolHashes": {
+      "Bash": 3727550377,
+      "Edit": 128832739,
+      "Glob": 728387044,
+      "Grep": 1049650475,
+      "Read": 466458327,
+      "Skill": 1750336634,
+      "ToolSearch": 1797984201,
+      "Write": 391314078
+    },
+    "perBlockHashes": [
+      527730265,
+      1301433403
+    ],
+    "perBlockLengths": [
+      62,
+      3147
+    ],
+    "servedFast": false
+  },
+  "outlines": [
+    {
+      "r": "user",
+      "b": [
+        [
+          "text",
+          746,
+          "system_reminder",
+          2229166272
+        ],
+        [
+          "text",
+          314,
+          "plain",
+          73972790
+        ]
+      ]
+    },
+    {
+      "r": "system",
+      "b": [
+        [
+          "text",
+          20456,
+          "plain",
+          1441658785
+        ]
+      ],
+      "p": [
+        [
+          "2dc2e985bfd0",
+          386,
+          3160829508
+        ],
+        [
+          "ba5285161ba6",
+          1459,
+          734157332
+        ],
+        [
+          "9372c470eead",
+          126,
+          2816558044
+        ],
+        [
+          "9682657d60ab",
+          18048,
+          3979152527
+        ],
+        [
+          "0e87632cd46b",
+          204,
+          3562378528
+        ]
+      ]
+    },
+    {
+      "r": "assistant",
+      "b": [
+        [
+          "tool_use",
+          407,
+          "tool_use",
+          3479347368
+        ]
+      ]
+    },
+    {
+      "r": "user",
+      "b": [
+        [
+          "tool_result",
+          776,
+          "tool_result",
+          2222602358
+        ]
+      ]
+    },
+    {
+      "r": "system",
+      "b": [
+        [
+          "text",
+          74,
+          "plain",
+          1177678780
+        ]
+      ],
+      "p": [
+        [
+          "a2fb6c2b3e21",
+          49,
+          1254558446
+        ]
+      ]
+    },
+    {
+      "r": "assistant",
+      "b": [
+        [
+          "thinking",
+          1052,
+          "thinking",
+          1672021303
+        ],
+        [
+          "text",
+          106,
+          "plain",
+          740161838
+        ],
+        [
+          "tool_use",
+          211,
+          "tool_use",
+          3708410233
+        ],
+        [
+          "tool_use",
+          213,
+          "tool_use",
+          3340605828
+        ]
+      ]
+    },
+    {
+      "r": "user",
+      "b": [
+        [
+          "tool_result",
+          110,
+          "tool_result",
+          3139678258
+        ],
+        [
+          "tool_result",
+          119,
+          "tool_result",
+          3856134062
+        ]
+      ]
+    },
+    {
+      "r": "system",
+      "b": [
+        [
+          "text",
+          74,
+          "plain",
+          2382971072
+        ]
+      ],
+      "p": [
+        [
+          "a2fb6c2b3e21",
+          49,
+          3769054181
+        ]
+      ]
+    }
+  ]
+}
