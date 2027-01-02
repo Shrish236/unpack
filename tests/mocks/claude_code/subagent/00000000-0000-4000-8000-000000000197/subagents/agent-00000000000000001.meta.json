@@ -1,0 +1,14 @@
+{
+  "agentType": "general-purpose",
+  "isBuiltIn": true,
+  "launchedWithDefaults": true,
+  "description": "Count Python files under src and tests",
+  "toolUseId": "toolu_01YbouxgLrL4UPL6aWSPhcFv",
+  "spawnDepth": 1,
+  "requestShape": "background",
+  "requestNonInteractive": true,
+  "model": "example-model",
+  "modelNotNamed": true,
+  "pickedEffortModel": "example-model",
+  "finished": true
+}
